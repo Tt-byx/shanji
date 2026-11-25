@@ -113,7 +113,10 @@ class RecurringStore(context: Context) {
             type = type, amount = round2(amount), merchant = merchant.trim().take(30),
             category = category, accountId = accountId,
             dayOfMonth = dayOfMonth.coerceIn(1, 31),
-            enabled = true, lastRunDate = "",
+            enabled = true,
+            // A4：锚点写「创建日」——调度器只生成锚点之后的期，
+            // 原来留 "" 会让新规则一启用就按当月日期回溯补一笔
+            lastRunDate = LocalDate.now().toString(),
             cycle = cycle, dueMonth = if (cycle == "yearly") dueMonth else 0,
             autoRecord = autoRecord, source = source
         )
@@ -127,10 +130,21 @@ class RecurringStore(context: Context) {
         }
     }
 
-    /** 直接入库给定的固定支出（识别结果确认时用，id 由识别方生成） */
+    /** 直接入库给定的固定支出（识别结果确认时用，id 由识别方生成；恢复备份也走这里——按 id upsert） */
     fun addAll(items: List<Recurring>) {
         if (items.isEmpty()) return
         scope.launch { dao.upsertAll(items.map { it.toEntity() }) }
+    }
+
+    /** 撤销恢复（A7）：以恢复前快照整体回滚——快照外的固定支出软删（墓碑供同步传播），快照内覆盖写回 */
+    fun replaceAll(items: List<Recurring>) {
+        scope.launch {
+            val now = System.currentTimeMillis()
+            val entities = items.map { it.toEntity(now) }
+            val keep = entities.mapTo(HashSet()) { it.id }
+            dao.listAll().forEach { if (it.id !in keep) dao.softDelete(it.id, now) }
+            dao.upsertAll(entities)
+        }
     }
 
     fun setEnabled(rule: Recurring, enabled: Boolean) {

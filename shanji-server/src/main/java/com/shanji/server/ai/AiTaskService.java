@@ -32,6 +32,9 @@ public class AiTaskService {
         public final StringBuilder content = new StringBuilder();
         public volatile String act;
         public volatile boolean done;
+        /** A-02：终态成功/失败区分（"ok"/"error"），随 done 事件下发；
+         *  失败时正文仍是给人看的人话错误，但客户端据此不把它当模型输出喂回上下文 */
+        public volatile String status = "ok";
         public final long createdAt = System.currentTimeMillis();
     }
 
@@ -74,11 +77,12 @@ public class AiTaskService {
                 act -> { synchronized (t) { t.act = normalize(act); t.notifyAll(); } }
             );
         } catch (Exception e) {
-            // 失败也走完任务生命周期：人话错误作为正文补发，客户端照常收到 done
+            // 失败也走完任务生命周期：人话错误作为正文补发，客户端照常收到 done（A-02：status=error 区分终态）
             String msg = (e instanceof BizException b) ? b.getMsg() : "AI 服务开了小差，稍后再试";
             synchronized (t) {
                 if (t.content.length() > 0) t.content.append('\n');
                 t.content.append(msg);
+                t.status = "error";
                 t.notifyAll();
             }
             log.warn("ai task {} failed: {}", t.id, e.toString());

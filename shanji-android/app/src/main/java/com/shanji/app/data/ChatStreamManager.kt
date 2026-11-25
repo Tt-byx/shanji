@@ -77,7 +77,7 @@ object ChatStreamManager {
             AiUsage.record(app, false)
             error(resp.message.ifEmpty { "发起对话失败" })
         }
-        AiUsage.record(app, true)
+        // A-02：这里不再记成功——创建任务≠生成成功，改在 finish 按终态计数（失败会拉高失败次数）
         val id = resp.data
         android.util.Log.d("SHANJI", "stream start id=${id.take(8)} conv=${conversationId.take(6)}")
         pruneFinished()
@@ -165,7 +165,8 @@ object ChatStreamManager {
                         lastError != null -> SyncManager.friendlyError(lastError!!)
                         else -> "网络中断，回复未完成"
                     }
-                    finish(context, messageId, msg)
+                    // A-02：没拿到正文的网络失败按失败终态计（有部分内容仍算成功回复）
+                    finish(context, messageId, msg, failed = msg != null)
                     return@launch
                 }
                 delay(minOf(500L * retries, 5000L))
@@ -201,12 +202,15 @@ object ChatStreamManager {
                         }
                         "delta" -> appendText(messageId, data.toString())
                         "done" -> {
-                            finish(context, messageId, null)
+                            // A-02：done 的 data 行带 status（{"status":"ok"|"error"}），
+                            // 旧服务端不发 data → 解析失败按 "ok" 处理，行为与旧版一致
+                            val st = doneStatus(data.toString())
+                            finish(context, messageId, null, failed = st == "error")
                             return true
                         }
                         "expired" -> {
                             android.util.Log.w("SHANJI", "stream expired id=${messageId.take(8)}")
-                            finish(context, messageId, data.toString().ifBlank { "回复已失效，请重新发送" })
+                            finish(context, messageId, data.toString().ifBlank { "回复已失效，请重新发送" }, failed = true)
                             return true
                         }
                     }
@@ -230,30 +234,36 @@ object ChatStreamManager {
     /**
      * 终态收尾：先落库（幂等）→ 清 pending → 发布终态。
      * 顺序保证：任意时刻杀进程，pending 与 Room 至少一侧完整，恢复时不会丢也不会重。
-     * failureMsg 仅在失败且无任何内容时作为正文入库（同旧版失败文案入库行为）。
+     * A-02：[failed] 为失败终态（服务端 status=error，或网络彻底断了没拿到正文）：
+     * - AiUsage 在此按终态计数（原来任务创建即记成功，失败次数系统性偏低）；
+     * - 消息以 role="error" 落库：UI 照常显示，但 ChatStore.buildMemory 会过滤，错误文案不喂回模型。
      */
-    private suspend fun finish(context: Context, messageId: String, failureMsg: String?) {
+    private suspend fun finish(context: Context, messageId: String, failureMsg: String?, failed: Boolean) {
         val snap = _snapshots.value[messageId] ?: return
+        if (snap.status != Status.STREAMING) return // 幂等：重复终态不再计数/落库（防 AiUsage 双记）
         var text = snap.text
+        val isFail = failed || failureMsg != null
         val status: Status = when {
-            text.isNotBlank() -> Status.DONE                    // 正常完成 或 断线已有部分内容
-            failureMsg != null -> {
-                text = failureMsg                              // 失败且无内容：错误文案入库
+            isFail -> {
+                // 失败：已有正文（部分内容/服务端补发的人话错误）直接给人看，没有才兜底一句
+                if (text.isBlank()) text = failureMsg ?: "AI 服务开了小差，稍后再试"
                 Status.ERROR
             }
+            text.isNotBlank() -> Status.DONE                    // 正常完成 或 断线已有部分内容
             snap.act != null -> Status.DONE                     // 只有动作行没正文：空泡交给二轮，不占位
             else -> {
                 text = "没听懂，换个说法试试"                     // 空回复：占位只展示不入库
                 Status.DONE
             }
         }
+        AiUsage.record(context, status != Status.ERROR) // A-02：按终态计数，生成失败不再漏记
         // 结构化卡片（act JSON 的 card 字段）随正文持久化成 #CARD# 行：
         // 切走/重进会话仍能渲染，渲染时该行从 Markdown 正文中剥离
         val cardJson = if (status == Status.DONE) snap.act?.let { extractCard(it) } else null
         if (cardJson != null) text = text.trimEnd() + "\n#CARD#" + cardJson
         var persisted = false
         if (status != Status.DONE || snap.text.isNotBlank() || cardJson != null) {
-            persisted = persistOnce(context, snap.conversationId, messageId, text.trim())
+            persisted = persistOnce(context, snap.conversationId, messageId, text.trim(), status == Status.ERROR)
         }
         clearPending(context, messageId)
         android.util.Log.d("SHANJI", "stream finish id=${messageId.take(8)} status=$status len=$text.length card=${cardJson != null}")
@@ -261,6 +271,11 @@ object ChatStreamManager {
             m[messageId]?.let { m + (messageId to it.copy(text = text, status = status, persisted = persisted)) } ?: m
         }
     }
+
+    /** 解析 done 事件 data 行的 status（{"status":"ok"|"error"}）；空/解析不了按 "ok"（旧服务端不发 data） */
+    private fun doneStatus(data: String): String = runCatching {
+        org.json.JSONObject(data).optString("status", "ok").ifBlank { "ok" }
+    }.getOrDefault("ok")
 
     /** 从 #ACT# JSON 里取出 card 对象并紧凑序列化；没有 card 返回 null */
     private fun extractCard(act: String): String? = runCatching {
@@ -271,15 +286,16 @@ object ChatStreamManager {
         )
     }.getOrNull()
 
-    /** 幂等落库：messageId 作主键，已存在则跳过（保 createdAt 不被 REPLACE 冲掉顺序） */
-    private suspend fun persistOnce(context: Context, convId: String, messageId: String, text: String): Boolean {
+    /** 幂等落库：messageId 作主键，已存在则跳过（保 createdAt 不被 REPLACE 冲掉顺序）。
+     *  A-02：失败消息用 role="error" 入库——UI 按非 user 角色照常渲染，上下文组装时过滤。 */
+    private suspend fun persistOnce(context: Context, convId: String, messageId: String, text: String, failed: Boolean): Boolean {
         if (text.isBlank()) return false
         val exists = ChatStore.messages(context, convId).any { it.id == messageId }
         if (exists) {
             android.util.Log.d("SHANJI", "persist skip(exists) id=${messageId.take(8)} conv=${convId.take(6)}")
             return true
         }
-        ChatStore.append(context, convId, "assistant", text, id = messageId)
+        ChatStore.append(context, convId, if (failed) "error" else "assistant", text, id = messageId)
         android.util.Log.d(
             "SHANJI",
             "persist ok id=${messageId.take(8)} conv=${convId.take(6)} len=${text.length} head=${text.take(30)}"

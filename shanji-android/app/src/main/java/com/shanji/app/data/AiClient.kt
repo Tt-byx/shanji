@@ -53,7 +53,7 @@ object AiClient {
                 if (resp.code != 0 || resp.data == null) error(resp.message.ifEmpty { "" })
                 val d = resp.data
                 AiUsage.record(context, true)
-                AiResult(d.amount, d.merchant, d.time)
+                AiResult(d.amount, d.merchant, d.time, d.category)
             }.getOrElse {
                 AiUsage.record(context, false)
                 throw Exception(SyncManager.friendlyError(it))

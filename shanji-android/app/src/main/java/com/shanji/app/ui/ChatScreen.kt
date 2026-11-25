@@ -113,6 +113,14 @@ private data class ChatItem(
     val streaming: Boolean = false  // 生成中：尾部显示闪烁光标 ▍
 )
 
+/** tx_update 待确认（A-04/B-3）：目标账单 + 要改的字段（null = 不动该字段）；Tx 不可变，tx 即撤销时回写的旧值 */
+private data class TxPatch(
+    val tx: com.shanji.app.data.Tx,
+    val category: String?,
+    val amount: Double?,
+    val merchant: String?
+)
+
 /** DeepSeek 偶发把换行转成字面 &#10;（可能跨 chunk），显示/入库前统一还原 */
 private fun cleanText(s: String): String =
     s.replace("&#10;", "\n").replace("&amp;", "&")
@@ -120,6 +128,25 @@ private fun cleanText(s: String): String =
 /** [系统] 开头是查账回传的内部消息：只进 AI 上下文，不上屏 */
 private fun visible(msgs: List<com.shanji.app.data.db.ChatMessageEntity>): List<com.shanji.app.data.db.ChatMessageEntity> =
     msgs.filterNot { it.role == "user" && it.content.startsWith("[系统]") }
+
+/**
+ * A-12：发给模型的历史粗上限——最多最近 20 条（ChatStore.WINDOW 之外再兜一层，防上游改动撑爆提示词）。
+ * 置顶的长期记忆摘要行（role=system）不占配额、也不被挤掉，只裁中间的对话消息。
+ */
+private fun capMemory(mem: List<Pair<String, String>>): List<Pair<String, String>> = when {
+    mem.size <= 20 -> mem
+    mem.first().first == "system" -> listOf(mem.first()) + mem.drop(1).takeLast(19)
+    else -> mem.takeLast(20)
+}
+
+/** 两个商户名是否同一商户（与服务端 nameMatches 同口径：精确或互为包含，短于 2 字不比包含，防「茶」误配） */
+private fun sameMerchant(a: String, b: String): Boolean {
+    val x = a.trim().lowercase()
+    val y = b.trim().lowercase()
+    if (x.isEmpty() || y.isEmpty()) return false
+    if (x == y) return true
+    return x.length >= 2 && y.length >= 2 && (x.contains(y) || y.contains(x))
+}
 
 // ===== 流式段落批次揭示：安全切割点（绝不腰斩代码块/表格）=====
 
@@ -366,6 +393,10 @@ fun ChatScreen(
     // U3：删除会话/消息先确认，误触不再直接丢整段对话
     var confirmDelConv by remember { mutableStateOf<com.shanji.app.data.db.ConversationEntity?>(null) }
     var confirmDelMsg by remember { mutableStateOf<ChatItem?>(null) }
+    // A-04/B-3：AI 改账/删账必须先弹确认再落库（写操作不能只凭模型一句话执行）；
+    // Tx 是不可变 data class，进入待确认态时旧值已随对象留好，撤销直接回写
+    var pendingTxUpdate by remember { mutableStateOf<TxPatch?>(null) }
+    var pendingTxDelete by remember { mutableStateOf<com.shanji.app.data.Tx?>(null) }
     var renameText by remember { mutableStateOf("") }
     // 长按气泡 → 底部操作表（复制 / 删除）
     var sheetTarget by remember { mutableStateOf<ChatItem?>(null) }
@@ -446,6 +477,22 @@ fun ChatScreen(
         val txs = AppStore.store.txs
         val now = YearMonth.now()
         val sb = StringBuilder()
+        // A-06：日期锚点/账户/今日与本月已花——缺了它 AI 答不了「昨天花了多少」「我微信花了多少」；
+        // 数值全部取自本机 Ledger/AppStore 真实数据，不让模型自己编
+        val today = java.time.LocalDate.now()
+        val weekCn = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")[today.dayOfWeek.value - 1]
+        val todaySpend = txs.filter {
+            it.type == "expense" && toLocalDateTime(it.ts).toLocalDate() == today
+        }.sumOf { it.amount }
+        sb.append("[今天] $today $weekCn · 今日已花¥${fmtAmount(todaySpend)}")
+            .append(" · 本月已花¥${fmtAmount(Ledger.monthSummary(txs, now).expense)}\n")
+        val accounts = AppStore.accounts.list
+        if (accounts.isNotEmpty()) {
+            // 账户余额与账户页同源（Ledger.accountBalance），AI 报的数就是用户看到的数
+            sb.append("[账户] ").append(accounts.joinToString("、") {
+                "${it.name}¥${fmtAmount(Ledger.accountBalance(it, txs))}"
+            }).append('\n')
+        }
         sb.append("[近6个月]\n")
         for (i in 5 downTo 0) {
             val ym = now.minusMonths(i.toLong())
@@ -463,8 +510,9 @@ fun ChatScreen(
             recent.forEach { t ->
                 val d = toLocalDateTime(t.ts)
                 val sign = if (t.type == "expense") "-" else if (t.type == "income") "+" else "±"
+                // B-3/A-04：带上账单 id，模型才拿得到 tx_update/tx_delete 的定位参数（客户端会再校验存在性）
                 sb.append("${d.monthValue}-${d.dayOfMonth} ${t.merchant} ")
-                    .append("${Categories.of(t.category).label} $sign¥${fmtAmount(t.amount)}\n")
+                    .append("${Categories.of(t.category).label} $sign¥${fmtAmount(t.amount)} id=${t.id}\n")
             }
         }
         val budgets = AppStore.budgets
@@ -492,7 +540,7 @@ fun ChatScreen(
             // 首轮回复已由 ChatStreamManager 以 messageId 幂等落库，这里只补查询结果
             withContext(Dispatchers.IO) { ChatStore.append(ctx, cid, "user", "[系统] $resultText") }
             val mem = withContext(Dispatchers.IO) { ChatStore.buildMemory(ctx, cid) }
-            val req = AiChatReq(mem.map { AiChatMsg(it.first, it.second) }, monthContext(), persona)
+            val req = AiChatReq(capMemory(mem).map { AiChatMsg(it.first, it.second) }, monthContext(), persona)
             runCatching { ChatStreamManager.start(ctx, cid, req, allowAct = false) }
                 .onSuccess { startPending = false }
                 .onFailure {
@@ -520,7 +568,8 @@ fun ChatScreen(
             inMonth && matchKw && matchCat
         }
         val total = hits.sumOf { if (it.type == "expense") it.amount else 0.0 }
-        val detail = hits.take(10).joinToString("；") { "${it.merchant}¥${fmtAmount(it.amount)}" }
+        // 带 id：模型拿到查询结果后才能给 tx_update/tx_delete 出定位参数（B-3/A-04）
+        val detail = hits.take(10).joinToString("；") { "${it.merchant}¥${fmtAmount(it.amount)} id=${it.id}" }
         val resultText = "查询结果：${hits.size} 笔，支出合计¥${fmtAmount(total)}" +
             (if (detail.isNotEmpty()) "。明细：$detail" else "")
         runFollowUp(resultText, cid)
@@ -541,7 +590,7 @@ fun ChatScreen(
         runFollowUp("近${months}个月支出趋势：" + series.joinToString("，"), cid)
     }
 
-    /** budget_set 动作：直接写预算库，再回传 AI 出确认语 */
+    /** budget_set 动作：直接写预算库，再回传 AI 出确认语（A-21：执行前记旧值，提示条一键撤销） */
     fun runBudgetSetThenReply(params: Map<String, kotlinx.serialization.json.JsonElement>, cid: String) {
         val amount = params["amount"]?.toString()?.trim('"')?.toDoubleOrNull() ?: 0.0
         if (amount <= 0) { runFollowUp("预算设置失败：金额无效", cid); return }
@@ -551,15 +600,30 @@ fun ChatScreen(
             // G11：AI 可能传中文/未知分类，非法 key 会存出「其他」预算并撞通知 id → 拒绝并告知
             val catKey = com.shanji.app.data.normalizeCatKey(cat)
             if (catKey == null) { runFollowUp("分类「$cat」不认识，预算没有设置", cid); return }
+            // 撤销要恢复的旧值（null = 此前没有这项预算 → 恢复成删除）
+            val old = AppStore.budgets.list.firstOrNull {
+                it.scope == "category" && it.category == catKey
+            }?.amount
             AppStore.budgets.set("category", catKey, amount)
+            AppSnack.show(ctx, "已设置${Categories.of(catKey).label}预算 ¥${fmtAmount(amount)}", "撤销") {
+                AppStore.budgets.set("category", catKey, old ?: 0.0) // BudgetStore 约定：amount<=0 即删除
+            }
             runFollowUp("已设置${Categories.of(catKey).label}预算 ¥${fmtAmount(amount)}（月度循环）", cid)
         } else {
+            val old = AppStore.budgets.total() // 0.0 = 此前没有总预算
             AppStore.budgets.set("total", "", amount)
+            AppSnack.show(ctx, "已设置总预算 ¥${fmtAmount(amount)}", "撤销") {
+                AppStore.budgets.set("total", "", old)
+            }
             runFollowUp("已设置总预算 ¥${fmtAmount(amount)}（月度循环）", cid)
         }
     }
 
-    /** subscribe 动作：账单摘要交服务端 AI 判断订阅（F7），AI 不可用降级本地规则，结果回传 AI 出第二轮 */
+    /**
+     * subscribe 动作：账单摘要交服务端 AI 判断订阅（F7），AI 不可用降级本地规则。
+     * A-07：识别结果直接入库（先查重），对话里给确定文案的回执 + 撤销提示条——
+     * 原来结果用完就丢，用户还得去固定支出页再花一次 AI。
+     */
     fun runSubscribeThenReply(cid: String) {
         // U12：识别要真调 AI（秒级到十几秒），期间给「想一下」指示，别让界面像卡死
         startPending = true
@@ -573,7 +637,36 @@ fun ChatScreen(
                 )
             }
             val suffix = if (scan.usedAi) "" else "（AI 识别不可用，已改用本地规则）"
-            runFollowUp(com.shanji.app.data.SubscriptionDetector.summarize(scan.items) + suffix, cid)
+            // 查重：识别基于扫描时刻的已有列表，入库前再按商户名核一遍；批次内部同名也只留第一条
+            val fresh = mutableListOf<com.shanji.app.data.Recurring>()
+            for (item in scan.items) {
+                val dup = AppStore.recurring.list.any { sameMerchant(it.merchant, item.merchant) } ||
+                    fresh.any { sameMerchant(it.merchant, item.merchant) }
+                if (!dup) fresh.add(item)
+            }
+            if (fresh.isEmpty()) {
+                // 没有可入库的：维持原路径，让 AI 用一句话说明（没有发现 / 已存在）
+                val msg = if (scan.items.isEmpty()) {
+                    com.shanji.app.data.SubscriptionDetector.summarize(scan.items) + suffix
+                } else {
+                    "识别到的固定支出都已在列表里，没有新增" + suffix
+                }
+                runFollowUp(msg, cid)
+                return@launch
+            }
+            // 直接入库 + 可撤销（选顺滑方案：不打断对话，误加了提示条一键撤）
+            AppStore.recurring.addAll(fresh)
+            val receipt = "已加入固定支出：" + fresh.joinToString("；") { r ->
+                "${r.merchant} ¥${fmtAmount(r.amount)}" + if (r.cycle == "yearly") "/年" else "/月"
+            } + suffix
+            val rid = "s${System.nanoTime()}"
+            items.add(ChatItem(rid, "assistant", receipt))
+            isAtBottom = true
+            withContext(Dispatchers.IO) { ChatStore.append(ctx, cid, "assistant", receipt) }
+            startPending = false
+            AppSnack.show(ctx, "已加入固定支出 ${fresh.size} 项", "撤销") {
+                fresh.forEach { AppStore.recurring.remove(it.id) }
+            }
         }
     }
 
@@ -626,6 +719,46 @@ fun ChatScreen(
         if (actions.any { it.fn == "subscribe" }) {
             runSubscribeThenReply(cid)
         }
+        // B-3/A-04：改账/删账——先按 id 找到账单、校验字段，进待确认态弹框，确认后才落库
+        val upd = actions.firstOrNull { it.fn == "tx_update" }
+        if (upd != null) {
+            val id = upd.params["id"]?.toString()?.trim('"') ?: ""
+            val old = id.takeIf { it.isNotBlank() }
+                ?.let { key -> AppStore.store.txs.firstOrNull { it.id == key } }
+            if (old == null) {
+                // id 过期/模型编造：回传 AI 重新定位，不静默失败
+                runFollowUp("修改失败：没定位到账单（id=${id.ifBlank { "无" }}），请说明是哪一笔（商户/金额/日期）", cid)
+            } else {
+                val cat = upd.params["category"]?.toString()?.trim('"')?.takeIf { it.isNotBlank() }
+                val amt = upd.params["amount"]?.toString()?.trim('"')?.toDoubleOrNull()
+                val merch = upd.params["merchant"]?.toString()?.trim('"')?.takeIf { it.isNotBlank() }
+                val catKey = cat?.let { com.shanji.app.data.normalizeCatKey(it) }
+                when {
+                    cat != null && catKey == null ->
+                        runFollowUp("修改失败：分类「$cat」不认识，账单没有修改", cid)
+                    amt != null && (amt <= 0 || amt > 1_000_000) ->
+                        runFollowUp("修改失败：金额无效，账单没有修改", cid)
+                    cat == null && amt == null && merch == null ->
+                        runFollowUp("修改失败：没有要修改的内容", cid)
+                    else -> pendingTxUpdate = TxPatch(
+                        old, catKey,
+                        amt?.let { com.shanji.app.data.round2(it) },
+                        merch?.trim()?.take(30)
+                    )
+                }
+            }
+        }
+        val del = actions.firstOrNull { it.fn == "tx_delete" }
+        if (del != null) {
+            val id = del.params["id"]?.toString()?.trim('"') ?: ""
+            val old = id.takeIf { it.isNotBlank() }
+                ?.let { key -> AppStore.store.txs.firstOrNull { it.id == key } }
+            if (old == null) {
+                runFollowUp("删除失败：没定位到账单（id=${id.ifBlank { "无" }}），请说明是哪一笔（商户/金额/日期）", cid)
+            } else {
+                pendingTxDelete = old
+            }
+        }
     }
 
     /** 卡片按钮：queryTx 直接弹明细（结论落到操作，不再绕 AI 二轮）；budget_set/addTx 本地执行 */
@@ -645,17 +778,21 @@ fun ChatScreen(
                                 ctx, "分类「$cat」不认识，预算没设置", android.widget.Toast.LENGTH_SHORT
                             ).show()
                         } else {
+                            // A-21：卡片按钮设预算与对话入口同一待遇——记旧值，提示条可撤销
+                            val old = AppStore.budgets.list.firstOrNull {
+                                it.scope == "category" && it.category == catKey
+                            }?.amount
                             AppStore.budgets.set("category", catKey, amount)
-                            android.widget.Toast.makeText(
-                                ctx, "已设置${Categories.of(catKey).label}预算 ¥${fmtAmount(amount)}",
-                                android.widget.Toast.LENGTH_SHORT
-                            ).show()
+                            AppSnack.show(ctx, "已设置${Categories.of(catKey).label}预算 ¥${fmtAmount(amount)}", "撤销") {
+                                AppStore.budgets.set("category", catKey, old ?: 0.0)
+                            }
                         }
                     } else {
+                        val old = AppStore.budgets.total()
                         AppStore.budgets.set("total", "", amount)
-                        android.widget.Toast.makeText(
-                            ctx, "已设置总预算 ¥${fmtAmount(amount)}", android.widget.Toast.LENGTH_SHORT
-                        ).show()
+                        AppSnack.show(ctx, "已设置总预算 ¥${fmtAmount(amount)}", "撤销") {
+                            AppStore.budgets.set("total", "", old)
+                        }
                     }
                 } else {
                     // U1：AI 没给金额时不能静默无反应
@@ -752,7 +889,7 @@ fun ChatScreen(
                 ChatStore.buildMemory(ctx, cid)
             }
             android.util.Log.d("SHANJI", "send: memory 构建完成 msgs=${mem.size}")
-            val req = AiChatReq(mem.map { AiChatMsg(it.first, it.second) }, monthContext(), persona)
+            val req = AiChatReq(capMemory(mem).map { AiChatMsg(it.first, it.second) }, monthContext(), persona)
             runCatching { ChatStreamManager.start(ctx, cid, req) }
                 .onSuccess { startPending = false } // 气泡与增量由快照同步负责
                 .onFailure {
@@ -1156,6 +1293,57 @@ fun ChatScreen(
                 }
             },
             onDismiss = { confirmDelMsg = null }
+        )
+    }
+
+    // A-04/B-3：改账确认——确认后才落库，提示条可撤销（改动前的旧 Tx 已随待确认态留存）
+    pendingTxUpdate?.let { p ->
+        val changes = buildList {
+            p.category?.let { add("分类 → ${Categories.of(it).label}") }
+            p.amount?.let { add("金额 → ¥${fmtAmount(it)}") }
+            p.merchant?.let { add("商户 → $it") }
+        }.joinToString("，")
+        AlertDialog(
+            onDismissRequest = { pendingTxUpdate = null },
+            title = { Text("修改这笔账单？", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Text(
+                    "${p.tx.merchant} ¥${fmtAmount(p.tx.amount)}" +
+                        "（${Categories.of(p.tx.category).label}）\n改为：$changes",
+                    fontSize = 14.sp, lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingTxUpdate = null
+                    val patched = p.tx.copy(
+                        category = p.category ?: p.tx.category,
+                        amount = p.amount ?: p.tx.amount,
+                        merchant = p.merchant ?: p.tx.merchant
+                    )
+                    AppStore.store.update(patched)
+                    AppSnack.show(ctx, "已修改账单", "撤销") {
+                        AppStore.store.update(p.tx) // 旧值原样写回（Tx 不可变，进待确认态时已留副本）
+                    }
+                }) { Text("修改") }
+            },
+            dismissButton = { TextButton(onClick = { pendingTxUpdate = null }) { Text("取消") } }
+        )
+    }
+    // 删账确认（复用 U3 删除共用件）+ 删除撤销 = 原对象重新插入（软删只是墓碑）
+    pendingTxDelete?.let { t ->
+        ConfirmDeleteDialog(
+            title = "删除这笔账单？",
+            message = "${t.merchant} ¥${fmtAmount(t.amount)}" +
+                "（${Categories.of(t.category).label}）\n删除后可在提示条一键撤销。",
+            onConfirm = {
+                pendingTxDelete = null
+                AppStore.store.remove(t.id)
+                AppSnack.show(ctx, "已删除账单", "撤销") {
+                    AppStore.store.add(t) // toEntity 置 deleted=0，重插即恢复且带 dirty=1 走同步
+                }
+            },
+            onDismiss = { pendingTxDelete = null }
         )
     }
 

@@ -37,7 +37,8 @@ data class Tx(
     val toAccountId: String = ""          // 转入账户（仅 transfer）
 )
 
-/** 账户：微信/支付宝/现金/银行卡 */
+/** 账户：微信/支付宝/现金/银行卡（@Serializable：v2 备份要连账户一起导出，A2） */
+@Serializable
 data class Account(
     val id: String,
     val name: String,
@@ -102,11 +103,13 @@ fun newTx(
 )
 
 /* ---------------- 存储层：Room 数据库 + Compose 状态 ----------------
- * 对外 API（txs/add/update/remove/clear/replaceAll/exportJson/seedDemo）保持不变，
+ * 对外 API（txs/add/update/remove/restore/removeMany/clear/replaceAll/exportJson/seedDemo）保持不变，
  * 内部由 tx.json 文件改为 Room；UI 调用点无需改动。 */
 class TxStore(context: Context) {
     private val prefs = context.getSharedPreferences("shanji_flags", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
+    /** 导出专用：默认值也写出来（见 exportJson 注释），读旧文件仍走上面的 json */
+    private val backupJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val dao = AppDatabase.getInstance(context).txDao()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -162,6 +165,21 @@ class TxStore(context: Context) {
             AppStore.notifyChanged()
         }
     }
+    /** 撤销删除（A7）：把软删墓碑置回活跃——数据层早已留了墓碑，这里补上回滚入口 */
+    fun restore(id: String) {
+        scope.launch {
+            dao.restore(id, System.currentTimeMillis())
+            AppStore.notifyChanged()
+        }
+    }
+    /** 批量软删（A7 导入撤销）：只动给定 id，其余账单与墓碑都不受影响 */
+    fun removeMany(ids: List<String>) {
+        if (ids.isEmpty()) return
+        scope.launch {
+            dao.deleteMany(ids, System.currentTimeMillis())
+            AppStore.notifyChanged()
+        }
+    }
     fun clear() {
         scope.launch {
             dao.softClear(System.currentTimeMillis())
@@ -185,7 +203,21 @@ class TxStore(context: Context) {
             AppStore.notifyChanged()
         }
     }
-    fun exportJson(): String = json.encodeToString(txs.toList())
+    /**
+     * 导出 v2 备份（A2）：账单 + 账户/预算/固定支出。
+     * 旧版只导账单，恢复后账户归属退化成现金、预算与固定支出全丢——备份形同虚设。
+     * 三个 Store 的 list 都是已回流的 Compose 状态，此处只读快照，线程安全。
+     * encodeDefaults：默认值也要写出来——否则 version 被省掉，备份文件不自描述
+     * （恢复侧靠"首字符是不是 ["来区分 v1/v2，但人打开文件应该能看出是哪一版）。
+     */
+    fun exportJson(): String = backupJson.encodeToString(
+        BackupManager.BackupV2(
+            txs = txs.toList(),
+            accounts = AppStore.accounts.list.toList(),
+            budgets = AppStore.budgets.list.toList(),
+            fixeds = AppStore.recurring.list.toList()
+        )
+    )
 
     /** 演示数据：近 42 天，每天 1~3 笔，固定种子可复现；并标记已初始化 */
     fun seedDemo() {

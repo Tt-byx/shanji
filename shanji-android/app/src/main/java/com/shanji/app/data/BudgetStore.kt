@@ -10,8 +10,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 
-/** 预算（月度循环）：scope=total 总预算；scope=category 分类预算 */
+/** 预算（月度循环）：scope=total 总预算；scope=category 分类预算（@Serializable：v2 备份要导出，A2） */
+@Serializable
 data class Budget(
     val scope: String,
     val category: String,
@@ -54,6 +56,28 @@ class BudgetStore(context: Context) {
             } else {
                 dao.upsert(budget.toEntity())
             }
+            AppStore.notifyChanged()
+        }
+    }
+
+    /** 恢复备份（A2）：按 id upsert——本地已有同 id 覆盖、没有则插入；备份之外的预算一律不动 */
+    fun restoreAll(items: List<Budget>) {
+        if (items.isEmpty()) return
+        this@BudgetStore.scope.launch {
+            val now = System.currentTimeMillis()
+            items.forEach { dao.upsert(it.toEntity(now)) }
+            AppStore.notifyChanged()
+        }
+    }
+
+    /** 撤销恢复（A7）：以恢复前快照整体回滚——快照外的预算软删（墓碑供同步传播），快照内覆盖写回 */
+    fun replaceAll(items: List<Budget>) {
+        this@BudgetStore.scope.launch {
+            val now = System.currentTimeMillis()
+            val entities = items.map { it.toEntity(now) }
+            val keep = entities.mapTo(HashSet()) { it.id }
+            dao.listAll().forEach { if (it.id !in keep) dao.softDelete(it.id, now) }
+            entities.forEach { dao.upsert(it) }
             AppStore.notifyChanged()
         }
     }

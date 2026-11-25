@@ -77,6 +77,8 @@ object ChatStore {
     /**
      * 落一条消息。[id] 可指定：流式回复用服务端 messageId 作主键，
      * 配合 Room REPLACE 实现幂等（断点续传完成后再落库不会重复）。
+     * [role] 除 user/assistant 外还有 "error"（A-02：失败消息，仅供 UI 展示，
+     * buildMemory/压缩摘要都会过滤，不进发给模型的上下文）。
      */
     suspend fun append(
         context: Context,
@@ -109,6 +111,7 @@ object ChatStore {
     /**
      * 组装发给 AI 的消息：摘要（如有）+ 最近 WINDOW 条。
      * 超过 SUMMARIZE_AT 条时先做摘要压缩（异步失败不影响本次）。
+     * A-02：失败消息（role="error"）在此被过滤，错误文案只给人看、不喂回模型。
      * 返回按时间正序的 messages。
      */
     suspend fun buildMemory(context: Context, convId: String): List<Pair<String, String>> {
@@ -125,7 +128,11 @@ object ChatStore {
             }
         }
 
-        val fresh = msgDao.recent(convId, WINDOW).asReversed()
+        // A-02：失败消息(role="error")不进上下文——错误文案喂回去会污染下一轮模型输出；
+        // 多取一倍再截断，避免失败气泡挤占滑窗配额
+        val fresh = msgDao.recent(convId, WINDOW * 2).asReversed()
+            .filter { it.role != "error" }
+            .takeLast(WINDOW)
         val summary = db(context).conversationDao().get(convId)?.summary ?: ""
         val out = ArrayList<Pair<String, String>>()
         if (summary.isNotBlank()) {
@@ -146,7 +153,10 @@ object ChatStore {
         val half = all.size / 2
         val toCompress = all.take(half)
         val keep = all.drop(half)
-        val transcript = toCompress.joinToString("\n") { "${it.role}: ${it.content}" }
+        // A-02：失败消息不参与摘要（错误文案不配当"长期记忆"）
+        val speech = toCompress.filter { it.role != "error" }
+        if (speech.isEmpty()) return // 这批全是失败消息：无摘要可压，不删原文，下次再试
+        val transcript = speech.joinToString("\n") { "${it.role}: ${it.content}" }
         val prompt = buildString {
             if (oldSummary.isNotBlank()) append("已有摘要：\n$oldSummary\n\n")
             append("把下面的对话压缩成摘要，保留用户提到的关键事实（偏好、常消费的店、目标等），80字以内，只输出摘要：\n")

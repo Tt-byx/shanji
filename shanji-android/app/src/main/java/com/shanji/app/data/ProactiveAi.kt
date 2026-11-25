@@ -38,10 +38,12 @@ object ProactiveAi {
     private const val PREFS = "shanji_proactive"
     private const val REQ_WEEKLY = 4101
     private const val REQ_DAILY = 4102
+    private const val REQ_NORECORD = 4103   // A21：21:00 未记账提醒
 
     private const val ID_WEEKLY = 5101
     private const val ID_OVER_TOTAL = 5102
     private const val ID_UNCAT = 5103
+    private const val ID_NORECORD = 5104    // A21：今天 0 笔时的提醒
     private const val ID_CAT_BASE = 5200   // + 分类在 Categories.all 里的固定下标（增删分类预算不会漂移）
     private const val ID_DUE_BASE = 6000   // + 订阅名 hash（与分类通知号段隔开，避免互相覆盖）
 
@@ -91,12 +93,18 @@ object ProactiveAi {
             AlarmManager.RTC_WAKEUP, nextAt(8, 30) { true },
             pending(context, "daily", REQ_DAILY)
         )
+        // A21：每天 21:00 查一次「今天还没记账」——记账 App 的核心承诺是不漏账
+        am.setAndAllowWhileIdle(
+            AlarmManager.RTC_WAKEUP, nextAt(21, 0) { true },
+            pending(context, "norecord", REQ_NORECORD)
+        )
     }
 
     private fun cancel(context: Context) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         am.cancel(pending(context, "weekly", REQ_WEEKLY))
         am.cancel(pending(context, "daily", REQ_DAILY))
+        am.cancel(pending(context, "norecord", REQ_NORECORD))
     }
 
     /* ---------------- 闹钟回调入口（由 AiAlarmReceiver 调，已切到 IO） ---------------- */
@@ -107,6 +115,7 @@ object ProactiveAi {
             when (kind) {
                 "weekly" -> weeklyReport(context)
                 "daily" -> dailyChecks(context)
+                "norecord" -> noRecordCheck(context)
             }
         } finally {
             runCatching { schedule(context) }   // 排下一次
@@ -213,7 +222,8 @@ object ProactiveAi {
                 // marker 在通知真正发出去之后才写：没通知权限时先写 marker 会永久静默
                 val ok = notify(
                     context, ID_OVER_TOTAL, "⚠ 本月总预算已超 ¥${fmtAmount(over)}",
-                    (ai ?: "已花 ¥${fmtAmount(monthSpent)} / 预算 ¥${fmtAmount(totalBudget)}，先停一停非必要支出。").trim()
+                    (ai ?: "已花 ¥${fmtAmount(monthSpent)} / 预算 ¥${fmtAmount(totalBudget)}，先停一停非必要支出。").trim(),
+                    nav = "stats"   // 档零#11：超支通知点开直达统计页明细
                 )
                 if (ok) p.edit().putString("over_total", ymKey).apply()
             }
@@ -225,7 +235,8 @@ object ProactiveAi {
                 val catIdx = Categories.all.indexOfFirst { it.key == b.category }.coerceAtLeast(0)
                 val ok = notify(
                     context, ID_CAT_BASE + catIdx, "⚠ ${label}超支 ¥${fmtAmount(catOver)}",
-                    (ai ?: "已花 ¥${fmtAmount(spent)} / 预算 ¥${fmtAmount(b.amount)}，${label}这月得收着点。").trim()
+                    (ai ?: "已花 ¥${fmtAmount(spent)} / 预算 ¥${fmtAmount(b.amount)}，${label}这月得收着点。").trim(),
+                    nav = "stats"   // 档零#11：直达统计页
                 )
                 if (ok) p.edit().putString("over_${b.category}", ymKey).apply()
             }
@@ -252,10 +263,36 @@ object ProactiveAi {
                 context,
                 ID_DUE_BASE + (sub.id.hashCode().and(0x3ff)),
                 "「${sub.merchant}」${whenText}扣款 ¥${fmtAmount(sub.amount)}",
-                "每月${sub.dayOfMonth}号 · ${Categories.of(sub.category).label} · 上次识别约¥${fmtAmount(sub.amount)}/月"
+                // A-19：年付订阅原来也写「每月X号 / 约¥X/月」，按 cycle 给真实周期
+                (if (sub.cycle == "yearly")
+                    "每年${sub.dueMonth.coerceIn(1, 12)}月${sub.dayOfMonth}号 · ${Categories.of(sub.category).label} · 年付 ¥${fmtAmount(sub.amount)}"
+                else
+                    "每月${sub.dayOfMonth}号 · ${Categories.of(sub.category).label} · 上次识别约¥${fmtAmount(sub.amount)}/月")
             )
             if (ok) p.edit().putString(key, marker).apply()
         }
+    }
+
+    /* ---------------- A21：21:00 今天一笔都没记 → 提醒 ---------------- */
+
+    private suspend fun noRecordCheck(context: Context) {
+        val p = prefs(context)
+        val today = LocalDate.now()
+        val todayKey = today.toString()
+        if (p.getString("norecord", "") == todayKey) return   // 今天已提醒过
+
+        val db = AppDatabase.getInstance(context)
+        val start = today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val end = today.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val count = db.txDao().queryByRange(start, end).size
+        if (count > 0) return   // 今天已记过 → 不打扰，也不写 marker（明天重新判断）
+        // 有过账单的用户才提醒（全新用户没习惯可言，天天弹只会被关掉通知）
+        if (db.txDao().count() == 0) return
+        val ok = notify(
+            context, ID_NORECORD, "今天还没记账",
+            "睡前花 10 秒记一笔，明天的报表才完整。", nav = "home"
+        )
+        if (ok) p.edit().putString("norecord", todayKey).apply()
     }
 
     /* ---------------- AI 文案（超时就退回本地规则文案） ---------------- */

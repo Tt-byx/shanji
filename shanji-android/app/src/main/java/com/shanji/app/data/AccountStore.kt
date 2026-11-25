@@ -79,4 +79,21 @@ class AccountStore(context: Context) {
             dao.setDefault(id, System.currentTimeMillis())
         }
     }
+
+    /** 恢复备份（A2）：按 id upsert——本地已有同 id 覆盖、没有则插入；备份之外的账户一律不动 */
+    fun restoreAll(items: List<Account>) {
+        if (items.isEmpty()) return
+        scope.launch { dao.insertAll(items.map { it.toEntity() }) }
+    }
+
+    /** 撤销恢复（A7）：以恢复前快照整体回滚——快照外的账户软删（墓碑供云同步传播），快照内覆盖写回 */
+    fun replaceAll(items: List<Account>) {
+        scope.launch {
+            val now = System.currentTimeMillis()
+            val entities = items.map { it.toEntity(now) }
+            val keep = entities.mapTo(HashSet()) { it.id }
+            dao.listAll().forEach { if (it.id !in keep) dao.softDelete(it.id, now) }
+            dao.insertAll(entities)
+        }
+    }
 }

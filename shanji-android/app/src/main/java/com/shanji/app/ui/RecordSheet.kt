@@ -61,7 +61,12 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import com.shanji.app.data.AiClient
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.Categories
@@ -84,7 +89,7 @@ import java.time.ZoneId
  * presetAmount / presetDateTime：AI 识别预填（仅新增时生效）。
  * source: manual=手动记账；share=分享截图进来
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun RecordSheet(
     editing: Tx?,
@@ -100,6 +105,16 @@ fun RecordSheet(
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // 档零#2：金额框打开即聚焦（数字键盘直接可用，省 2~3 次触控）
+    val amountFocus = remember { FocusRequester() }
+    val merchantFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        if (editing == null) {
+            kotlinx.coroutines.delay(350) // 等弹层入场动画，避免焦点被动画打断
+            runCatching { amountFocus.requestFocus() }
+        }
+    }
 
     // 自然语言记账：一句话 → AI 解析 → 回填下方字段（不直接入库）
     var nlText by remember { mutableStateOf("") }
@@ -120,7 +135,15 @@ fun RecordSheet(
             editing?.category
                 // D8：预填不再「认不出就丢弃」——key/中文标签都转换（餐饮→dining），认不出才回退
                 ?: com.shanji.app.data.normalizeCatKey(presetCategory)
-                ?: "dining"
+                // A-01：兜底从 dining 改 other——截图识别不出分类时不再把整本账钉死成"餐饮"
+                ?: "other"
+        )
+    }
+    // A-01：分类是否有可信来源（用户点选 / AI 识别或解析给出 / 规则带出）。
+    // false = 只是兜底的 other → 保存时**不写规则库**，否则一条脏规则会反过来压掉 AI 的正确判断（越用越差）。
+    var catConfirmed by remember {
+        mutableStateOf(
+            editing != null || com.shanji.app.data.normalizeCatKey(presetCategory) != null
         )
     }
     var note by remember { mutableStateOf(editing?.note?.removePrefix("备注：") ?: "") }
@@ -131,19 +154,42 @@ fun RecordSheet(
                 ?: LocalDateTime.now()
         )
     }
+
+    // 档零#7：手工记账也走规则预测（见下方 LaunchedEffect），这里只声明交互状态
+
     var showTimeSheet by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     // 删除是不可逆操作，且入口和标题并排容易误触 → 二次确认
     var confirmDelete by remember { mutableStateOf(false) }
+    // 档零#7：用户手动点过分类后，不再让智能预选覆盖他的选择
+    var catTouched by remember { mutableStateOf(editing != null) }
     val accountList = com.shanji.app.data.AppStore.accounts.list
+    // 档零#7：记住上次账户——新开一笔沿用最近一次用过的账户（仍需在列表里才生效）
+    val prefs = ctx.getSharedPreferences("shanji_flags", android.content.Context.MODE_PRIVATE)
     var accountId by remember {
-        mutableStateOf(editing?.accountId ?: com.shanji.app.data.AppStore.accounts.defaultId())
+        mutableStateOf(
+            editing?.accountId
+                ?: prefs.getString("last_account_id", null)
+                    ?.takeIf { id -> accountList.any { it.id == id } }
+                ?: com.shanji.app.data.AppStore.accounts.defaultId()
+        )
     }
     var toAccountId by remember {
         mutableStateOf(
             editing?.toAccountId?.takeIf { it.isNotEmpty() }
                 ?: accountList.firstOrNull { it.id != accountId }?.id ?: ""
         )
+    }
+
+    // 档零#7：手工记账也走规则预测——输入商户/金额时按「商户+金额区间+时段+账户」带出分类。
+    // 只在用户没手动点过分类时生效；AI 一句话解析路径本来就会先查规则，这里补的是纯手工路径。
+    androidx.compose.runtime.LaunchedEffect(merchant, amountText, dateTime.hour, accountId, catTouched) {
+        if (editing != null || catTouched || merchant.isBlank()) return@LaunchedEffect
+        val amt = amountText.toDoubleOrNull() ?: 0.0
+        val cat = com.shanji.app.data.CategoryLearner.predict(
+            ctx, merchant, amount = amt, hour = dateTime.hour, accountId = accountId
+        )
+        if (cat != null && Categories.all.any { it.key == cat }) { category = cat; catConfirmed = true }
     }
 
     /** 一句话记账：文本 → AI 解析 → 回填下方字段（语音识别出的句子也走这里） */
@@ -164,6 +210,8 @@ fun RecordSheet(
                     }
                     val aiCat = p.category.takeIf { c -> Categories.all.any { it.key == c } }
                     category = learned ?: aiCat ?: category
+                    // AI/规则给了分类 = 可信来源，允许写规则库；纯兜底的 other 不写（A-01）
+                    if (learned != null || aiCat != null) catConfirmed = true
                     if (p.note.isNotBlank()) note = p.note
                     if (p.type == "income") type = "income"
                     nlText = ""; nlParsing = false
@@ -281,6 +329,7 @@ fun RecordSheet(
                 Spacer(Modifier.height(12.dp))
             }
 
+            // 金额：Decimal 键盘（原来弹全键盘+自动更正）+ 打开即聚焦，Next 跳商户
             OutlinedTextField(
                 value = amountText,
                 onValueChange = { v -> amountText = v.filter { it.isDigit() || it == '.' }.take(12) },
@@ -290,9 +339,13 @@ fun RecordSheet(
                     fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold
                 ),
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next
+                ),
+                keyboardActions = KeyboardActions(onNext = { merchantFocus.requestFocus() }),
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Primary),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().focusRequester(amountFocus)
             )
             Spacer(Modifier.height(12.dp))
 
@@ -302,9 +355,11 @@ fun RecordSheet(
                 onValueChange = { merchant = it.take(30) },
                 label = { Text("商户 / 事项") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { keyboard?.hide() }),
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Primary),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().focusRequester(merchantFocus)
             )
             Spacer(Modifier.height(12.dp))
 
@@ -376,7 +431,7 @@ fun RecordSheet(
                             color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier
                                 .background(if (selected) Primary else MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(999.dp))
-                                .clickable { category = c.key }
+                                .clickable { category = c.key; catTouched = true; catConfirmed = true }
                                 .padding(horizontal = 14.dp, vertical = 7.dp)
                         )
                     }
@@ -445,8 +500,10 @@ fun RecordSheet(
                             val ts = dateTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
                             val finalMerchant = if (type == "transfer") "转账" else merchant
                             val finalCat = if (type == "transfer") "other" else category
-                            // 学习：记住这次的 商户+金额区间+时段+账户 → 分类（下次自动带出）
-                            if (type != "transfer") {
+                            // 学习：记住这次的 商户+金额区间+时段+账户 → 分类（下次自动带出）。
+                            // A-01：分类只是兜底 other（截图没识别出、用户也没点选）时不写规则库，
+                            // 否则这条脏规则会永久压掉下次 AI 的正确判断。
+                            if (type != "transfer" && catConfirmed) {
                                 com.shanji.app.data.CategoryLearner.learn(
                                     ctx, finalMerchant, finalCat,
                                     amount = amount, hour = dateTime.hour, accountId = accountId
@@ -457,23 +514,21 @@ fun RecordSheet(
                             val oldTotal = com.shanji.app.data.BudgetCalc.spentTotal(store.txs, ym)
                             val oldCat = com.shanji.app.data.BudgetCalc.spentOf(store.txs, ym, finalCat)
                             val addAmt = if (type == "expense") amount else 0.0
-                            if (editing == null) {
-                                store.add(
-                                    newTx(
-                                        type, amount, finalMerchant, finalCat, note, ts, source,
-                                        accountId = accountId,
-                                        toAccountId = if (type == "transfer") toAccountId else ""
-                                    )
-                                )
+                            // 档零#7：记住本次账户，下次新开一笔默认带出
+                            prefs.edit().putString("last_account_id", accountId).apply()
+                            val savedTx = if (editing == null) {
+                                newTx(
+                                    type, amount, finalMerchant, finalCat, note, ts, source,
+                                    accountId = accountId,
+                                    toAccountId = if (type == "transfer") toAccountId else ""
+                                ).also { store.add(it) }
                             } else {
-                                store.update(
-                                    editing.copy(
-                                        type = type, amount = amount, merchant = finalMerchant,
-                                        category = finalCat, note = note, ts = ts,
-                                        accountId = accountId,
-                                        toAccountId = if (type == "transfer") toAccountId else ""
-                                    )
-                                )
+                                editing.copy(
+                                    type = type, amount = amount, merchant = finalMerchant,
+                                    category = finalCat, note = note, ts = ts,
+                                    accountId = accountId,
+                                    toAccountId = if (type == "transfer") toAccountId else ""
+                                ).also { store.update(it) }
                             }
                             // 刚越过预算 → Toast 提醒
                             val totalBudget = com.shanji.app.data.AppStore.budgets.total()
@@ -491,6 +546,20 @@ fun RecordSheet(
                                 }
                             }
                             onDismiss()
+                            // 档零#3：保存后必须有反馈 + 可撤销（原来弹层直接消失，用户不知道成没成）。
+                            // 撤销走软删回滚：新记一笔→删掉刚存的；编辑→把旧值写回去。
+                            val undo: () -> Unit = if (editing == null) {
+                                { store.remove(savedTx.id) }
+                            } else {
+                                { store.update(editing) }
+                            }
+                            AppSnack.show(
+                                ctx,
+                                if (editing == null) "已记 ¥${fmtAmount(amount)} · ${finalMerchant}"
+                                else "已保存修改 · ${finalMerchant}",
+                                actionLabel = "撤销",
+                                onAction = undo
+                            )
                         }
                     }
                 },
@@ -555,15 +624,20 @@ fun RecordSheet(
             title = { Text("删除这笔账单？") },
             text = {
                 Text(
-                    "「${editing.merchant} ¥${fmtAmount(editing.amount)}」删除后不可恢复，确定删除？",
+                    "「${editing.merchant} ¥${fmtAmount(editing.amount)}」删除后可在提示条一键撤销。",
                     fontSize = 14.sp
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
-                    store.remove(editing.id)
+                    val target = editing
+                    store.remove(target.id)
                     onDismiss()
+                    // A7：删除也能撤销——数据层一直是软删墓碑，restore 把 deleted 置回 0
+                    AppSnack.show(
+                        ctx, "已删除「${target.merchant} ¥${fmtAmount(target.amount)}」", "撤销"
+                    ) { store.restore(target.id) }
                 }) { Text("删除", color = Red) }
             },
             dismissButton = {

@@ -109,6 +109,12 @@ fun MainApp(nav: androidx.compose.runtime.State<NavReq>) {
         mutableStateOf(java.time.YearMonth.now())
     }
 
+    // Snackbar 宿主在岗标记：RecordSheet 保存后靠它决定走 Snackbar 还是降级 Toast
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        com.shanji.app.ui.AppSnack.setAttached(true)
+        onDispose { com.shanji.app.ui.AppSnack.setAttached(false) }
+    }
+
     // 系统返回键：子页面返回上级，根页面退出（AI 是 tab，返回回首页）
     androidx.activity.compose.BackHandler(enabled = screen in setOf("search", "calendar", "recurring", "login", "chat")) {
         screen = when (screen) {
@@ -137,6 +143,8 @@ fun MainApp(nav: androidx.compose.runtime.State<NavReq>) {
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        // 全局反馈（记账成功 · 撤销）挂在宿主上：弹层关闭后仍可见
+        snackbarHost = { androidx.compose.material3.SnackbarHost(com.shanji.app.ui.AppSnack.host) },
         bottomBar = {
             if (!imeOpen) NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
                 tabs.forEach { tab ->

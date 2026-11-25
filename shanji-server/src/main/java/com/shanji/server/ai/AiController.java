@@ -82,6 +82,7 @@ public class AiController {
                 String act = null;
                 String delta = null;
                 boolean done;
+                String status = null;
                 boolean waited = false;
                 synchronized (task) {
                     // 内层循环：wait 醒来后就地重取，避免拿等待前的旧值多空转一轮
@@ -93,6 +94,7 @@ public class AiController {
                             sent = c.length();
                         }
                         done = task.done;
+                        if (done) status = task.status; // A-02：status 在 done 之前写入，此处读到的即终态
                         if (act != null || delta != null || done) break;
                         if (waited) break; // 超时醒来仍无数据 → 出去发 ping
                         waited = true;
@@ -105,7 +107,9 @@ public class AiController {
                 }
                 if (delta != null) writeData(out, "delta", delta);
                 if (done) {
-                    write(out, "event: done\n\n");
+                    // A-02：done 事件带 status（"ok"|"error"），客户端据此区分成功/失败终态；
+                    // 旧客户端忽略 data 行，格式向后兼容
+                    writeData(out, "done", "{\"status\":\"" + status + "\"}");
                     out.flush();
                     return;
                 }

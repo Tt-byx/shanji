@@ -5,6 +5,31 @@ import lombok.*;
 
 public class SyncEntities {
 
+    /**
+     * 账户/预算的复合主键 (user_id, id)（P0，见 V3 迁移）：
+     * 客户端默认账户 id 硬编码 acc_*、预算 id 硬编码 total/cat_*，
+     * 单列全局主键会让第二个用户起的同 id 行永远推不上来（ownedByOther 静默跳过）。
+     */
+    public static class UserObjKey implements java.io.Serializable {
+        private Long userId;
+        private String id;
+
+        public UserObjKey() {}
+        public UserObjKey(Long userId, String id) { this.userId = userId; this.id = id; }
+
+        public Long getUserId() { return userId; }
+        public String getId() { return id; }
+        public void setUserId(Long userId) { this.userId = userId; }
+        public void setId(String id) { this.id = id; }
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof UserObjKey k)) return false;
+            return java.util.Objects.equals(userId, k.userId) && java.util.Objects.equals(id, k.id);
+        }
+        @Override public int hashCode() { return java.util.Objects.hash(userId, id); }
+    }
+
     @Entity(name = "TxRecord")
     @Table(name = "user_tx")
     @Getter @Setter @NoArgsConstructor @AllArgsConstructor @Builder
@@ -38,14 +63,16 @@ public class SyncEntities {
 
     @Entity(name = "AccountRecord")
     @Table(name = "user_account")
+    @IdClass(UserObjKey.class)
     @Getter @Setter @NoArgsConstructor @AllArgsConstructor @Builder
     public static class AccountRecord {
         @Id
-        @Column(length = 36)
-        private String id;
-
         @Column(name = "user_id", nullable = false)
         private Long userId;
+
+        @Id
+        @Column(length = 36)
+        private String id;
 
         private String name;
         private String type;
@@ -66,14 +93,16 @@ public class SyncEntities {
 
     @Entity(name = "BudgetRecord")
     @Table(name = "user_budget")
+    @IdClass(UserObjKey.class)
     @Getter @Setter @NoArgsConstructor @AllArgsConstructor @Builder
     public static class BudgetRecord {
         @Id
-        @Column(length = 36)
-        private String id;
-
         @Column(name = "user_id", nullable = false)
         private Long userId;
+
+        @Id
+        @Column(length = 36)
+        private String id;
 
         private String scope;
         private String category;

@@ -44,12 +44,13 @@ public class SyncService {
         if (req.getAccounts() != null) {
             for (var incoming : req.getAccounts()) {
                 if (incoming.getId() == null || incoming.getId().isBlank()) { skipped++; continue; }
-                var existing = accountRepo.findById(incoming.getId()).orElse(null);
-                if (ownedByOther(existing != null ? existing.getUserId() : null, userId)) { skipped++; continue; }
+                // P0：复合主键 (user_id, id) —— 按当前用户查行，别的用户的同 id 行天然不可见，
+                // 默认账户 acc_cash 等硬编码 id 每个用户各持一行，不再被 ownedByOther 静默跳过
+                incoming.setUserId(userId);
+                var existing = accountRepo.findByUserIdAndId(userId, incoming.getId()).orElse(null);
                 if (merge(existing, incoming.getUpdatedAt())) continue;
                 incoming.setName(cut(incoming.getName(), 32));
                 incoming.setType(cut(incoming.getType(), 16));
-                incoming.setUserId(userId);
                 accountRepo.save(incoming);
                 accepted++;
             }
@@ -57,12 +58,12 @@ public class SyncService {
         if (req.getBudgets() != null) {
             for (var incoming : req.getBudgets()) {
                 if (incoming.getId() == null || incoming.getId().isBlank()) { skipped++; continue; }
-                var existing = budgetRepo.findById(incoming.getId()).orElse(null);
-                if (ownedByOther(existing != null ? existing.getUserId() : null, userId)) { skipped++; continue; }
+                // P0：同上，预算 id（total / cat_*）按用户隔离
+                incoming.setUserId(userId);
+                var existing = budgetRepo.findByUserIdAndId(userId, incoming.getId()).orElse(null);
                 if (merge(existing, incoming.getUpdatedAt())) continue;
                 incoming.setScope(cut(incoming.getScope(), 16));
                 incoming.setCategory(cut(incoming.getCategory(), 32));
-                incoming.setUserId(userId);
                 budgetRepo.save(incoming);
                 accepted++;
             }

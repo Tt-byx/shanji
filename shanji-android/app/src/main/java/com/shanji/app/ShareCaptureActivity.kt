@@ -149,6 +149,8 @@ class ShareCaptureActivity : ComponentActivity() {
                         source = "share",
                         presetMerchant = aiResult?.merchant ?: textPreset,
                         presetAmount = aiResult?.amount,
+                        // A-01：识别出的分类一起预填（原来不传 → RecordSheet 兜底钉死"餐饮"）
+                        presetCategory = aiResult?.category ?: "",
                         presetDateTime = aiResult?.time?.let {
                             runCatching {
                                 LocalDateTime.parse(it, DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))

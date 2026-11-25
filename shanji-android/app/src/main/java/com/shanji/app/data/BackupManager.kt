@@ -1,34 +1,72 @@
 package com.shanji.app.data
 
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-/* 备份/恢复：JSON（与旧版 tx.json 格式兼容）与 CSV（Excel 可直接打开，支持导回） */
+/* 备份/恢复：JSON（v2 含账户/预算/固定支出，兼容 v1 纯账单数组）与 CSV（Excel 可直接打开，支持导回） */
 object BackupManager {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val timeFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 
-    /** 解析备份 JSON，格式非法抛异常 */
-    fun parseJson(text: String): List<Tx> = json.decodeFromString<List<Tx>>(text)
+    /** 解析出的备份内容：v1 只有账单（其余字段为空，恢复时只动账单），v2 四类齐全 */
+    data class BackupData(
+        val txs: List<Tx>,
+        val accounts: List<Account> = emptyList(),
+        val budgets: List<Budget> = emptyList(),
+        val fixeds: List<Recurring> = emptyList()
+    )
+
+    /**
+     * v2 备份结构（A2）：旧版只导账单，恢复后账户/预算/固定支出全丢。
+     * 只增字段不改语义：ignoreUnknownKeys 让未来 v3 也能被这里读回来。
+     */
+    @Serializable
+    data class BackupV2(
+        val version: Int = 2,
+        val txs: List<Tx> = emptyList(),
+        val accounts: List<Account> = emptyList(),
+        val budgets: List<Budget> = emptyList(),
+        val fixeds: List<Recurring> = emptyList()
+    )
+
+    /**
+     * 解析备份 JSON，格式非法抛异常。
+     * 兼容旧格式：v1 是纯账单数组（以 '[' 开头），v2 是带 version 的对象——按首字符分流。
+     */
+    fun parseJson(text: String): BackupData {
+        val t = text.removePrefix("\uFEFF").trim()
+        return if (t.startsWith("[")) {
+            BackupData(txs = json.decodeFromString<List<Tx>>(t))
+        } else {
+            val v2 = json.decodeFromString<BackupV2>(t)
+            BackupData(v2.txs, v2.accounts, v2.budgets, v2.fixeds)
+        }
+    }
 
     /** CSV 导出：utf-8-sig（BOM）由调用方写入，保证 Excel 中文不乱码 */
     fun toCsv(txs: List<Tx>): String {
         val sb = StringBuilder()
-        sb.appendLine("ID,类型,金额,商户,分类,备注,时间,来源")
+        // 旧 8 列的顺序与表头不动（老用户手工编辑过的列位不能变），新 3 列追加在尾部（A3）
+        sb.appendLine("ID,类型,金额,商户,分类,备注,时间,来源,type,account_id,to_account_id")
         for (t in txs) {
             sb.appendLine(
                 listOf(
                     t.id,
-                    if (t.type == "income") "收入" else "支出",
+                    // 转账不再写成「支出」——写「转账」至少不误导人；round-trip 由尾部 type 列保证
+                    if (t.type == "income") "收入" else if (t.type == "transfer") "转账" else "支出",
                     t.amount.toString(),
                     esc(t.merchant),
                     Categories.of(t.category).label,
                     esc(t.note),
                     timeFmt.format(Instant.ofEpochMilli(t.ts).atZone(ZoneId.systemDefault())),
-                    if (t.source == "share") "分享" else if (t.source == "recurring") "周期" else "手动"
+                    if (t.source == "share") "分享" else if (t.source == "recurring") "周期" else "手动",
+                    t.type,          // 原样导出 expense/income/transfer，导入优先认它
+                    t.accountId,
+                    t.toAccountId
                 ).joinToString(",")
             )
         }
@@ -113,7 +151,12 @@ object BackupManager {
             "category" to (find(fuzzy = false, "交易分类", "交易类型", "分类") ?: -1),
             "note" to (find(fuzzy = false, "商品说明", "商品", "备注", "note") ?: -1),
             "source" to (find(fuzzy = false, "来源") ?: -1),
-            "status" to (find(fuzzy = false, "交易状态", "当前状态", "状态") ?: -1)
+            "status" to (find(fuzzy = false, "交易状态", "当前状态", "状态") ?: -1),
+            // A3：闪记自家新表头尾部 3 列（老 CSV 没有 → -1 → 走旧逻辑，向后兼容）
+            // 注意 rawType 必须精确匹配英文 "type"，不能被中文「类型」列抢走
+            "rawType" to (find(fuzzy = false, "type") ?: -1),
+            "accountId" to (find(fuzzy = false, "account_id") ?: -1),
+            "toAccountId" to (find(fuzzy = false, "to_account_id") ?: -1)
         )
     }
 
@@ -140,12 +183,20 @@ object BackupManager {
 
         // 收/支：支付宝「不计收支」（转账/余额变动）跳过；认不出时按金额正负判断
         val typeRaw = if (col != null) cell("type") else cols.getOrNull(1)?.trim() ?: ""
-        if (typeRaw.contains("不计收支") || typeRaw.contains("转账")) return "不计收支/转账"
-        // 负数金额 = 退款/转入 → 记收入，不丢行（不因「金额<=0」整行丢弃）
+        // A3：闪记自家新表头带原始 type 列（expense/income/transfer）→ 优先用它，
+        // 转账行才能原样导回、不再被当成支出；老 CSV 没有该列（rawType=""）走下面的旧逻辑
+        val rawType = cell("rawType").trim().lowercase()
         val type = when {
-            amount < 0 -> "income"
-            typeRaw.contains("收入") -> "income"
-            else -> "expense"
+            rawType == "expense" || rawType == "income" || rawType == "transfer" -> rawType
+            else -> {
+                if (typeRaw.contains("不计收支") || typeRaw.contains("转账")) return "不计收支/转账"
+                // 负数金额 = 退款/转入 → 记收入，不丢行（不因「金额<=0」整行丢弃）
+                when {
+                    amount < 0 -> "income"
+                    typeRaw.contains("收入") -> "income"
+                    else -> "expense"
+                }
+            }
         }
 
         val timeRaw = if (col != null) cell("time") else cols.getOrNull(6)?.trim() ?: ""
@@ -187,7 +238,15 @@ object BackupManager {
             "周期" -> "recurring"
             else -> "manual"
         }
-        txs.add(Tx(id, type, round2(kotlin.math.abs(amount)), merchant, category, note, ts, source))
+        // A3：账户列（老 CSV 没有 → 空 → 兜底现金，与旧版行为一致；转账行靠它保留转入转出账户）
+        val accountId = cell("accountId").trim().ifBlank { "acc_cash" }
+        val toAccountId = cell("toAccountId").trim()
+        txs.add(
+            Tx(
+                id, type, round2(kotlin.math.abs(amount)), merchant, category, note, ts, source,
+                accountId = accountId, toAccountId = toAccountId
+            )
+        )
         return null
     }
 

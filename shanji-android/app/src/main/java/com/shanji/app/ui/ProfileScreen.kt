@@ -71,11 +71,13 @@ fun ProfileScreen(onRecurring: () -> Unit = {}, onLogin: () -> Unit = {}) {
     // 登录态变化时触发重组（logout/login 后立即刷新卡片）
     var authVersion by remember { mutableStateOf(0) }
 
-    var pendingImport by remember { mutableStateOf<List<Tx>?>(null) }
+    var pendingImport by remember { mutableStateOf<BackupManager.BackupData?>(null) }
     // CSV 导入：解析结果 to 新账单（含失败行计数与样例）
     var pendingCsv by remember { mutableStateOf<Pair<BackupManager.CsvParseResult, List<Tx>>?>(null) }
     // D5：读文件+解析是重活，解析期间给 loading 态，主线程不冻结
     var importing by remember { mutableStateOf(false) }
+    // A7：清空前的账单快照，供 Snackbar「撤销」写回——只存内存（撤销窗口仅几秒，进程被杀就放弃）
+    var clearSnapshot by remember { mutableStateOf<List<Tx>?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -85,7 +87,13 @@ fun ProfileScreen(onRecurring: () -> Unit = {}, onLogin: () -> Unit = {}) {
                 context.contentResolver.openOutputStream(uri)?.use {
                     it.write(AppStore.store.exportJson().toByteArray(Charsets.UTF_8))
                 }
-            }.onSuccess { android.widget.Toast.makeText(context, "已导出 ${txs.size} 笔账单", android.widget.Toast.LENGTH_SHORT).show() }
+            }.onSuccess {
+                android.widget.Toast.makeText(
+                    context,
+                    "已导出 ${txs.size} 笔账单及账户/预算/固定支出",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
                 .onFailure { android.widget.Toast.makeText(context, "导出失败", android.widget.Toast.LENGTH_SHORT).show() }
         }
     }
@@ -170,6 +178,8 @@ fun ProfileScreen(onRecurring: () -> Unit = {}, onLogin: () -> Unit = {}) {
 
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+            // U-P0：补滚动容器——小屏/大字体下「AI 主动提醒」「数据管理」曾永久掉出屏幕
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
     ) {
         Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 16.dp)) {
@@ -401,9 +411,18 @@ fun ProfileScreen(onRecurring: () -> Unit = {}, onLogin: () -> Unit = {}) {
             onDismissRequest = { confirmClear = false },
             title = { Text("清空全部数据") },
             // U10：说清实际范围——只清账单，预算/账户/固定支出保留
-            text = { Text("将清空全部 ${txs.size} 笔账单（预算/账户/固定支出保留），不可恢复，建议先导出备份。") },
+            text = { Text("将清空全部 ${txs.size} 笔账单（预算/账户/固定支出保留），清空后几秒内可点撤销，建议先导出备份。") },
             confirmButton = {
-                TextButton(onClick = { AppStore.store.clear(); confirmClear = false }) {
+                TextButton(onClick = {
+                    // A7：清空前留内存快照 → Snackbar 撤销时 replaceAll 写回（只清账单，故快照只含账单）
+                    clearSnapshot = txs.toList()
+                    AppStore.store.clear()
+                    confirmClear = false
+                    AppSnack.show(context, "已清空 ${clearSnapshot?.size ?: 0} 笔账单", "撤销") {
+                        clearSnapshot?.let { snap -> AppStore.store.replaceAll(snap) }
+                        clearSnapshot = null
+                    }
+                }) {
                     Text("清空", color = Red)
                 }
             },
@@ -419,16 +438,41 @@ fun ProfileScreen(onRecurring: () -> Unit = {}, onLogin: () -> Unit = {}) {
             confirmButton = {}
         )
     }
-    pendingImport?.let { list ->
+    pendingImport?.let { backup ->
         AlertDialog(
             onDismissRequest = { pendingImport = null },
             title = { Text("恢复备份") },
-            text = { Text("备份含 ${list.size} 笔账单，恢复会覆盖当前全部账单（${txs.size} 笔），继续？") },
+            text = {
+                // v1 旧备份没有这三类 → 只恢复账单、其余保持现状；v2 才按 id 写入
+                val extra = if (backup.accounts.isEmpty() && backup.budgets.isEmpty() && backup.fixeds.isEmpty())
+                    "。这是旧版备份（不含账户/预算/固定支出），这三类保持现状。"
+                else
+                    "，并按 id 覆盖/写入 ${backup.accounts.size} 个账户、" +
+                        "${backup.budgets.size} 条预算、${backup.fixeds.size} 条固定支出。继续？"
+                Text("备份含 ${backup.txs.size} 笔账单，恢复会覆盖当前全部账单（${txs.size} 笔）$extra")
+            },
             confirmButton = {
                 TextButton(onClick = {
-                    AppStore.store.replaceAll(list)
+                    // A7 撤销用快照只存内存：Snackbar 只有几秒，进程被杀就放弃（可再导一次备份）
+                    val snap = BackupManager.BackupV2(
+                        txs = AppStore.store.txs.toList(),
+                        accounts = AppStore.accounts.list.toList(),
+                        budgets = AppStore.budgets.list.toList(),
+                        fixeds = AppStore.recurring.list.toList()
+                    )
+                    // 账单整体替换；账户/预算/固定支出按 id upsert（A2），各自观察流回刷 UI
+                    AppStore.store.replaceAll(backup.txs)
+                    AppStore.accounts.restoreAll(backup.accounts)
+                    AppStore.budgets.restoreAll(backup.budgets)
+                    AppStore.recurring.addAll(backup.fixeds)
                     pendingImport = null
-                    android.widget.Toast.makeText(context, "已恢复 ${list.size} 笔账单", android.widget.Toast.LENGTH_SHORT).show()
+                    AppSnack.show(context, "已恢复 ${backup.txs.size} 笔账单", "撤销") {
+                        // 撤销 = 把恢复前快照 replaceAll 写回去（含把恢复新增的行软删掉）
+                        AppStore.store.replaceAll(snap.txs)
+                        AppStore.accounts.replaceAll(snap.accounts)
+                        AppStore.budgets.replaceAll(snap.budgets)
+                        AppStore.recurring.replaceAll(snap.fixeds)
+                    }
                 }) { Text("恢复") }
             },
             dismissButton = { TextButton(onClick = { pendingImport = null }) { Text("取消") } }
@@ -467,7 +511,11 @@ fun ProfileScreen(onRecurring: () -> Unit = {}, onLogin: () -> Unit = {}) {
                 TextButton(enabled = fresh.isNotEmpty(), onClick = {
                     AppStore.store.addAll(fresh)
                     pendingCsv = null
-                    android.widget.Toast.makeText(context, "已导入 ${fresh.size} 笔账单", android.widget.Toast.LENGTH_SHORT).show()
+                    // A7：记下本次导入的 id，撤销 = 批量软删这批（墓碑保留，可同步传播）
+                    val importedIds = fresh.map { it.id }
+                    AppSnack.show(context, "已导入 ${importedIds.size} 笔账单", "撤销") {
+                        AppStore.store.removeMany(importedIds)
+                    }
                 }) { Text("导入") }
             },
             dismissButton = { TextButton(onClick = { pendingCsv = null }) { Text("取消") } }

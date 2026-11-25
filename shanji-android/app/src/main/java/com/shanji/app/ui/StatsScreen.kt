@@ -103,6 +103,9 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var aiInsight by remember { mutableStateOf<String?>(null) }
     var aiLoading by remember { mutableStateOf(true) } // 首帧即骨架，避免规则文案闪现
+    // A-03：429（服务端信号量满/上游限流）降级成规则文案时要可见——
+    // 用户分不清"AI 忙"还是"AI 不行"，降级原因给一句话说明
+    var aiDegraded by remember { mutableStateOf(false) }
     var insightTick by remember { mutableStateOf(0) }  // 「重新生成」自增打破缓存
     // F22：洞察数字可点开溯源明细；#CARD# 操作按钮与 AI 对话同一套协议
     var traceQuery by remember { mutableStateOf<Map<String, String>?>(null) }
@@ -137,17 +140,24 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
                                 ctx, "分类「$cat」不认识，预算没设置", android.widget.Toast.LENGTH_SHORT
                             ).show()
                         } else {
+                            // A-21：执行前记旧值，落库后给「撤销」——budget_set 原来直落库无回退
+                            val old = AppStore.budgets.ofCategory(catKey)
                             AppStore.budgets.set("category", catKey, amount)
-                            android.widget.Toast.makeText(
-                                ctx, "已设置${Categories.of(catKey).label}预算 ¥${fmtAmount(amount)}",
-                                android.widget.Toast.LENGTH_SHORT
-                            ).show()
+                            AppSnack.show(
+                                ctx,
+                                "已设置${Categories.of(catKey).label}预算 ¥${fmtAmount(amount)}",
+                                "撤销"
+                            ) {
+                                // 旧值 ≤0 时 BudgetStore 走删除分支，等价于回到"没设过"的状态
+                                AppStore.budgets.set("category", catKey, old)
+                            }
                         }
                     } else {
+                        val old = AppStore.budgets.total()
                         AppStore.budgets.set("total", "", amount)
-                        android.widget.Toast.makeText(
-                            ctx, "已设置总预算 ¥${fmtAmount(amount)}", android.widget.Toast.LENGTH_SHORT
-                        ).show()
+                        AppSnack.show(ctx, "已设置总预算 ¥${fmtAmount(amount)}", "撤销") {
+                            AppStore.budgets.set("total", "", old)
+                        }
                     }
                 } else {
                     // U1：AI 没给金额时不能静默无反应
@@ -175,6 +185,7 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
     }
     androidx.compose.runtime.LaunchedEffect(ym, dataVersion, insightTick) {
         if (insights.isEmpty() || isWeek) { aiLoading = false; return@LaunchedEffect }
+        aiDegraded = false // 每轮重新判定，上一轮的降级提示不残留
         // 缓存 key 必须是数据指纹：进程内 version 重启归零会撞上别的时期的旧缓存（同屏两个矛盾数字），
         // 而且每写一次库 version++ 会让缓存永远不命中、每次进页都白调 AI。
         // 指纹只算当月账单（改 9 月的账不该让 11 月缓存失效）；Long 位宽防 32 位碰撞（G7/G8）
@@ -200,6 +211,12 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
             aiInsight = it
             // U6：clearPrefix 用全前缀 insight2_——往月条目同样不再被读，一次清光不随月份堆积
             com.shanji.app.data.MonthlyReportStore.put(ctx, cacheKey, it, clearPrefix = "insight2_")
+        }
+        if (r.isFailure) {
+            // A-03：只有限流类错误（friendlyError 的 429 文案「操作太频繁了」/ 服务端「AI 忙不过来」）
+            // 标记可见降级；其它失败维持原静默降级，不打扰用户
+            val msg = r.exceptionOrNull()?.message ?: ""
+            aiDegraded = msg.contains("429") || msg.contains("频繁") || msg.contains("忙不过来")
         }
         aiLoading = false
     }
@@ -378,8 +395,18 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
                                 }
                             }
                         }
-                        else -> insights.forEach {
-                            Text("· $it", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface, lineHeight = 20.sp)
+                        else -> {
+                            // A-03：降级成规则文案时给可见原因（复用规则降级这一支，不改布局）
+                            if (aiDegraded) {
+                                Text(
+                                    "AI 正忙，先用规则版给你看",
+                                    fontSize = 12.sp, color = Amber, lineHeight = 18.sp
+                                )
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            insights.forEach {
+                                Text("· $it", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface, lineHeight = 20.sp)
+                            }
                         }
                     }
                 }

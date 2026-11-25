@@ -91,7 +91,12 @@ fun HomeScreen(
                 fontSize = 14.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
             IconButton(onClick = { if (!isCurrent) onViewYmChange(viewYm.plusMonths(1)) }, enabled = !isCurrent) {
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "下个月", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                // 禁用态真正变灰（原来 enabled=false 但图标颜色与可用态一致，看着像坏了）
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight, "下个月",
+                    tint = if (isCurrent) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
@@ -188,7 +193,7 @@ fun HomeScreen(
                         }
                     }
                 }
-                item { Spacer(Modifier.height(72.dp)) } // 给悬浮 FAB 留位，避免遮住最后一笔
+                item { Spacer(Modifier.height(96.dp)) } // 给悬浮 FAB 留位（56dp FAB + 20dp 边距 + 余量），避免遮住最后一笔
             }
         }
     }
@@ -209,7 +214,7 @@ fun HomeScreen(
 }
 
 @Composable
-internal fun TxRow(tx: Tx, onClick: () -> Unit = {}) {
+internal fun TxRow(tx: Tx, enabled: Boolean = true, onClick: () -> Unit = {}) {
     val cat = Categories.of(tx.category)
     val isTransfer = tx.type == "transfer"
     val accounts = com.shanji.app.data.AppStore.accounts
@@ -217,7 +222,8 @@ internal fun TxRow(tx: Tx, onClick: () -> Unit = {}) {
     val dark = androidx.compose.foundation.isSystemInDarkTheme()
     Row(
         Modifier.fillMaxWidth()
-            .clickable(onClick = onClick)
+            // enabled=false 的只读场景（日历/溯源）不再注册点击：原来有波纹却毫无反应
+            .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

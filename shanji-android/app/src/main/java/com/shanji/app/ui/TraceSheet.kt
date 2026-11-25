@@ -77,6 +77,8 @@ fun TraceSheet(
                 items(hits.size) { i ->
                     TxRow(
                         hits[i],
+                        // 没有编辑入口的调用方（统计页）= 只读，不注册点击
+                        enabled = onEdit != null,
                         onClick = onEdit?.let { edit ->
                             { onDismiss(); edit(hits[i].id) }
                         } ?: {}

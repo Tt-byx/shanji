@@ -193,7 +193,7 @@ fun CalendarScreen(onBack: () -> Unit) {
                         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                     ) {
                         Column(Modifier.padding(4.dp)) {
-                            items.forEach { tx -> TxRow(tx) }
+                            items.forEach { tx -> TxRow(tx, enabled = false) } // 日历明细只读，不注册点击
                         }
                     }
                 }

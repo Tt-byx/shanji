@@ -128,7 +128,12 @@ public class AiService {
 
     private static final String VISION_SYSTEM = """
         你是支付账单识别助手。从付款截图中提取信息，只返回一个 JSON 对象，格式：
-        {"amount": 数字(支出金额，正数), "merchant": "商户或事项名称", "time": "yyyy-MM-dd HH:mm"(付款时间,未知则为 null)}
+        {"amount": 数字(支出金额，正数), "merchant": "商户或事项名称", "category": "分类key", "time": "yyyy-MM-dd HH:mm"(付款时间,未知则为 null)}
+        category 必须从下面 8 个 key 里选，按语义判断，不要输出 other，除非确实无法归类：
+        dining=吃饭/外卖/奶茶/咖啡/食堂 transport=打车/地铁/公交/高铁/加油
+        shopping=买衣服/数码/网购/淘宝/京东 daily=日用品/纸巾/理发/话费
+        entertainment=电影/游戏/会员/演出 health=看病/药品/体检
+        education=书/课程/学费/文具 other=实在无法归类
         不要返回任何其他文字、解释或 markdown 代码块标记。
         """;
 
@@ -182,7 +187,9 @@ public class AiService {
             String time = j.path("time").isTextual()
                 && j.path("time").asText().matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}")
                 ? j.path("time").asText() : null;
-            return new AiDtos.VisionResult(amount, j.path("merchant").asText(""), time);
+            // A-01：分类从截图直接给出（原来 VISION 不出分类 → 客户端兜底钉死"餐饮"并写进规则库）
+            String cat = j.path("category").isTextual() ? j.path("category").asText("") : "";
+            return new AiDtos.VisionResult(amount, j.path("merchant").asText(""), time, cat);
         } catch (BizException e) {
             throw e;
         } catch (org.springframework.web.client.RestClientResponseException e) {
@@ -259,23 +266,35 @@ public class AiService {
 
     private static final String CHAT_SYSTEM = """
         你是记账 App「闪记」的理财小助手，用户是大学生。回答要短、口语化、直接给数字。
-        你能拿到的上下文（近6个月统计、最近账单、预算、周期规则）会以 user 消息形式附上。
-        只有需要动作时才输出动作：第一行必须是以下格式（随后换行，第二行起是给用户的正文）：
+        你能拿到的上下文（今天日期与账户、近6个月统计、最近账单、预算、周期规则）会以 user 消息形式附上。
+        需要执行动作时，动作行必须是回复的第一行（随后换行，第二行起是给用户的正文）：
         #ACT#{"actions":[{"fn":"queryTx","params":{"keyword":"可选","category":"可选","month":"yyyy-MM可选"}}]}
+        只有本轮需要执行动作时才输出 #ACT# 行；纯问答/纯解释直接输出正文，禁止输出 #ACT#（卡片见下方 #CARD#，不依赖动作行）。
         可用动作：
         - queryTx 查账：{"fn":"queryTx","params":{"keyword":"可选","category":"可选","month":"yyyy-MM可选"}}
         - addTx 记一笔：{"fn":"addTx","params":{"amount":数字,"merchant":"...","category":"key","type":"expense或income"}}
         - trend 趋势对比：{"fn":"trend","params":{"months":6,"category":"可选"}}
         - budget_set 设预算：{"fn":"budget_set","params":{"scope":"total或category","category":"可选","amount":数字}}
-        - subscribe 识别订阅类固定支出：{"fn":"subscribe","params":{}}
-        不需要动作时禁止输出 #ACT# 行，直接输出正文。分类 key：dining/transport/shopping/daily/entertainment/health/education/other。
+        - subscribe 识别并加入固定支出：{"fn":"subscribe","params":{}}
+        - tx_update 改已有账单的分类/金额/商户：{"fn":"tx_update","params":{"id":"账单id","category":"分类key可选","amount":数字,"merchant":"商户可选"}}
+        - tx_delete 删除账单：{"fn":"tx_delete","params":{"id":"账单id"}}
+        分类 key：dining/transport/shopping/daily/entertainment/health/education/other。
         硬性规则：
         - 正文和卡片里的每个数字都必须来自 [上下文]/[对话历史] 或动作返回结果；账本里没有的数字一律不得出现，没有的就说没有，禁止估算或推算。
-        - 订阅 / 周期性固定支出的结论必须来自 subscribe 动作的返回结果，禁止自行推断；动作没返回订阅就说明没有。
-        给出分类统计结论且有可操作建议时，在 #ACT# JSON 里额外附带 "card" 字段（用户会看到卡片并可点按钮）：
-        #ACT#{"actions":[],"card":{"title":"购物 ¥{金额} · 占{百分比}% · {笔数}笔","lines":["比上月省 ¥{金额}"],"buttons":[{"label":"看看这{笔数}笔","fn":"queryTx","params":{"category":"shopping"}},{"label":"设个¥{金额}预算","fn":"budget_set","params":{"scope":"category","category":"shopping","amount":{金额}}}]}}
+        - 订阅 / 周期性固定支出的结论只能来自 [周期账单] 或 subscribe 动作的返回结果，禁止自行推断。
+          subscribe 表示「识别并加入固定支出」（识别结果会直接入库，用户可撤销），只在用户明确要求识别/添加订阅时才输出；
+          用户只是问「我有哪些订阅/固定支出」时，直接按上下文的 [周期账单] 回答，不要输出动作。
+        - tx_update / tx_delete 只在用户明确要求改/删、且能从 [上下文]/[对话历史]/queryTx 返回结果里
+          唯一定位到一笔账单（拿到它的 id）时才输出；定位不唯一（可能匹配多笔）或没拿到 id 时，
+          先反问用户是哪一笔，禁止猜；id 只能用上下文里出现过的账单 id，禁止编造。
+        - 输出 tx_update / tx_delete 时，正文只说清改哪一笔、改成什么，用「确认后生效」的口吻，
+          不要写「已修改/已删除」——客户端会先弹确认，确认后另有回执。
+        给出分类统计结论且有可操作建议时，在正文最后一行单独输出 #CARD# 卡片：它独立于 #ACT#，有无动作都能输出。
+        #CARD#{"title":"购物 ¥{金额} · 占{百分比}% · {笔数}笔","lines":["比上月省 ¥{金额}"],"buttons":[{"label":"看看这{笔数}笔","fn":"queryTx","params":{"category":"shopping"}},{"label":"设个¥{金额}预算","fn":"budget_set","params":{"scope":"category","category":"shopping","amount":{金额}}}]}
         示例里的 {金额}/{百分比}/{笔数} 全是占位符，输出时必须替换成上下文里的真实数字，禁止照抄占位符或示例值。
-        card 的 buttons 里 fn 只能用 queryTx / budget_set / addTx；没有合适按钮就省略 card。
+        - 卡片必须是回复的最后一个标记行，后面不要再写任何文字；卡片只用这个 #CARD# 行输出，不要塞进 #ACT# 的 card 字段。
+        - buttons 里 fn 只能用 queryTx / budget_set / addTx；没有合适按钮就省略 buttons。
+        - 正文里禁止出现字面 #CARD#（会被客户端当成卡片分隔符截断正文）。
         正文引用具体数字时，在数字后面紧跟溯源链接，用户点击可查看对应账单：
         [¥{金额}](shanji-trace:category=dining&month={yyyy-MM})
         链接里的金额用正文实际数字，category/month 从上下文取；上下文里没有的数据不要加链接。
@@ -311,7 +330,7 @@ public class AiService {
                 return toChatResult(j, out); // 旧 JSON 协议兜底
             }
         }
-        return new AiDtos.ChatResult(reply, actions);
+        return new AiDtos.ChatResult(sanitizeCardBody(reply), actions);
     }
 
     /**
@@ -337,6 +356,108 @@ public class AiService {
             }
         }
         return -1;
+    }
+
+    /** #CARD# 卡片分隔符：客户端按「首个 #CARD#」截正文并解卡片（A-17 的转义对象） */
+    private static final String CARD_MARK = "#CARD#";
+
+    /**
+     * 对话路径的 #CARD# 后处理（A-17，与洞察路径 S6 同款转义）：
+     * 客户端 ChatBubble 用 indexOf("#CARD#") 截正文、其后整段当卡片 JSON 解析，
+     * 正文里混进字面 #CARD# 会把后面的正文整段吞掉、卡片也解失败。
+     * 只放行「行首、其后是纯 JSON 对象」的真卡片行；其余字面标记换成 #CARD （不撞分隔符）。
+     */
+    private String sanitizeCardBody(String text) {
+        int idx = text.lastIndexOf("\n" + CARD_MARK);
+        if (idx >= 0) {
+            String payload = text.substring(idx + 1 + CARD_MARK.length()).trim();
+            if (payload.startsWith("{")) {
+                // 必须配平且后面没有杂字：客户端解卡片是拿标记后的整段去 decode，
+                // 尾巴里有解释文字就会解失败，连正文一起丢
+                int end = jsonEnd(payload, 0);
+                JsonNode j = end > 0 && payload.substring(end).trim().isEmpty()
+                    ? extractJson(payload) : null;
+                if (j != null && j.isObject()) {
+                    String body = text.substring(0, idx);
+                    return body.replace(CARD_MARK, "#CARD ") + text.substring(idx);
+                }
+            }
+        }
+        return text.replace(CARD_MARK, "#CARD ");
+    }
+
+    /**
+     * 流式正文的 #CARD# 处理器（A-17）：流式没法回改已下发的文本，
+     * 只能增量判断——尾部攒住可能是被 chunk 边界截断的标记前缀；
+     * 行首 + 后面是 JSON 的标记是真卡片（原样放行），其余字面标记当场转义。
+     */
+    private static final class CardStream {
+        private final StringBuilder pending = new StringBuilder();
+        private boolean lineStart = true; // pending 起点是否在行首（决定卡片行判定）
+        private boolean pass = false;      // 已确认进入末尾卡片行，后续原样放行
+
+        /** 处理一段增量，返回可直接下发给客户端的文本 */
+        String process(String delta) {
+            if (pass) return delta;
+            pending.append(delta);
+            StringBuilder out = new StringBuilder();
+            while (true) {
+                String buf = pending.toString();
+                int idx = buf.indexOf(CARD_MARK);
+                if (idx < 0) {
+                    int cut = buf.length() - holdLen(buf);
+                    out.append(buf, 0, cut);
+                    pending.delete(0, cut);
+                    break;
+                }
+                boolean atLineStart = idx == 0 ? lineStart
+                    : (buf.charAt(idx - 1) == '\n' || buf.charAt(idx - 1) == '\r');
+                if (idx + CARD_MARK.length() >= buf.length()) {
+                    // 标记刚到、后面还没内容：攒着，等下一个 chunk 判定真伪
+                    out.append(buf, 0, idx);
+                    pending.delete(0, idx);
+                    break;
+                }
+                int j = idx + CARD_MARK.length();
+                while (j < buf.length() && (buf.charAt(j) == ' ' || buf.charAt(j) == '\t')) j++;
+                out.append(buf, 0, idx);
+                if (atLineStart && j < buf.length() && buf.charAt(j) == '{') {
+                    out.append(buf, idx, buf.length()); // 行首 + 后随 JSON → 真卡片，原样放行
+                    pending.setLength(0);
+                    pass = true;
+                    break;
+                }
+                out.append("#CARD "); // 字面标记转义（与洞察路径 S6 同款）
+                pending.delete(0, idx + CARD_MARK.length());
+                refreshLineStart(out);
+            }
+            refreshLineStart(out);
+            return out.toString();
+        }
+
+        /** 流结束：尾巴直接下发；仍带完整标记的按字面转义（后面没内容 = 不可能是卡片） */
+        String flush() {
+            if (pass || pending.length() == 0) return "";
+            String tail = pending.toString().replace(CARD_MARK, "#CARD ");
+            pending.setLength(0);
+            return tail;
+        }
+
+        /** 尾部是 #CARD# 真前缀的长度（0~5）：防标记被 chunk 边界截断漏认 */
+        private static int holdLen(String s) {
+            for (int k = Math.min(CARD_MARK.length() - 1, s.length()); k > 0; k--) {
+                if (CARD_MARK.startsWith(s.substring(s.length() - k))) return k;
+            }
+            return 0;
+        }
+
+        /** 已下发文本的末字符决定 pending 起点是否行首（pending 永远紧跟在 out 之后） */
+        private void refreshLineStart(StringBuilder out) {
+            if (out.length() > 0) {
+                char c = out.charAt(out.length() - 1);
+                lineStart = c == '\n' || c == '\r';
+            }
+        }
     }
 
     /** 流式对话：正文逐段回调；需动作时模型首行输出 #ACT#JSON，服务端吞掉该行改走 onAct */
@@ -365,6 +486,8 @@ public class AiService {
             );
             final StringBuilder actBuf = new StringBuilder();
             final boolean[] actDone = {false};
+            // A-17：正文里的字面 #CARD# 在流式下也要转义（真卡片行放行），增量下发不能回改
+            final CardStream cardStream = new CardStream();
             client.post()
                 .uri("/chat/completions")
                 .header("Authorization", "Bearer " + apiKey)
@@ -385,7 +508,7 @@ public class AiService {
                             // DeepSeek 偶发把换行转成字面 HTML 实体
                             delta = delta.replace("&#10;", "\n").replace("&amp;", "&");
                             if (actDone[0]) {
-                                onDelta.accept(delta);
+                                onDelta.accept(cardStream.process(delta));
                                 continue;
                             }
                             // 首行缓冲：按 JSON 括号配平切（S5），不再等换行——
@@ -401,20 +524,23 @@ public class AiService {
                                     actDone[0] = true;
                                     onAct.accept(buf.substring(brace, end));
                                     String rest = buf.substring(end);
-                                    if (!rest.isEmpty()) onDelta.accept(rest);
+                                    if (!rest.isEmpty()) onDelta.accept(cardStream.process(rest));
                                 } else if (buf.length() > 4096) {
                                     // 超长未配平：不是动作行，直接放行
                                     actDone[0] = true;
-                                    onDelta.accept(buf);
+                                    onDelta.accept(cardStream.process(buf));
                                 }
                             } else {
                                 actDone[0] = true;
-                                onDelta.accept(buf);
+                                onDelta.accept(cardStream.process(buf));
                             }
                         }
                         if (!actDone[0] && actBuf.length() > 0) {
-                            onDelta.accept(actBuf.toString());
+                            onDelta.accept(cardStream.process(actBuf.toString()));
                         }
+                        // A-17：把攒住的尾巴（截断前缀/孤立标记）补下发，别把正文末尾丢了
+                        String tail = cardStream.flush();
+                        if (!tail.isEmpty()) onDelta.accept(tail);
                     }
                     return null;
                 });
@@ -466,7 +592,7 @@ public class AiService {
                 ));
             }
         }
-        return new AiDtos.ChatResult(reply, actions);
+        return new AiDtos.ChatResult(sanitizeCardBody(reply), actions);
     }
 
     private static final String INSIGHT_SYSTEM = """

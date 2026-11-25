@@ -11,5 +11,6 @@ package com.shanji.app.data
 data class AiResult(
     val amount: Double?,
     val merchant: String?,
-    val time: String?   // "yyyy-MM-dd HH:mm"，解析失败为 null
+    val time: String?,  // "yyyy-MM-dd HH:mm"，解析失败为 null
+    val category: String? = null  // 分类 key，识别不出为 null（A-01）
 )

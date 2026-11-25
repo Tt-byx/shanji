@@ -36,6 +36,14 @@ interface TxDao {
     @Query("UPDATE txs SET deleted = 1, dirty = 1, updatedAt = :updatedAt WHERE deleted = 0")
     suspend fun softClear(updatedAt: Long)
 
+    /* 撤销软删（A7）：墓碑置回活跃；dirty=1 让「删除的回滚」也走云同步传播，避免其它设备还留着删除态 */
+    @Query("UPDATE txs SET deleted = 0, dirty = 1, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun restore(id: String, updatedAt: Long)
+
+    /* 批量软删（A7 导入撤销）：只动给定 id，留墓碑供云同步传播，其余账单不受影响 */
+    @Query("UPDATE txs SET deleted = 1, dirty = 1, updatedAt = :updatedAt WHERE id IN (:ids)")
+    suspend fun deleteMany(ids: List<String>, updatedAt: Long)
+
     @Query("DELETE FROM txs")
     suspend fun clear()
 
