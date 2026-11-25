@@ -72,9 +72,17 @@ fun TraceSheet(
                     fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
                 )
+                // UI 优化：空态给一条可执行的下一步，而不是只告诉用户"没有"
+                Text(
+                    "换个分类或月份再看看。",
+                    fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp)
+                )
             }
             LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                items(hits.size) { i ->
+                // UI 优化 #15：稳定 key = 账单 id。增删/重排时按 key 复用行，
+                // 不用位置当身份——否则列表一变就把上一行的状态错挂到下一笔账上
+                items(hits.size, key = { hits[it].id }) { i ->
                     TxRow(
                         hits[i],
                         // 没有编辑入口的调用方（统计页）= 只读，不注册点击

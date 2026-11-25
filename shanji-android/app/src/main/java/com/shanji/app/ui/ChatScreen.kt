@@ -18,6 +18,8 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,6 +41,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -84,6 +88,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.AppStore
@@ -426,6 +431,11 @@ fun ChatScreen(
     val batchSettled = remember { androidx.compose.runtime.snapshots.SnapshotStateMap<String, Int>() }
     // 已删除消息 id：防止流快照把长按删除的消息重新加回列表
     val deletedIds = remember { mutableSetOf<String>() }
+    // UI#13：用户点了「停止」的消息 id。ChatStreamManager 没有取消能力（见 stopStreaming），
+    // 所以只是本地下闸：这些任务后续的 delta / 终态不再写回气泡，气泡冻结在停止那一刻
+    val stoppedIds = remember { mutableStateListOf<String>() }
+    // 停止后的一行轻提示；发新消息 / 切会话即清
+    var showStoppedHint by remember { mutableStateOf(false) }
 
     // ===== 吸底滚动状态（规则1：贴底判定 = 末项底边距视口底边 ≤ 阈值）=====
     val density = LocalDensity.current
@@ -435,8 +445,31 @@ fun ChatScreen(
 
     // 快照订阅（规则2：流管理器与视图解耦，UI 只是订阅者之一）
     val snapshots by ChatStreamManager.snapshots.collectAsState()
+    // UI#13：用户已「停止」的消息不再算忙 —— 否则服务端任务跑完前输入框一直禁用，停了个寂寞
     val busy = startPending || snapshots.values.any {
-        it.conversationId == convId && it.status == ChatStreamManager.Status.STREAMING
+        it.conversationId == convId && it.status == ChatStreamManager.Status.STREAMING &&
+            it.messageId !in stoppedIds
+    }
+
+    /**
+     * UI#13：停止当前会话正在生成的回复。
+     *
+     * ChatStreamManager 里没有 cancel/stop 一类的公开方法，而且它的设计前提是
+     * 「生成任务归属服务端，客户端断开不取消生成」——它只负责读流 + 幂等落库，
+     * 没有对外中断入口；本次又不允许改它，所以这里退化成纯 UI 下闸：
+     * - 把当前会话所有流式任务的 messageId 记进 [stoppedIds]，之后快照里的 delta / 终态
+     *   一律不再写回气泡，气泡冻结在按下「停止」的那一刻；
+     * - 服务端任务仍会跑完，ChatStreamManager 还会把完整回复落进 Room，
+     *   所以下次切回该会话从数据库读到的仍是完整内容（这一层本地拦不住，只能保证当前界面不乱跳）；
+     * - 用户主动停的不算失败：不写 role="error"、不给错误文案，只给一行「已停止」轻提示。
+     */
+    fun stopStreaming() {
+        val ids = snapshots.values.filter {
+            it.conversationId == convId && it.status == ChatStreamManager.Status.STREAMING
+        }.map { it.messageId }
+        if (ids.isEmpty()) return
+        ids.forEach { id -> if (id !in stoppedIds) stoppedIds.add(id) }
+        showStoppedHint = true
     }
 
     /** 规则1：当前是否贴底。最后一项可见且其底边距视口底边 ≤ 阈值（含内容不足一屏） */
@@ -530,6 +563,14 @@ fun ChatScreen(
                 "每月${it.dayOfMonth}号 ${it.merchant}¥${fmtAmount(it.amount)}"
             }).append('\n')
         }
+        // A-16：本机学到的分类规则也喂给对话（原来只有 /parse 带 rules，
+        // 同一个 AI 在「记账解析」和「对话」两条路径上会给出两种分类）。
+        // 体积受控：aiRules 自己只发命中 ≥2 次的、最多 12 条（默认 limit），不要放开成无穷。
+        val habits = com.shanji.app.data.CategoryLearner.aiRules(ctx)
+        if (habits.isNotEmpty()) {
+            sb.append("[用户习惯]（用户已养成的分类规则，命中时优先遵循，不要改成别的分类）\n")
+            habits.forEach { sb.append("- ").append(it).append('\n') }
+        }
         return sb.toString()
     }
 
@@ -553,8 +594,12 @@ fun ChatScreen(
         }
     }
 
-    /** 本轮查账结果回传 AI 出第二轮 */
-    fun runQueryThenReply(params: Map<String, kotlinx.serialization.json.JsonElement>, cid: String) {
+    /**
+     * queryTx：本地查账，返回回传给 AI 的结果文本。
+     * A-08：原来这里自己调 runFollowUp（一个动作发一轮二次请求），多个动作就会连发好几轮；
+     * 现在只算结果并返回，由 handleAct 汇总成一条 follow-up，只发一轮。
+     */
+    fun queryTxResult(params: Map<String, kotlinx.serialization.json.JsonElement>): String {
         val keyword = params["keyword"]?.toString()?.trim('"') ?: ""
         val cat = params["category"]?.toString()?.trim('"') ?: ""
         val month = params["month"]?.toString()?.trim('"') ?: YearMonth.now().toString()
@@ -570,13 +615,12 @@ fun ChatScreen(
         val total = hits.sumOf { if (it.type == "expense") it.amount else 0.0 }
         // 带 id：模型拿到查询结果后才能给 tx_update/tx_delete 出定位参数（B-3/A-04）
         val detail = hits.take(10).joinToString("；") { "${it.merchant}¥${fmtAmount(it.amount)} id=${it.id}" }
-        val resultText = "查询结果：${hits.size} 笔，支出合计¥${fmtAmount(total)}" +
+        return "查询结果：${hits.size} 笔，支出合计¥${fmtAmount(total)}" +
             (if (detail.isNotEmpty()) "。明细：$detail" else "")
-        runFollowUp(resultText, cid)
     }
 
-    /** trend 动作：近 N 月（可选分类）支出序列回传 AI */
-    fun runTrendThenReply(params: Map<String, kotlinx.serialization.json.JsonElement>, cid: String) {
+    /** trend 动作：近 N 月（可选分类）支出序列，返回结果文本（A-08：不自己发二轮） */
+    fun trendResult(params: Map<String, kotlinx.serialization.json.JsonElement>): String {
         val months = params["months"]?.toString()?.trim('"')?.toIntOrNull() ?: 6
         val cat = params["category"]?.toString()?.trim('"') ?: ""
         val now = YearMonth.now()
@@ -587,19 +631,23 @@ fun ChatScreen(
                 .sumOf { it.amount }
             "$ym ¥${fmtAmount(sum)}"
         }
-        runFollowUp("近${months}个月支出趋势：" + series.joinToString("，"), cid)
+        return "近${months}个月支出趋势：" + series.joinToString("，")
     }
 
-    /** budget_set 动作：直接写预算库，再回传 AI 出确认语（A-21：执行前记旧值，提示条一键撤销） */
-    fun runBudgetSetThenReply(params: Map<String, kotlinx.serialization.json.JsonElement>, cid: String) {
+    /**
+     * budget_set 动作：直接写预算库，返回回传给 AI 的结果文本。
+     * A-21：执行前记旧值，提示条一键撤销。
+     * A-08：只执行 + 返回文本，不再自己发二轮（由 handleAct 汇总成一条 follow-up）。
+     */
+    fun budgetSetResult(params: Map<String, kotlinx.serialization.json.JsonElement>): String {
         val amount = params["amount"]?.toString()?.trim('"')?.toDoubleOrNull() ?: 0.0
-        if (amount <= 0) { runFollowUp("预算设置失败：金额无效", cid); return }
+        if (amount <= 0) return "预算设置失败：金额无效"
         val scope = params["scope"]?.toString()?.trim('"') ?: "total"
         val cat = params["category"]?.toString()?.trim('"') ?: ""
         if (scope == "category") {
             // G11：AI 可能传中文/未知分类，非法 key 会存出「其他」预算并撞通知 id → 拒绝并告知
             val catKey = com.shanji.app.data.normalizeCatKey(cat)
-            if (catKey == null) { runFollowUp("分类「$cat」不认识，预算没有设置", cid); return }
+            if (catKey == null) return "分类「$cat」不认识，预算没有设置"
             // 撤销要恢复的旧值（null = 此前没有这项预算 → 恢复成删除）
             val old = AppStore.budgets.list.firstOrNull {
                 it.scope == "category" && it.category == catKey
@@ -608,23 +656,24 @@ fun ChatScreen(
             AppSnack.show(ctx, "已设置${Categories.of(catKey).label}预算 ¥${fmtAmount(amount)}", "撤销") {
                 AppStore.budgets.set("category", catKey, old ?: 0.0) // BudgetStore 约定：amount<=0 即删除
             }
-            runFollowUp("已设置${Categories.of(catKey).label}预算 ¥${fmtAmount(amount)}（月度循环）", cid)
-        } else {
-            val old = AppStore.budgets.total() // 0.0 = 此前没有总预算
-            AppStore.budgets.set("total", "", amount)
-            AppSnack.show(ctx, "已设置总预算 ¥${fmtAmount(amount)}", "撤销") {
-                AppStore.budgets.set("total", "", old)
-            }
-            runFollowUp("已设置总预算 ¥${fmtAmount(amount)}（月度循环）", cid)
+            return "已设置${Categories.of(catKey).label}预算 ¥${fmtAmount(amount)}（月度循环）"
         }
+        val old = AppStore.budgets.total() // 0.0 = 此前没有总预算
+        AppStore.budgets.set("total", "", amount)
+        AppSnack.show(ctx, "已设置总预算 ¥${fmtAmount(amount)}", "撤销") {
+            AppStore.budgets.set("total", "", old)
+        }
+        return "已设置总预算 ¥${fmtAmount(amount)}（月度循环）"
     }
 
     /**
      * subscribe 动作：账单摘要交服务端 AI 判断订阅（F7），AI 不可用降级本地规则。
      * A-07：识别结果直接入库（先查重），对话里给确定文案的回执 + 撤销提示条——
      * 原来结果用完就丢，用户还得去固定支出页再花一次 AI。
+     * A-08：扫描是真异步（秒级到十几秒），结果通过 [onDone] 回填「本轮唯一的那条 follow-up」；
+     * 已经用本地气泡给出确定性回执（入库成功）时回传空串，别让 AI 再复述一遍。
      */
-    fun runSubscribeThenReply(cid: String) {
+    fun runSubscribe(cid: String, onDone: (String) -> Unit) {
         // U12：识别要真调 AI（秒级到十几秒），期间给「想一下」指示，别让界面像卡死
         startPending = true
         scope.launch {
@@ -645,13 +694,14 @@ fun ChatScreen(
                 if (!dup) fresh.add(item)
             }
             if (fresh.isEmpty()) {
-                // 没有可入库的：维持原路径，让 AI 用一句话说明（没有发现 / 已存在）
-                val msg = if (scan.items.isEmpty()) {
-                    com.shanji.app.data.SubscriptionDetector.summarize(scan.items) + suffix
-                } else {
-                    "识别到的固定支出都已在列表里，没有新增" + suffix
-                }
-                runFollowUp(msg, cid)
+                // 没有可入库的：交给 AI 用一句话说明（没有发现 / 已存在）
+                onDone(
+                    if (scan.items.isEmpty()) {
+                        com.shanji.app.data.SubscriptionDetector.summarize(scan.items) + suffix
+                    } else {
+                        "识别到的固定支出都已在列表里，没有新增" + suffix
+                    }
+                )
                 return@launch
             }
             // 直接入库 + 可撤销（选顺滑方案：不打断对话，误加了提示条一键撤）
@@ -663,14 +713,23 @@ fun ChatScreen(
             items.add(ChatItem(rid, "assistant", receipt))
             isAtBottom = true
             withContext(Dispatchers.IO) { ChatStore.append(ctx, cid, "assistant", receipt) }
-            startPending = false
             AppSnack.show(ctx, "已加入固定支出 ${fresh.size} 项", "撤销") {
                 fresh.forEach { AppStore.recurring.remove(it.id) }
             }
+            onDone("") // 回执已在本地气泡给出，二轮不用 AI 再说一遍
         }
     }
 
-    /** 处理动作行（#ACT# 里的 actions）。cid = 动作所属会话（不依赖当前选中会话） */
+    /**
+     * 处理动作行（#ACT# 里的 actions）。cid = 动作所属会话（不依赖当前选中会话）
+     *
+     * A-08：原来每个动作各调一次 runXxxThenReply，而每个 runXxxThenReply 内部都发一轮二次请求，
+     * 所以一条动作行里带 queryTx + budget_set 时，用户会看到 2~3 条内容重复的 AI 回答。
+     * 现在：各动作照旧各自执行，但执行结果先攒进 [results]，最后拼成**一条** [动作结果] follow-up，
+     * 整轮只发一轮二次请求。
+     * 需要用户确认的动作（addTx 预填、tx_update、tx_delete）不塞进 follow-up：
+     * 它们等用户在弹框里点确认后才落库/改库，AI 提前复述只会和确认结果打架，也容易说成「已修改」。
+     */
     fun handleAct(actJson: String, cid: String) {
         val act = runCatching {
             kotlinx.serialization.json.Json.parseToJsonElement(actJson)
@@ -683,6 +742,25 @@ fun ChatScreen(
             AiAction(fn, params?.mapValues { it.value } ?: emptyMap())
         } ?: emptyList()
 
+        // 本轮动作结果（按执行顺序攒）。最后只拼一条消息 → 只发一轮
+        val results = mutableListOf<String>()
+        var pendingAsync = 0      // 还没回来的异步动作数（subscribe 扫描要几秒~十几秒）
+        var asyncUsed = false     // 本轮是否出现过异步动作（决定要不要清「想一下」）
+        fun flush() {
+            if (pendingAsync > 0) return // 还有异步动作没回来：等它并进来再一起发
+            if (results.isNotEmpty()) {
+                // 一条消息带全部结果；明确告诉模型动作已执行完，它只负责说话
+                runFollowUp(
+                    "[动作结果] " + results.joinToString("；") +
+                        "（以上动作已执行完，请直接回应用户，不要再输出动作）",
+                    cid
+                )
+            } else if (asyncUsed) {
+                startPending = false // 只有本地回执（subscribe 直接入库）：不需要二轮，别一直转圈
+            }
+        }
+
+        // addTx：只预填记账弹层，用户点保存才落库 → 不进 follow-up（A-08：等用户确认）
         val add = actions.firstOrNull { it.fn == "addTx" }
         if (add != null) {
             val amount = add.params["amount"]?.toString()?.trim('"')?.toDoubleOrNull() ?: 0.0
@@ -704,20 +782,25 @@ fun ChatScreen(
                 ).show()
             }
         }
-        val query = actions.firstOrNull { it.fn == "queryTx" }
-        if (query != null) {
-            runQueryThenReply(query.params, cid)
+        // 查账/趋势/预算：都是同步算出结果，攒进同一条 follow-up
+        actions.firstOrNull { it.fn == "queryTx" }?.let {
+            results.add("queryTx → " + queryTxResult(it.params))
         }
-        val trend = actions.firstOrNull { it.fn == "trend" }
-        if (trend != null) {
-            runTrendThenReply(trend.params, cid)
+        actions.firstOrNull { it.fn == "trend" }?.let {
+            results.add("trend → " + trendResult(it.params))
         }
-        val budget = actions.firstOrNull { it.fn == "budget_set" }
-        if (budget != null) {
-            runBudgetSetThenReply(budget.params, cid)
+        actions.firstOrNull { it.fn == "budget_set" }?.let {
+            results.add("budget_set → " + budgetSetResult(it.params))
         }
+        // subscribe 是挂起扫描：先记 pendingAsync，扫完再并进同一条 follow-up
         if (actions.any { it.fn == "subscribe" }) {
-            runSubscribeThenReply(cid)
+            pendingAsync++
+            asyncUsed = true
+            runSubscribe(cid) { text ->
+                if (text.isNotBlank()) results.add("subscribe → $text")
+                pendingAsync--
+                flush()
+            }
         }
         // B-3/A-04：改账/删账——先按 id 找到账单、校验字段，进待确认态弹框，确认后才落库
         val upd = actions.firstOrNull { it.fn == "tx_update" }
@@ -727,7 +810,10 @@ fun ChatScreen(
                 ?.let { key -> AppStore.store.txs.firstOrNull { it.id == key } }
             if (old == null) {
                 // id 过期/模型编造：回传 AI 重新定位，不静默失败
-                runFollowUp("修改失败：没定位到账单（id=${id.ifBlank { "无" }}），请说明是哪一笔（商户/金额/日期）", cid)
+                results.add(
+                    "tx_update → 修改失败：没定位到账单（id=${id.ifBlank { "无" }}），" +
+                        "请说明是哪一笔（商户/金额/日期）"
+                )
             } else {
                 val cat = upd.params["category"]?.toString()?.trim('"')?.takeIf { it.isNotBlank() }
                 val amt = upd.params["amount"]?.toString()?.trim('"')?.toDoubleOrNull()
@@ -735,11 +821,11 @@ fun ChatScreen(
                 val catKey = cat?.let { com.shanji.app.data.normalizeCatKey(it) }
                 when {
                     cat != null && catKey == null ->
-                        runFollowUp("修改失败：分类「$cat」不认识，账单没有修改", cid)
+                        results.add("tx_update → 修改失败：分类「$cat」不认识，账单没有修改")
                     amt != null && (amt <= 0 || amt > 1_000_000) ->
-                        runFollowUp("修改失败：金额无效，账单没有修改", cid)
+                        results.add("tx_update → 修改失败：金额无效，账单没有修改")
                     cat == null && amt == null && merch == null ->
-                        runFollowUp("修改失败：没有要修改的内容", cid)
+                        results.add("tx_update → 修改失败：没有要修改的内容")
                     else -> pendingTxUpdate = TxPatch(
                         old, catKey,
                         amt?.let { com.shanji.app.data.round2(it) },
@@ -754,11 +840,15 @@ fun ChatScreen(
             val old = id.takeIf { it.isNotBlank() }
                 ?.let { key -> AppStore.store.txs.firstOrNull { it.id == key } }
             if (old == null) {
-                runFollowUp("删除失败：没定位到账单（id=${id.ifBlank { "无" }}），请说明是哪一笔（商户/金额/日期）", cid)
+                results.add(
+                    "tx_delete → 删除失败：没定位到账单（id=${id.ifBlank { "无" }}），" +
+                        "请说明是哪一笔（商户/金额/日期）"
+                )
             } else {
-                pendingTxDelete = old
+                pendingTxDelete = old // 待确认：等用户点确认（不进 follow-up）
             }
         }
+        flush()
     }
 
     /** 卡片按钮：queryTx 直接弹明细（结论落到操作，不再绕 AI 二轮）；budget_set/addTx 本地执行 */
@@ -873,6 +963,7 @@ fun ChatScreen(
         if (q.isEmpty() || busy) return
         val cid = convId ?: return
         input = ""; startPending = true
+        showStoppedHint = false // UI#13：开始新一轮，「已停止」提示只属于上一条
         android.util.Log.d("SHANJI", "send: 发送 q=${q.take(30)}")
         items.add(ChatItem("u${System.nanoTime()}", "user", q))
         // 规则5：用户发送 → 强制滚到底（即使此前在上面翻历史）；reduced-motion 跳过平滑
@@ -884,6 +975,9 @@ fun ChatScreen(
         scope.launch {
             withContext(Dispatchers.IO) { ChatStore.append(ctx, cid, "user", q) }
             android.util.Log.d("SHANJI", "send: user 已入库")
+            // A-11：记忆压缩改成「发出之后后台触发」——压缩要另调一次 AI（秒级），
+            // 串在发送主链路上等于让用户白等；这里只投递任务，不 await
+            ChatStore.compressAsync(ctx, cid)
             val mem = withContext(Dispatchers.IO) {
                 ChatStore.maybeAutoTitle(ctx, cid, q)
                 ChatStore.buildMemory(ctx, cid)
@@ -914,6 +1008,9 @@ fun ChatScreen(
         val cid = convId ?: return@LaunchedEffect
         batchCuts.clear()   // 新会话：批次揭示进度清零（历史消息按全文初始化，不重播）
         batchSettled.clear()
+        // UI#13：停止标记与「已停止」提示只属于上一个会话，切走即清
+        stoppedIds.clear()
+        showStoppedHint = false
         val msgs = withContext(Dispatchers.IO) { ChatStore.messages(ctx, cid) }
         android.util.Log.d(
             "SHANJI",
@@ -939,6 +1036,15 @@ fun ChatScreen(
             val tasks = map.values.filter { it.conversationId == cid }.sortedBy { it.order }
             for (t in tasks) {
                 if (t.messageId in deletedIds) continue // 已长按删除：不再回加
+                // UI#13：用户已停止 → 冻结气泡。服务端任务还在跑、还会落库，
+                // 但当前界面不再吃后续 delta / 终态，只把光标停掉、保留已收到的正文
+                if (t.messageId in stoppedIds) {
+                    val sidx = items.indexOfFirst { it.id == t.messageId }
+                    if (sidx >= 0 && items[sidx].streaming) {
+                        items[sidx] = items[sidx].copy(streaming = false)
+                    }
+                    continue
+                }
                 val streaming = t.status == ChatStreamManager.Status.STREAMING
                 val text = cleanText(t.text)
                 val idx = items.indexOfFirst { it.id == t.messageId }
@@ -955,6 +1061,12 @@ fun ChatScreen(
             // 首轮动作行：DONE 后一次性消费（幂等），由所属会话执行
             for (t in tasks) {
                 if (t.status == ChatStreamManager.Status.DONE && t.act != null) {
+                    // UI#13：已停止的消息不再执行/回传动作（用户就是要它停），
+                    // 但仍消费掉动作行，否则快照会被 pruneFinished 一直留在内存里
+                    if (t.messageId in stoppedIds) {
+                        ChatStreamManager.consumeAct(t.messageId)
+                        continue
+                    }
                     val act = ChatStreamManager.consumeAct(t.messageId)
                     if (act != null) {
                         android.util.Log.d("SHANJI", "act consumed id=${t.messageId.take(8)}")

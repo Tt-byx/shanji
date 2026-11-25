@@ -50,31 +50,48 @@ object BackupManager {
     /** CSV 导出：utf-8-sig（BOM）由调用方写入，保证 Excel 中文不乱码 */
     fun toCsv(txs: List<Tx>): String {
         val sb = StringBuilder()
-        // 旧 8 列的顺序与表头不动（老用户手工编辑过的列位不能变），新 3 列追加在尾部（A3）
-        sb.appendLine("ID,类型,金额,商户,分类,备注,时间,来源,type,account_id,to_account_id")
+        // 旧 8 列的顺序与表头不动（老用户手工编辑过的列位不能变），新 4 列追加在尾部（A3 + A9）
+        sb.appendLine("ID,类型,金额,商户,分类,备注,时间,来源,type,account_id,to_account_id,fee")
         for (t in txs) {
             sb.appendLine(
                 listOf(
                     t.id,
-                    // 转账不再写成「支出」——写「转账」至少不误导人；round-trip 由尾部 type 列保证
-                    if (t.type == "income") "收入" else if (t.type == "transfer") "转账" else "支出",
+                    // 转账/对账不再写成「支出」——写「转账」「对账」至少不误导人；
+                    // round-trip 由尾部 type 列保证（人看的那列只是展示）
+                    when (t.type) {
+                        "income" -> "收入"
+                        "transfer" -> "转账"
+                        "adjust" -> "对账"
+                        else -> "支出"
+                    },
                     t.amount.toString(),
                     esc(t.merchant),
                     Categories.of(t.category).label,
                     esc(t.note),
                     timeFmt.format(Instant.ofEpochMilli(t.ts).atZone(ZoneId.systemDefault())),
                     if (t.source == "share") "分享" else if (t.source == "recurring") "周期" else "手动",
-                    t.type,          // 原样导出 expense/income/transfer，导入优先认它
+                    t.type,          // 原样导出 expense/income/transfer/adjust，导入优先认它
                     t.accountId,
-                    t.toAccountId
+                    t.toAccountId,
+                    // A9：手续费必须导出，否则 CSV 往返一圈转账手续费变 0，账户余额凭空多出一笔
+                    t.fee.toString()
                 ).joinToString(",")
             )
         }
         return sb.toString()
     }
 
-    /** CSV 解析结果：total=数据行数，txs=成功行，failed=失败样例「第N行：原因」（最多 5 条） */
-    data class CsvParseResult(val txs: List<Tx>, val total: Int, val failed: List<String>) {
+    /**
+     * CSV 解析结果：total=数据行数，txs=成功行，failed=失败样例「第N行：原因」（最多 5 条）。
+     * unknownAccountRows：account_id 指向本机不存在的账户、已归到"未指定"的行数——
+     * 导入成功但归属不确定，必须让用户知道有几行（跨设备导入很常见）。
+     */
+    data class CsvParseResult(
+        val txs: List<Tx>,
+        val total: Int,
+        val failed: List<String>,
+        val unknownAccountRows: Int = 0
+    ) {
         val failedCount: Int get() = total - txs.size
     }
 
@@ -90,8 +107,13 @@ object BackupManager {
      * CSV 导入：按表头名映射列（支持闪记自家 / 支付宝 / 微信账单），
      * 金额/时间解析失败的行计入 failed 并给原因，不再静默丢弃。
      * 表头不认识时抛 CsvFormatException（message 含实测表头与支持范围提示）。
+     *
+     * @param knownAccountIds 本机现存账户 id 集合。传空集合 = 不校验（默认，保持旧行为，兼容现有调用方）。
+     *        传了集合就校验 account_id / to_account_id：指向本机没有的账户时归到 "未指定" 并计数，
+     *        不再静默兜底成「现金」——跨设备导入（A 设备导出的表格在 B 设备导入）几乎必然会带上
+     *        B 设备没有的账户 id，闷声算到现金头上等于账目悄悄错位。
      */
-    fun parseCsv(text: String): CsvParseResult {
+    fun parseCsv(text: String, knownAccountIds: Set<String> = emptySet()): CsvParseResult {
         val rows = splitCsv(text.removePrefix("\uFEFF"))
         if (rows.isEmpty()) return CsvParseResult(emptyList(), 0, emptyList())
         val header = rows.first().map { it.trim() }
@@ -99,17 +121,22 @@ object BackupManager {
         val dataRows = if (col != null) rows.drop(1) else rows
         if (dataRows.isEmpty()) return CsvParseResult(emptyList(), 0, emptyList())
 
-        val catByKey = Categories.all.associateBy({ it.label }, { it.key })
+        // A19：导出时收入账单的分类是收入分类集里的中文标签（工资/报销…），导入必须认回来，
+        // 否则 CSV 往返一圈收入分类全塌成「其他」
+        val catByKey = (Categories.all + Categories.income).associateBy({ it.label }, { it.key })
         val txs = mutableListOf<Tx>()
         val failed = mutableListOf<String>()
         // D9：同文件内 fp 指纹出现次数——同秒同商户同金额的两笔真实交易要各占一个 id
         val fpSeen = mutableMapOf<String, Int>()
+        var unknownAccountRows = 0
         dataRows.forEachIndexed { i, cols ->
             val lineNo = i + (if (col != null) 2 else 1)
-            val reason = parseRow(cols, col, catByKey, txs, fpSeen)
+            val reason = parseRow(cols, col, catByKey, txs, fpSeen, knownAccountIds) {
+                unknownAccountRows++
+            }
             if (reason != null && failed.size < 5) failed.add("第${lineNo}行：$reason")
         }
-        return CsvParseResult(txs, dataRows.size, failed)
+        return CsvParseResult(txs, dataRows.size, failed, unknownAccountRows)
     }
 
     /**
@@ -152,21 +179,29 @@ object BackupManager {
             "note" to (find(fuzzy = false, "商品说明", "商品", "备注", "note") ?: -1),
             "source" to (find(fuzzy = false, "来源") ?: -1),
             "status" to (find(fuzzy = false, "交易状态", "当前状态", "状态") ?: -1),
-            // A3：闪记自家新表头尾部 3 列（老 CSV 没有 → -1 → 走旧逻辑，向后兼容）
+            // A3：闪记自家新表头尾部 4 列（老 CSV 没有 → -1 → 走旧逻辑，向后兼容）
             // 注意 rawType 必须精确匹配英文 "type"，不能被中文「类型」列抢走
             "rawType" to (find(fuzzy = false, "type") ?: -1),
             "accountId" to (find(fuzzy = false, "account_id") ?: -1),
-            "toAccountId" to (find(fuzzy = false, "to_account_id") ?: -1)
+            "toAccountId" to (find(fuzzy = false, "to_account_id") ?: -1),
+            // A9：手续费列（老 CSV 没有 → -1 → fee=0，不改变旧行为）
+            "fee" to (find(fuzzy = false, "fee") ?: -1)
         )
     }
 
-    /** 解析单行成功返回 null 并加入 txs；失败返回原因（计入失败计数） */
+    /**
+     * 解析单行成功返回 null 并加入 txs；失败返回原因（计入失败计数）。
+     * onUnknownAccount：该行的账户列指向本机不存在的账户时回调一次（由集计方计数），
+     * 用回调而不是返回值是为了不改动"成功/失败"这层错误语义——账户对不上不算失败行。
+     */
     private fun parseRow(
         cols: List<String>,
         col: Map<String, Int>?,
         catByKey: Map<String, String>,
         txs: MutableList<Tx>,
-        fpSeen: MutableMap<String, Int>
+        fpSeen: MutableMap<String, Int>,
+        knownAccountIds: Set<String>,
+        onUnknownAccount: () -> Unit
     ): String? {
         fun cell(key: String): String =
             (col?.get(key)?.takeIf { it in cols.indices } ?: -1).let { if (it >= 0) cols[it].trim() else "" }
@@ -183,11 +218,13 @@ object BackupManager {
 
         // 收/支：支付宝「不计收支」（转账/余额变动）跳过；认不出时按金额正负判断
         val typeRaw = if (col != null) cell("type") else cols.getOrNull(1)?.trim() ?: ""
-        // A3：闪记自家新表头带原始 type 列（expense/income/transfer）→ 优先用它，
-        // 转账行才能原样导回、不再被当成支出；老 CSV 没有该列（rawType=""）走下面的旧逻辑
+        // A3：闪记自家新表头带原始 type 列（expense/income/transfer/adjust）→ 优先用它，
+        // 转账行才能原样导回、不再被当成支出；老 CSV 没有该列（rawType=""）走下面的旧逻辑。
+        // adjust（对账差额）必须一起认：不认的话它会被当成支出重新入库，
+        // "只补差、不进收支统计"的对账账单会在 CSV 往返里变成一笔真实消费（A5）。
         val rawType = cell("rawType").trim().lowercase()
         val type = when {
-            rawType == "expense" || rawType == "income" || rawType == "transfer" -> rawType
+            rawType == "expense" || rawType == "income" || rawType == "transfer" || rawType == "adjust" -> rawType
             else -> {
                 if (typeRaw.contains("不计收支") || typeRaw.contains("转账")) return "不计收支/转账"
                 // 负数金额 = 退款/转入 → 记收入，不丢行（不因「金额<=0」整行丢弃）
@@ -217,13 +254,16 @@ object BackupManager {
         val plat = platformCategory(merchant)
         // 注意：if 不能直接嵌进 Elvis 链（else 分支会吞掉后续 ?:），先落到局部变量
         val merchantCat = if (plat == null) keywordCategory(merchant) else null
-        val category = catByKey[catLabel]
-            ?: Categories.all.firstOrNull { it.key == catLabel }?.key
+        val guessedCategory = catByKey[catLabel]
+            ?: (Categories.all + Categories.income).firstOrNull { it.key == catLabel }?.key
             ?: keywordCategory(catLabel)
             ?: merchantCat
             ?: keywordCategory(note)
             ?: plat
             ?: "other"
+        // A19：分类集与账单类型必须对齐——收入行不能挂在「餐饮」这种支出分类上，
+        // 否则收入统计里会冒出支出分类（alignCategoryToType 把不匹配的收口到 in_other/other）
+        val category = alignCategoryToType(type, guessedCategory)
         // ID：有订单号列用它（重导入可去重）；没有则用 商户+金额+时间 指纹，
         // 否则每次导入都是随机 UUID → 重复导入会重复记账
         val idRaw = if (col != null) cell("id") else cols.getOrNull(0)?.trim() ?: ""
@@ -239,12 +279,34 @@ object BackupManager {
             else -> "manual"
         }
         // A3：账户列（老 CSV 没有 → 空 → 兜底现金，与旧版行为一致；转账行靠它保留转入转出账户）
-        val accountId = cell("accountId").trim().ifBlank { "acc_cash" }
-        val toAccountId = cell("toAccountId").trim()
+        // 账户校验（v1.21）：knownAccountIds 为空 = 调用方没给账户表 → 不校验（旧行为）；
+        // 给了就逐列校验——本机没有的账户归到 ""（未指定），并回调计数，由导入确认页提示用户。
+        // 注意"空"和"指向不存在的账户"是两回事：空是"这份表格本来就没写账户"（兜底现金），
+        // 指向不存在的账户是"写了但本机没有"（归未指定 + 计数），不能混成一种处理。
+        val rawAccountId = cell("accountId").trim()
+        val rawToAccountId = cell("toAccountId").trim()
+        val accountKnown = rawAccountId.isBlank() || knownAccountIds.isEmpty() || rawAccountId in knownAccountIds
+        val toAccountKnown = rawToAccountId.isBlank() || knownAccountIds.isEmpty() || rawToAccountId in knownAccountIds
+        if (!accountKnown || !toAccountKnown) onUnknownAccount()
+        val accountId = when {
+            rawAccountId.isBlank() ->
+                // 没写账户（支付宝/微信账单都没有账户列）：沿用旧行为兜底现金；
+                // 但本机连「现金」账户都删了的话，别再硬塞一个不存在的 id，直接归「未指定」
+                if (knownAccountIds.isEmpty() || "acc_cash" in knownAccountIds) "acc_cash" else ""
+            accountKnown -> rawAccountId           // 本机有此账户 → 原样
+            else -> ""                             // 本机没有 → 未指定，交给 UI 展示，不冒充现金
+        }
+        val toAccountId = if (toAccountKnown) rawToAccountId else ""
+        // A9：手续费列（老 CSV 没有该列 → 0）。只认非负值，脏数据按 0 处理，别让导入把余额算飞
+        val fee = cell("fee").replace("[¥￥,\\s]".toRegex(), "").toDoubleOrNull()
+            ?.let { if (it > 0) round2(it) else 0.0 } ?: 0.0
+        // 对账账单（adjust）的金额是带符号差额，必须保留正负；其余类型沿用"金额恒为正"的约定
+        val finalAmount =
+            if (type == "adjust") round2(amount) else round2(kotlin.math.abs(amount))
         txs.add(
             Tx(
-                id, type, round2(kotlin.math.abs(amount)), merchant, category, note, ts, source,
-                accountId = accountId, toAccountId = toAccountId
+                id, type, finalAmount, merchant, category, note, ts, source,
+                accountId = accountId, toAccountId = toAccountId, fee = fee
             )
         )
         return null

@@ -55,6 +55,9 @@ public class SyncEntities {
         @Column(name = "to_account_id")
         private String toAccountId = "";
 
+        /** 手续费（A9/room v7）：转账、提现、购汇另扣的那笔 */
+        private double fee;
+
         @Column(name = "updated_at")
         private long updatedAt;
 

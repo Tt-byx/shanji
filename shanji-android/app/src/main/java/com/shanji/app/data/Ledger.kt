@@ -1,5 +1,10 @@
 package com.shanji.app.data
 
+import android.content.Context
+import com.shanji.app.data.db.AmountAgg
+import com.shanji.app.data.db.AppDatabase
+import com.shanji.app.data.db.CategoryAgg
+import com.shanji.app.data.db.toDomain
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -29,27 +34,62 @@ object Ledger {
             "expense" -> e += t.amount
             "income" -> i += t.amount
             // transfer 不计入收支（账户间划转）
+            // adjust（账户对账差额）也不计入：它只修账户余额。算进支出，
+            // 一次对账补差就会被当成"这个月多花了 X"，分类占比和预算累计全被顶乱。
         }
         e = round2(e); i = round2(i)
         return Summary(e, i, round2(i - e))
     }
 
-    /** 账户余额 = 初始余额 + 收入进账 - 支出付款 ± 转账 */
+    /**
+     * 账户余额 = 初始余额 + 收入进账 - 支出付款 ± 转账 - 转账手续费 ± 对账差额。
+     *
+     * adjust（账户对账差额）语义：正数 = 实际余额比账面多，负数 = 少。它只改余额，
+     * 绝不进收支统计/预算——账实不符（比如忘了记某笔现金支出）时用一笔 adjust 补差，
+     * 历史账单不被篡改，余额也能对上。
+     * fee（A9）：转账/提现/购汇的手续费挂在主账单上，从付款账户额外扣掉；
+     * 不单独记一笔「其他」账单，否则统计里会凭空多出一笔消费。
+     */
     fun accountBalance(account: Account, txs: List<Tx>): Double {
         var b = account.initialBalance
         for (t in txs) when {
             t.type == "expense" && t.accountId == account.id -> b -= t.amount
             t.type == "income" && t.accountId == account.id -> b += t.amount
-            t.type == "transfer" && t.accountId == account.id -> b -= t.amount
+            t.type == "transfer" && t.accountId == account.id -> b -= (t.amount + t.fee)
             t.type == "transfer" && t.toAccountId == account.id -> b += t.amount
+            t.type == "adjust" && t.accountId == account.id -> b += t.amount
         }
         return round2(b)
     }
 
-    /** 某账户本月收支（不含转账） */
+    /**
+     * 账单集合的稳定数据指纹（A11）：给 UI 当 remember 的缓存 key。
+     *
+     * 坑：日历热力图原来用 `txs.size` 当 key——编辑一笔账单（数量不变、金额/分类变了）key 不变，
+     * 热力图就不重算，颜色停在旧值上。size 只能反映"条数"，反映不了"内容"，不能当缓存 key。
+     *
+     * 算法：条数 + 各笔 (ts, 金额分位, category) 的稳定哈希做异或。
+     * - 金额取分位（Math.round(amount * 100)）而非直接哈希 Double：8.0 与 8.001 在业务上是同一笔，
+     *   浮点尾差不该引起一次重算；
+     * - 异或对顺序不敏感：Room 回流顺序变化（新增同 ts 行导致排序微调）不该让 UI 白重算，
+     *   我们只关心"内容变没变"；
+     * - 条数单独混进去：新增/删除一笔必须改变指纹（哪怕恰好撞上异或为 0 的极端情况）。
+     */
+    fun dataFingerprint(txs: List<Tx>): Long {
+        var h = txs.size.toLong() * 31
+        for (t in txs) {
+            var e = t.ts
+            e = e * 31 + Math.round(t.amount * 100)
+            e = e * 31 + t.category.hashCode()
+            h = h xor e
+        }
+        return h
+    }
+
+    /** 某账户本月收支（不含转账；adjust 对账差额也排除——它不是流水，只改余额） */
     fun accountMonthFlow(account: Account, txs: List<Tx>, ym: YearMonth): Pair<Double, Double> {
         val list = monthTx(txs, ym).filter {
-            it.type != "transfer" && it.accountId == account.id
+            it.type != "transfer" && it.type != "adjust" && it.accountId == account.id
         }
         val income = list.filter { it.type == "income" }.sumOf { it.amount }
         val expense = list.filter { it.type == "expense" }.sumOf { it.amount }
@@ -185,6 +225,39 @@ object Ledger {
             out.add(if (diff < 0) "比上月少花 ¥${fmt(-diff)}，继续保持" else "比上月多花 ¥${fmt(diff)}，看看钱花哪去了")
         }
         return out.take(3)
+    }
+
+    /** 某月的毫秒区间：月初 0 点 ~ 下月月初 0 点（左闭右开），给 SQL 聚合当边界（A14）。
+     *  用系统时区的本地月初，与 [toLocalDateTime] / [monthTx] 的"本地月"判定保持同一口径。 */
+    fun monthRange(ym: YearMonth): Pair<Long, Long> =
+        ym.atDay(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli() to
+            ym.plusMonths(1).atDay(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+    /* ---------------- A14：SQL 聚合 / 分页入口 ----------------
+     * 现状：每次写库都整表重读 + 全量映射，账单多了以后统计页每次刷新都是 O(n)。
+     * 这里把过滤/求和/分组下推给 SQLite，只回一个小结果。
+     * 为什么挂在 Ledger 而不是让 UI 直接摸 Dao：UI 继续只依赖业务层，DAO 只属于数据层；
+     * 为什么是 suspend：查询要下 DB，不能在组合函数里同步跑（会卡主线程）。
+     * 本次只提供入口，不改任何现有 UI——UI 侧后续逐步切换。 */
+
+    /** 某时间段某类型的笔数与总额。type 只该传 expense / income：adjust 是对账差额，不进收支统计 */
+    suspend fun sumByType(context: Context, type: String, fromTs: Long, toTs: Long): AmountAgg =
+        AppDatabase.getInstance(context).txDao().sumByType(type, fromTs, toTs)
+
+    /** 某时间段支出按分类聚合（分类占比/排行） */
+    suspend fun categoryAgg(context: Context, fromTs: Long, toTs: Long): List<CategoryAgg> =
+        AppDatabase.getInstance(context).txDao().sumByCategory(fromTs, toTs)
+
+    /** 分页（按时间倒序）：limit 条、跳过 offset 条，列表页懒加载用 */
+    suspend fun page(context: Context, limit: Int, offset: Int): List<Tx> =
+        AppDatabase.getInstance(context).txDao().page(limit, offset).map { it.toDomain() }
+
+    /** 用 SQL 算某月收支（A14）：口径与 [monthSummary] 一致（transfer/adjust 都不计），但不搬整表 */
+    suspend fun monthSummaryDb(context: Context, ym: YearMonth): Summary {
+        val (from, to) = monthRange(ym)
+        val e = sumByType(context, "expense", from, to).total
+        val i = sumByType(context, "income", from, to).total
+        return Summary(round2(e), round2(i), round2(i - e))
     }
 }
 

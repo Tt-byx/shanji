@@ -78,6 +78,10 @@ public class AiTaskService {
             );
         } catch (Exception e) {
             // 失败也走完任务生命周期：人话错误作为正文补发，客户端照常收到 done（A-02：status=error 区分终态）
+            //
+            // 注意：流式路径的 429/A-03 **无法**像普通端点那样带 HTTP 状态码或 errorCode ——
+            // 响应头早在建立 SSE 时就发出去了，此后只能改事件体。所以限流在这里统一表达为
+            // 「正文里一句人话 + 终态 status=error」，客户端按 status 处理（不是漏了 errorCode）。
             String msg = (e instanceof BizException b) ? b.getMsg() : "AI 服务开了小差，稍后再试";
             synchronized (t) {
                 if (t.content.length() > 0) t.content.append('\n');

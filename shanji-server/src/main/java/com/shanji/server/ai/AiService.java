@@ -17,14 +17,41 @@ import java.util.concurrent.Semaphore;
 
 /**
  * GLM 文本模型中转（服务器持有 apiKey，客户端不配 key）。
- * 内存敏感：连接超时 15s、max_tokens 限 800、信号量 2 并发。
+ * 内存敏感：连接超时 15s、max_tokens 限 2000、信号量按能力切分（见下方三把）。
  */
 @Slf4j
 @Service
 public class AiService {
 
     private static final ObjectMapper M = new ObjectMapper();
-    private static final Semaphore LIMIT = new Semaphore(2);
+
+    /**
+     * A-03/A9：按能力分信号量。
+     * 原来全体 AI 共用一把 Semaphore(2)：一条流式长对话（服务端读超时 60s，还在边生成边推送）
+     * 就能把统计页洞察、一句话解析全饿成 429，而用户只看到"AI 不行"。
+     * 分开后长对话只占 CHAT 的配额，短任务走自己的通路，互不饿死。
+     * 容量按真实负载定：聊天最重（流式 + 上下文长，2 并发）、截图识别次之（请求体是 base64 大图，2 并发）、
+     * 短任务轻但触发点多（洞察/月报/重复复核/批量归类/搜索计划，3 并发）。
+     */
+    private static final Semaphore LIMIT_CHAT = new Semaphore(2);
+    private static final Semaphore LIMIT_VISION = new Semaphore(2);
+    private static final Semaphore LIMIT_INSIGHT = new Semaphore(3);
+
+    /**
+     * 提示词版本（A-20 的一半）：改提示词时同步 +1，启动日志会打印全部版本号。
+     * 线上答案变怪时先看日志确认版本，再决定回滚提示词还是改代码，不用翻 commit 猜当时是哪版。
+     * 纯内部常量：不进任何请求/响应协议，客户端不受影响。
+     */
+    static final int VISION_SYSTEM_V = 2;
+    static final int PARSE_SYSTEM_V = 3;
+    static final int CHAT_SYSTEM_V = 4;
+    static final int INSIGHT_SYSTEM_V = 2;
+    static final int INSIGHT_CARD_SYSTEM_V = 3;
+    static final int MONTHLY_REPORT_SYSTEM_V = 1;
+    static final int SUBSCRIBE_SCAN_SYSTEM_V = 3;
+    static final int DUPLICATE_SCAN_SYSTEM_V = 1;
+    static final int CLASSIFY_BATCH_SYSTEM_V = 2;
+    static final int SEARCH_PLAN_SYSTEM_V = 2;
 
     @Value("${shanji.ai.apiKey:${GLM_API_KEY:}}")
     private String apiKey;
@@ -46,6 +73,12 @@ public class AiService {
             .baseUrl(baseUrl)
             .requestFactory(f)
             .build();
+        // A-20：提示词版本随启动落日志，排查线上回答质量问题时有据可查
+        log.info("AI 提示词版本: vision=v{} parse=v{} chat=v{} insight=v{} insightCard=v{} "
+                + "monthlyReport=v{} subscribeScan=v{} duplicateScan=v{} classifyBatch=v{} searchPlan=v{}",
+            VISION_SYSTEM_V, PARSE_SYSTEM_V, CHAT_SYSTEM_V, INSIGHT_SYSTEM_V, INSIGHT_CARD_SYSTEM_V,
+            MONTHLY_REPORT_SYSTEM_V, SUBSCRIBE_SCAN_SYSTEM_V, DUPLICATE_SCAN_SYSTEM_V,
+            CLASSIFY_BATCH_SYSTEM_V, SEARCH_PLAN_SYSTEM_V);
     }
 
     private void ensureConfigured() {
@@ -54,10 +87,14 @@ public class AiService {
         }
     }
 
-    /** 调 chat/completions，返回 content 原文；GLM 异常统一翻成人话 */
-    private String chat(String system, String user, double temperature) {
+    /**
+     * 调 chat/completions，返回 content 原文；GLM 异常统一翻成人话。
+     * limit 是这次调用占用的信号量：按能力传对应的那一把（见类顶部三把信号量的说明）。
+     */
+    private String chat(String system, String user, double temperature, Semaphore limit) {
         ensureConfigured();
-        if (!LIMIT.tryAcquire()) {
+        if (!limit.tryAcquire()) {
+            // 文案保持「忙不过来」不变：新客户端看 errorCode=AI_BUSY，旧客户端/旧兜底仍能按这个中文命中
             throw new BizException(HttpStatus.TOO_MANY_REQUESTS, "AI 忙不过来，稍后再试");
         }
         try {
@@ -96,7 +133,7 @@ public class AiService {
             log.warn("GLM call failed: {}", e.toString());
             throw new BizException(HttpStatus.BAD_GATEWAY, "连不上 AI 服务，稍后再试");
         } finally {
-            LIMIT.release();
+            limit.release();
         }
     }
 
@@ -126,6 +163,7 @@ public class AiService {
         }
     }
 
+    /** 截图识别提示词；改内容时同步把 VISION_SYSTEM_V +1（A-20） */
     private static final String VISION_SYSTEM = """
         你是支付账单识别助手。从付款截图中提取信息，只返回一个 JSON 对象，格式：
         {"amount": 数字(支出金额，正数), "merchant": "商户或事项名称", "category": "分类key", "time": "yyyy-MM-dd HH:mm"(付款时间,未知则为 null)}
@@ -147,7 +185,8 @@ public class AiService {
             throw new BizException(HttpStatus.BAD_REQUEST, "图片太大，请截小一点");
         }
         ensureConfigured();
-        if (!LIMIT.tryAcquire()) {
+        // 截图识别走 VISION 配额：请求体是 base64 大图，没必要和纯文本任务抢同一把锁
+        if (!LIMIT_VISION.tryAcquire()) {
             throw new BizException(HttpStatus.TOO_MANY_REQUESTS, "AI 忙不过来，稍后再试");
         }
         try {
@@ -202,10 +241,39 @@ public class AiService {
             log.warn("GLM vision failed: {}", e.toString());
             throw new BizException(HttpStatus.BAD_GATEWAY, "连不上 AI 服务，稍后再试");
         } finally {
-            LIMIT.release();
+            LIMIT_VISION.release();
         }
     }
 
+    /* ---------------- 分类白名单（客户端 Categories 的同口径服务端副本） ---------------- */
+
+    /** 支出分类 key（与客户端 Categories.all 一一对应） */
+    private static final java.util.Set<String> EXPENSE_CATS = java.util.Set.of(
+        "dining", "transport", "shopping", "daily", "entertainment", "health", "education", "other");
+
+    /** 收入分类 key（客户端 Categories.income；A19 起用 in_ 前缀与支出分类彻底隔离） */
+    private static final java.util.Set<String> INCOME_CATS = java.util.Set.of(
+        "in_salary", "in_bonus", "in_parttime", "in_invest", "in_reimburse", "in_gift", "in_other");
+
+    /** 中文 label → key：AI 偶尔回中文（「餐饮」）而不是 key，先转再校验；转不出按认不出处理 */
+    private static final java.util.Map<String, String> CAT_LABELS = java.util.Map.ofEntries(
+        java.util.Map.entry("餐饮", "dining"),
+        java.util.Map.entry("交通", "transport"),
+        java.util.Map.entry("购物", "shopping"),
+        java.util.Map.entry("日用", "daily"),
+        java.util.Map.entry("娱乐", "entertainment"),
+        java.util.Map.entry("医疗", "health"),
+        java.util.Map.entry("学习", "education"),
+        java.util.Map.entry("其他", "other"),
+        java.util.Map.entry("工资", "in_salary"),
+        java.util.Map.entry("奖金", "in_bonus"),
+        java.util.Map.entry("兼职", "in_parttime"),
+        java.util.Map.entry("理财", "in_invest"),
+        java.util.Map.entry("报销", "in_reimburse"),
+        java.util.Map.entry("红包礼金", "in_gift"),
+        java.util.Map.entry("其他收入", "in_other"));
+
+    /** 解析提示词；改内容时同步把 PARSE_SYSTEM_V +1（A-20） */
     private static final String PARSE_SYSTEM = """
         你是记账解析器。把用户的一句话消费解析成账单 JSON。只输出 JSON，禁止 markdown，禁止解释。
         格式：{"amount":数字(>0),"type":"expense或income","merchant":"商户或事项","category":"分类key","note":"备注，可空"}
@@ -223,15 +291,49 @@ public class AiService {
         输入「打车去机场 80」→ {"amount":80.0,"type":"expense","merchant":"打车","category":"transport","note":""}
         """;
 
-    /** 把客户端本机学到的分类规则注入提示词：AI 侧也知道用户的历史习惯（越用越准） */
+    /**
+     * 把客户端本机学到的分类规则注入提示词：AI 侧也知道用户的历史习惯（越用越准）。
+     * A-15：原来 req.persona() 在 /parse 是死参数（DTO 有、提示词从不用）。
+     * 现在真正接入，但**只影响 note 的措辞**——金额/分类/类型必须由语义决定，
+     * 人设绝不能改变账目本身（否则同一个「午饭 15」在不同人设下会记成不同分类）。
+     */
     private String buildParseSystem(AiDtos.ParseRequest req) {
-        if (req.rules() == null || req.rules().isEmpty()) return PARSE_SYSTEM;
+        boolean hasRules = req.rules() != null && !req.rules().isEmpty();
+        boolean hasPersona = req.persona() != null && !req.persona().isBlank();
+        if (!hasRules && !hasPersona) return PARSE_SYSTEM;
+
         StringBuilder sb = new StringBuilder(PARSE_SYSTEM);
-        sb.append("\n用户已养成的习惯，命中时优先遵循，不要改成别的分类：\n");
-        for (String r : req.rules()) {
-            if (r != null && !r.isBlank()) sb.append("- ").append(r.trim()).append('\n');
+        if (hasPersona) {
+            sb.append("\n用户的 AI 助手人设是「").append(req.persona().trim()).append("」：");
+            sb.append("只允许用它来润色 note 字段的语气，");
+            sb.append("金额、type、merchant、category 一律按上面的规则判断，人设不得影响账目本身。\n");
+        }
+        if (hasRules) {
+            sb.append("\n用户已养成的习惯，命中时优先遵循，不要改成别的分类：\n");
+            for (String r : req.rules()) {
+                if (r != null && !r.isBlank()) sb.append("- ").append(r.trim()).append('\n');
+            }
         }
         return sb.toString();
+    }
+
+    /**
+     * A-09：/parse 的 category 服务端校验（U2+D8 的复发面）。
+     * 以前 AI 回什么字符串客户端都照单全收，脏 key 会穿透收支统计/分类统计/预算三处。
+     * 规则与客户端 sanitizeAiTx/alignCategoryToType 对齐：
+     * - 合法支出 key 直接用，中文 label 先转 key；
+     * - 认不出 → other（支出侧）；
+     * - type=income 时只放行 in_ 开头的收入 key，给了支出分类就改成 in_other
+     *   （收入账单挂「餐饮」会让收入统计里冒出支出分类）；
+     * - type=expense 却给了收入 key → other（对称处理，同理）。
+     */
+    private String normalizeParseCategory(String type, String raw) {
+        String s = raw == null ? "" : raw.trim().toLowerCase(java.util.Locale.ROOT);
+        String key = EXPENSE_CATS.contains(s) || INCOME_CATS.contains(s) ? s : CAT_LABELS.get(s);
+        if ("income".equals(type)) {
+            return key != null && INCOME_CATS.contains(key) ? key : "in_other";
+        }
+        return key != null && EXPENSE_CATS.contains(key) ? key : "other";
     }
 
     public AiDtos.ParseResult parse(AiDtos.ParseRequest req) {
@@ -240,10 +342,11 @@ public class AiService {
             throw new BizException(HttpStatus.BAD_REQUEST, "说一句要记的账，比如「午饭 15 块」");
         }
         String system = buildParseSystem(req);
-        String out = chat(system, raw, 0.1);
+        // /parse 走 CHAT 配额：解析失败会带提示重试一次，单次耗时和对话同量级
+        String out = chat(system, raw, 0.1, LIMIT_CHAT);
         JsonNode j = extractJson(out);
         if (j == null) {
-            out = chat(system, raw + "（只输出 JSON）", 0.1); // 重试一次
+            out = chat(system, raw + "（只输出 JSON）", 0.1, LIMIT_CHAT); // 重试一次
             j = extractJson(out);
         }
         if (j == null || !j.path("amount").isNumber()) {
@@ -259,11 +362,13 @@ public class AiService {
             amount,
             type,
             j.path("merchant").asText(""),
-            j.path("category").asText("other"),
+            // A-09：category 过服务端白名单，AI 原样输出不再直通客户端
+            normalizeParseCategory(type, j.path("category").asText("other")),
             j.path("note").asText("")
         );
     }
 
+    /** 对话提示词；改内容时同步把 CHAT_SYSTEM_V +1（A-20）。persona 由 buildChatSystem 前置拼接 */
     private static final String CHAT_SYSTEM = """
         你是记账 App「闪记」的理财小助手，用户是大学生。回答要短、口语化、直接给数字。
         你能拿到的上下文（今天日期与账户、近6个月统计、最近账单、预算、周期规则）会以 user 消息形式附上。
@@ -304,7 +409,7 @@ public class AiService {
         if (req.messages() == null || req.messages().isEmpty()) {
             throw new BizException(HttpStatus.BAD_REQUEST, "说点什么吧");
         }
-        String out = chat(buildChatSystem(req.persona()), buildChatUser(req), 0.4);
+        String out = chat(buildChatSystem(req.persona()), buildChatUser(req), 0.4, LIMIT_CHAT);
         // 兼容 #ACT# 首行协议；JSON 可能跨行（模型 pretty-print），按括号配平切（S5）
         String reply = out;
         java.util.ArrayList<AiDtos.Action> actions = new java.util.ArrayList<>();
@@ -470,7 +575,8 @@ public class AiService {
             throw new BizException(HttpStatus.BAD_REQUEST, "说点什么吧");
         }
         ensureConfigured();
-        if (!LIMIT.tryAcquire()) {
+        // 流式对话走 CHAT 配额：它是耗时最长的一类（边生成边推、连接能挂 60s），最该被隔离
+        if (!LIMIT_CHAT.tryAcquire()) {
             throw new BizException(HttpStatus.TOO_MANY_REQUESTS, "AI 忙不过来，稍后再试");
         }
         try {
@@ -548,6 +654,9 @@ public class AiService {
             throw e;
         } catch (org.springframework.web.client.RestClientResponseException e) {
             int sc = e.getStatusCode().value();
+            // A-14：与 chat() 的异常映射保持完全对称——原来流式路径漏了 401，
+            // Key 失效会被落到"连不上 AI 服务"，用户/运维都定位不到真正原因
+            if (sc == 401) throw new BizException(HttpStatus.SERVICE_UNAVAILABLE, "AI 密钥不对，联系管理员");
             if (sc == 429) throw new BizException(HttpStatus.TOO_MANY_REQUESTS, "AI 用得太频繁了，歇一会儿");
             log.warn("GLM stream http error: {} {}", sc, e.getResponseBodyAsString());
             throw new BizException(HttpStatus.BAD_GATEWAY, "AI 服务开了小差，稍后再试");
@@ -555,7 +664,7 @@ public class AiService {
             log.warn("GLM stream failed: {}", e.toString());
             throw new BizException(HttpStatus.BAD_GATEWAY, "连不上 AI 服务，稍后再试");
         } finally {
-            LIMIT.release();
+            LIMIT_CHAT.release();
         }
     }
 
@@ -595,6 +704,7 @@ public class AiService {
         return new AiDtos.ChatResult(sanitizeCardBody(reply), actions);
     }
 
+    /** 通用洞察提示词（周报/预算超支等通知类）；改内容时同步把 INSIGHT_SYSTEM_V +1（A-20） */
     private static final String INSIGHT_SYSTEM = """
         你是记账 App「闪记」的理财小助手，用户是大学生。
         根据给定的规则命中事件和统计数据，生成简短人话洞察。只输出正文，禁止 markdown、禁止标题。
@@ -606,6 +716,7 @@ public class AiService {
      * 统计页洞察（F22，方案A）：AI 只输出一个卡片 JSON，正文由 lines 在服务端拼出——
      * 正文与卡片不再各写一遍，从根上消灭「正文与卡片重复」（提示词约束语义去重已证明无效）。
      */
+    /** 洞察卡提示词（F22 方案A）；改内容时同步把 INSIGHT_CARD_SYSTEM_V +1（A-20） */
     private static final String INSIGHT_CARD_SYSTEM = """
         你是记账 App「闪记」的理财小助手，用户是大学生。
         根据给定的规则命中事件和统计数据生成洞察。只输出一个 JSON 对象，
@@ -621,6 +732,30 @@ public class AiService {
         - 数字只能来自给定的 [事件]/[统计]，账本里没有的数字不得出现，禁止估算或编造
         - buttons 的 fn 只能是 queryTx / budget_set / addTx；params 只用 category/month/keyword/scope/amount
         - 占位符 {xxx} 必须替换成真实值，禁止照抄示例
+        """;
+
+    /**
+     * N5：月度消费画像专用提示词。原来 kind=monthly_report 落进 INSIGHT_SYSTEM 却没有任务段，
+     * 实际只出 3 条 ≤40 字洞察，「月报」名不副实。画像要求「总览 + 结构/趋势/异常三问 + 一条建议」，
+     * 总长 ≤260 字，数字只许来自入参 stats，没数据的维度整段省略。
+     * 改内容时同步把 MONTHLY_REPORT_SYSTEM_V +1（A-20）。
+     */
+    private static final String MONTHLY_REPORT_SYSTEM = """
+        你是记账 App「闪记」的消费画像生成器，用户是大学生。
+        根据 user 消息里的 [事件]/[统计] 生成这段记账区间的消费画像。只输出正文，
+        禁止 markdown、禁止标题、禁止代码块、禁止分点编号。
+        结构（能写几条写几条，没数据的整段省略）：
+        1) 总览一段（≤60 字）：[统计] 里的支出、收入、结余或超支；
+        2) 三个维度各 1 条，每条 ≤40 字，各起一行：
+           - 结构：哪几类占大头（带金额或占比）
+           - 趋势：只有 [统计] 同时给了对比月份数据时才写哪些类涨了/降了，没给就别写这条，禁止估算
+           - 异常：哪一类或哪几笔金额/次数明显反常（没有就不写这条）
+        3) 1 条可执行建议（≤30 字），要具体、能当天做。
+        全文总长 ≤260 字。
+        硬性规则：
+        - 每个数字都必须来自 [统计]/[事件]，账本里没有的数字一律不得出现，禁止估算、推算、编造；
+        - [统计] 没给的维度/月份直接省略，不要为了凑结构硬编；
+        - 不说教，不复述统计原始行，不回答输入之外的问题。
         """;
 
     /** 方案A：把 AI 的卡片 JSON 组装成「正文 + #CARD#(仅 title/buttons)」协议文本 */
@@ -657,17 +792,22 @@ public class AiService {
 
     public AiDtos.InsightResult insight(AiDtos.InsightRequest req) {
         boolean statCard = "insight".equals(req.kind());
+        // N5：月度画像单独走专用提示词，不再裸用通用洞察提示词（详见 MONTHLY_REPORT_SYSTEM）
+        boolean monthly = "monthly_report".equals(req.kind());
         StringBuilder sb = new StringBuilder();
         if (req.persona() != null && req.persona().equals("savage")) {
             sb.append("语气：毒舌但善意。\n");
         }
-        // 主动式推送的两种任务：明确告诉模型要产出什么，否则它只会泛泛复述统计
+        // 主动式推送的任务段：明确告诉模型要产出什么，否则它只会泛泛复述统计
         String task = null;
         if ("weekly_report".equals(req.kind())) {
             task = "这是每周一早上推给用户的周报，回顾上周（周一到周日，不是刚开始的本周），写 3 条以内："
                 + "上周花了多少、比前一周多还是少、上周哪一类花得最多，每条带具体数字，最后一句给个可执行的小建议。";
         } else if ("budget_over".equals(req.kind())) {
             task = "用户的预算刚被超出，写一条 20 字以内、能立刻执行的省钱建议，带具体数字，不要说教。";
+        } else if (monthly) {
+            task = "这是每月推给用户的消费画像：一段总览 + 结构/趋势/异常三个维度各一条 + 一条可执行建议，"
+                + "全文 ≤260 字，所有数字只能来自 [统计]，没数据的维度省略。";
         }
         if (task != null) sb.append("[任务]\n").append(task).append('\n');
         sb.append("[事件]\n");
@@ -677,7 +817,9 @@ public class AiService {
         if (req.stats() != null && !req.stats().isBlank()) {
             sb.append("[统计]\n").append(req.stats()).append('\n');
         }
-        String out = chat(statCard ? INSIGHT_CARD_SYSTEM : INSIGHT_SYSTEM, sb.toString(), 0.6);
+        // 按 kind 分流提示词：洞察卡 → 卡片 JSON 协议；月报 → 画像结构；其余 → 通用短洞察
+        String system = statCard ? INSIGHT_CARD_SYSTEM : (monthly ? MONTHLY_REPORT_SYSTEM : INSIGHT_SYSTEM);
+        String out = chat(system, sb.toString(), 0.6, LIMIT_INSIGHT);
         // 抽正文，去围栏和 HTML 实体换行
         String t = out;
         if (t.startsWith("```")) t = t.replaceAll("^```[a-z]*\\n?|\\n?```$", "").trim();
@@ -706,6 +848,7 @@ public class AiService {
         return new AiDtos.InsightResult(reply);
     }
 
+    /** 订阅识别提示词；改内容时同步把 SUBSCRIBE_SCAN_SYSTEM_V +1（A-20） */
     private static final String SUBSCRIBE_SCAN_SYSTEM = """
         你是记账 App「闪记」的订阅识别器。输入是用户近几个月的账单流水，每行格式：
         yyyy-MM-dd|商户名|金额|分类key|账户id
@@ -797,7 +940,8 @@ public class AiService {
         if (req.existing() != null && !req.existing().isEmpty()) {
             sb.append("[已识别，跳过]\n").append(String.join("、", req.existing())).append('\n');
         }
-        String out = chat(SUBSCRIBE_SCAN_SYSTEM, sb.toString(), 0.2);
+        // 订阅识别是短批任务（一次摘要 + 一次判断），走 INSIGHT 配额，不占对话通路
+        String out = chat(SUBSCRIBE_SCAN_SYSTEM, sb.toString(), 0.2, LIMIT_INSIGHT);
         JsonNode arr = extractJsonArray(out);
         java.util.ArrayList<AiDtos.SubscribeScanItem> items = new java.util.ArrayList<>();
         if (arr != null && arr.isArray()) {
@@ -845,5 +989,381 @@ public class AiService {
             }
         }
         return new AiDtos.SubscribeScanResult(items);
+    }
+
+    /* ================= v1.21 新增：重复复核 / 批量归类 / 语义化搜索 ================= */
+
+    /** 提示词字段统一收口：null → 空串；竖线是「一笔一行」的分隔符，混进去会错位，换成全角 */
+    private static String safeField(String s) {
+        return s == null ? "" : s.replace('|', '／').replace('\n', ' ').replace('\r', ' ').trim();
+    }
+
+    /** 金额统一两位小数：提示词里别出现 12.0 / 12.345 这种格式，减少模型抄错 */
+    private static String money(double v) {
+        return String.format(java.util.Locale.ROOT, "%.2f", v);
+    }
+
+    /** 截断到 max 个字：≤20 字这类要求由服务端兜底，不指望模型自觉 */
+    private static String cut(String s, int max) {
+        String t = s == null ? "" : s.trim();
+        return t.length() > max ? t.substring(0, max) : t;
+    }
+
+    /* ---------------- 档二①：重复账单语义复核 ---------------- */
+
+    /** 单次最多复核的候选条数：候选是本地规则粗筛出来的，正常远小于这个数，超了截断防提示词爆长 */
+    private static final int DUP_SCAN_MAX_CANDS = 40;
+    /** 单次最多返回的复核结论数 */
+    private static final int DUP_SCAN_MAX_VERDICTS = 20;
+
+    /** 重复复核提示词；改内容时同步把 DUPLICATE_SCAN_SYSTEM_V +1（A-20） */
+    private static final String DUPLICATE_SCAN_SYSTEM = """
+        你是记账 App「闪记」的重复账单复核助手。
+        输入是若干条候选账单（每行：id|商户|金额|时间|分类）。它们已经被本地规则粗筛成
+        「金额相近、日期接近、商户相似」，但可能只是同一天的两笔真实同类消费。
+        唯一判重依据：**同一笔消费被记了两次**（同商户同金额同一天；或同商户同金额相邻两天，多半是导入了两次）。
+        下面这些不是重复，不要判重：
+        - 真实发生的两笔同类消费：每天两杯咖啡、一天两顿饭、不同时间不同金额的两次打车；
+        - 金额不同或商户明显不同的账单；
+        - 分类是 transfer（转账）、adjust（对账/余额调整）的账单不参与判重。
+        只输出一个 JSON 对象，不要解释、不要 markdown 代码块：
+        {"verdicts":[{"ids":["id1","id2"],"isDuplicate":true,"reason":"不超过20字的中文理由","suggestion":"不超过20字的中文处理建议"}]}
+        规则：
+        - ids 至少 2 个，必须原样来自输入的 id，禁止编造；拿不准宁可不输出这一组；
+        - 判为不是重复的组也输出，isDuplicate=false，reason 说明为什么不像重复；
+        - reason/suggestion 全中文，各不超过 20 字；suggestion 只给「怎么处理」的建议
+          （如「确认后删掉后记的那笔」），不要替用户下最终结论；
+        - 没有可疑账单就输出 {"verdicts":[]}。
+        """;
+
+    /**
+     * 重复账单语义复核（档二①）：客户端本地规则先筛候选，这里只让 AI 做语义判断。
+     * 服务端不判决、不合并：重复合并是破坏性操作，客户端必须做建议式 UI（提示词里也这么要求）。
+     * 硬约束与 S6/S8 同思路：AI 只能拿请求里出现过的 id 说话，出现未知 id 的结论整条丢弃。
+     */
+    public AiDtos.DuplicateScanResult duplicateScan(AiDtos.DuplicateScanRequest req) {
+        if (req.candidates() == null || req.candidates().isEmpty()) {
+            throw new BizException(HttpStatus.BAD_REQUEST, "没有要复核的账单");
+        }
+        // 候选 id 全集：既是提示词输入，也是后面校验 AI 有没有编 id 的唯一依据
+        java.util.LinkedHashMap<String, AiDtos.Cand> byId = new java.util.LinkedHashMap<>();
+        for (AiDtos.Cand c : req.candidates()) {
+            if (c == null || c.id() == null || c.id().isBlank()) continue;
+            if (byId.size() >= DUP_SCAN_MAX_CANDS) {
+                log.warn("duplicate-scan 候选超过 {} 条，已截断", DUP_SCAN_MAX_CANDS);
+                break;
+            }
+            byId.putIfAbsent(c.id().trim(), c);
+        }
+        if (byId.size() < 2) {
+            throw new BizException(HttpStatus.BAD_REQUEST, "候选账单太少，无法复核");
+        }
+        StringBuilder sb = new StringBuilder("[候选账单]\n");
+        for (AiDtos.Cand c : byId.values()) {
+            sb.append(c.id().trim()).append('|')
+                .append(safeField(c.merchant())).append('|')
+                .append(money(c.amount())).append('|')
+                .append(safeField(c.tsText())).append('|')
+                .append(safeField(c.category())).append('\n');
+        }
+        String out = chat(DUPLICATE_SCAN_SYSTEM, sb.toString(), 0.1, LIMIT_INSIGHT);
+        JsonNode root = extractJson(out);
+        // 正常是 {"verdicts":[...]}；模型偶尔直接回数组，两种都容忍
+        JsonNode arr = root != null && root.path("verdicts").isArray()
+            ? root.path("verdicts") : extractJsonArray(out);
+        java.util.ArrayList<AiDtos.Ver> verdicts = new java.util.ArrayList<>();
+        if (arr != null && arr.isArray()) {
+            for (JsonNode n : arr) {
+                if (verdicts.size() >= DUP_SCAN_MAX_VERDICTS) break;
+                java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
+                boolean unknown = false;
+                for (JsonNode idNode : n.path("ids")) {
+                    String id = idNode.asText("").trim();
+                    if (id.isEmpty()) continue;
+                    if (!byId.containsKey(id)) { // 模型编了个不存在的 id → 整条结论不可信
+                        unknown = true;
+                        break;
+                    }
+                    ids.add(id);
+                }
+                // 单条 id 的「重复结论」没有意义；未知 id 说明模型在幻觉，都丢弃
+                if (unknown || ids.size() < 2) continue;
+                boolean dup = n.path("isDuplicate").asBoolean(false); // 解析不出按 false：宁可漏报不误报
+                // isDuplicate=true 再加一道内容一致性校验：同额（按分）+ 商户相似。
+                // 客户端本地粗筛本来就要求这两条，模型若跨组硬配（八竿子打不着的两笔说成重复）就丢弃——
+                // 误合并会吃掉真实账目，代价远大于少报一条
+                if (dup && !sameSpend(byId, ids)) continue;
+                verdicts.add(new AiDtos.Ver(
+                    new java.util.ArrayList<>(ids),
+                    dup,
+                    cut(n.path("reason").asText(""), 20),
+                    cut(n.path("suggestion").asText(""), 20)));
+            }
+        }
+        return new AiDtos.DuplicateScanResult(verdicts);
+    }
+
+    /**
+     * 复核结论的内容一致性校验（只用于 isDuplicate=true）：
+     * 金额按「分」完全相同、商户两两互为包含（与 nameMatches/订阅识别同口径）。
+     * 与客户端本地粗筛的判据一致，因此不会误杀真正的候选组。
+     */
+    private boolean sameSpend(java.util.LinkedHashMap<String, AiDtos.Cand> byId, java.util.Collection<String> ids) {
+        Long cents = null;
+        String firstMerchant = null;
+        for (String id : ids) {
+            AiDtos.Cand c = byId.get(id);
+            if (c == null) return false;
+            long v = Math.round(c.amount() * 100);
+            if (cents == null) cents = v;
+            else if (cents != v) return false;
+            String m = c.merchant() == null ? "" : c.merchant(); // 商户可能是 null（客户端没填），nameMatches 会判不相似
+            if (firstMerchant == null) firstMerchant = m;
+            else if (!nameMatches(firstMerchant, m)) return false;
+        }
+        return true;
+    }
+
+    /* ---------------- 档二②：批量归类建议 ---------------- */
+
+    /** 一次最多给 AI 的账单条数（提示词与请求截断同口径，超过就只处理前 30 笔） */
+    private static final int CLASSIFY_MAX_ITEMS = 30;
+    /** 规则摘要最多带多少条：客户端规则库可能很长，超长的摘要在提示词里只会稀释判断 */
+    private static final int CLASSIFY_MAX_RULES = 50;
+
+    /**
+     * 批量归类提示词；改内容时同步把 CLASSIFY_BATCH_SYSTEM_V +1（A-20）
+     *
+     * 踩坑记录（v1.21 实测）：示例原来写 `{"index":0,"category":"dining"}`，
+     * 弱模型（deepseek-flash）会**原样照抄示例**——所有账单都被判成 dining（或干脆只回一条）。
+     * 所以示例改用输入里不可能出现的序号 7 + 一个非默认分类，并显式要求「每一笔都要有结论」。
+     */
+    private static final String CLASSIFY_BATCH_SYSTEM = """
+        你是记账 App「闪记」的批量归类助手。
+        输入是若干笔已记账但分类可疑的账单（每行：序号|商户|金额|账户id，最多 30 笔），
+        以及用户本机已经学到的分类规则摘要。
+        任务：为输入里的**每一笔**都给出最合适的分类。只输出一个 JSON 对象，不要解释、不要 markdown 代码块：
+        {"recs":[{"index":7,"category":"transport"}]}
+        规则：
+        - 输出条数必须等于输入笔数，一笔都不能少（实在无法归类的才填 other）；
+        - index 必须原样来自输入行开头的序号，禁止编造、禁止改号；
+        - category 只能从这 8 个 key 里选，按商户语义判断，不要照抄示例里的值：
+          dining=吃饭/外卖/奶茶/咖啡/食堂
+          transport=打车/滴滴/地铁/公交/高铁/加油/停车
+          shopping=买衣服/数码/网购/淘宝/京东/超市买商品
+          daily=日用品/纸巾/洗衣液/理发/话费/水电
+          entertainment=电影/游戏/会员/演出/KTV
+          health=看病/药品/体检/药房/医院
+          education=书/课程/学费/文具
+          other=实在无法归类
+        - 优先按商户名的字面语义判断：出现「打车/滴滴/出行」就是 transport，
+          出现「药房/医院」就是 health，出现「咖啡/茶/餐/饭」才是 dining；
+        - 用户规则里命中同一商户的，优先遵循规则；
+        - 一次最多输出 30 条。
+        """;
+
+    /**
+     * 批量归类建议（档二②）：必须用 index 对齐、不用 id——
+     * 走对话批处理会把上下文顶爆，且账单 id 只在客户端可靠，服务端不该持有业务 id。
+     * 硬约束：index 必须落在请求里且不重复、category 必须过白名单，任何一条不合法整条丢弃。
+     */
+    public AiDtos.ClassifyBatchResult classifyBatch(AiDtos.ClassifyBatchRequest req) {
+        if (req.items() == null || req.items().isEmpty()) {
+            throw new BizException(HttpStatus.BAD_REQUEST, "没有要归类的账单");
+        }
+        java.util.LinkedHashMap<Integer, AiDtos.Item> byIndex = new java.util.LinkedHashMap<>();
+        int skipped = 0;
+        for (AiDtos.Item it : req.items()) {
+            if (it == null) continue;
+            if (byIndex.size() >= CLASSIFY_MAX_ITEMS) {
+                skipped++;
+                continue;
+            }
+            byIndex.putIfAbsent(it.index(), it);
+        }
+        if (byIndex.isEmpty()) {
+            throw new BizException(HttpStatus.BAD_REQUEST, "没有要归类的账单");
+        }
+        if (skipped > 0) log.warn("classify-batch 收到 {} 笔，超过上限只处理前 {} 笔", byIndex.size() + skipped, CLASSIFY_MAX_ITEMS);
+        StringBuilder sb = new StringBuilder("[待归类账单]\n");
+        for (AiDtos.Item it : byIndex.values()) {
+            sb.append(it.index()).append('|')
+                .append(safeField(it.merchant())).append('|')
+                .append(money(it.amount())).append('|')
+                .append(safeField(it.accountId())).append('\n');
+        }
+        if (req.rules() != null && !req.rules().isEmpty()) {
+            sb.append("[用户已养成的分类规则，命中时优先遵循]\n");
+            int n = 0;
+            for (String r : req.rules()) {
+                if (r == null || r.isBlank()) continue;
+                if (++n > CLASSIFY_MAX_RULES) break;
+                sb.append("- ").append(r.trim()).append('\n');
+            }
+        }
+        String out = chat(CLASSIFY_BATCH_SYSTEM, sb.toString(), 0.1, LIMIT_INSIGHT);
+        JsonNode root = extractJson(out);
+        JsonNode arr = root != null && root.path("recs").isArray() ? root.path("recs") : extractJsonArray(out);
+        java.util.ArrayList<AiDtos.Rec> recs = new java.util.ArrayList<>();
+        java.util.HashSet<Integer> seen = new java.util.HashSet<>();
+        if (arr != null && arr.isArray()) {
+            for (JsonNode n : arr) {
+                if (recs.size() >= CLASSIFY_MAX_ITEMS) break;
+                int idx = n.path("index").asInt(Integer.MIN_VALUE);
+                // index 必须在请求里、不重复；category 必须过白名单——两条都过才收，否则整条丢弃
+                if (!byIndex.containsKey(idx) || seen.contains(idx)) continue;
+                String cat = n.path("category").asText("").trim().toLowerCase(java.util.Locale.ROOT);
+                if (!cat.isEmpty()) cat = CAT_LABELS.getOrDefault(cat, cat); // AI 回中文 label 时先转 key
+                if (!EXPENSE_CATS.contains(cat)) continue;
+                seen.add(idx);
+                recs.add(new AiDtos.Rec(idx, cat));
+            }
+        }
+        return new AiDtos.ClassifyBatchResult(recs);
+    }
+
+    /* ---------------- N4：语义化搜索查询计划 ---------------- */
+
+    /** keyword 最长保留字数（客户端按子串匹配，过长的关键词等于过滤掉一切） */
+    private static final int SEARCH_KEYWORD_MAX = 20;
+    /** 账单类型白名单：与客户端 Tx.type 对齐 */
+    private static final java.util.Set<String> TX_TYPES =
+        java.util.Set.of("expense", "income", "transfer", "adjust");
+
+    /**
+     * 搜索计划提示词；改内容时同步把 SEARCH_PLAN_SYSTEM_V +1（A-20）
+     *
+     * 踩坑记录（v1.21 实测）：原模板示例是**全空字段**，弱模型会原样输出空模板
+     * （实测「上个月打车超过50的」返回的 plan 全空 = 不筛选）。
+     * 改成给一个**填满的**示例，并明确「禁止原样输出空模板」，让模型先学会"要填值"这件事。
+     */
+    private static final String SEARCH_PLAN_SYSTEM = """
+        你是记账 App「闪记」的搜索查询计划生成器。
+        用户会用自然语言描述他要找的账单（如「上周公司楼下那顿」「八月打车超过50的」）。
+        你**只负责把这句话翻译成查询条件**，真正的过滤在客户端本地执行，你给的条件会逐条用于本地过滤。
+        硬性规则：
+        - 禁止直接回答金额或统计结果（「你花了 320 元」这类一律不许输出），只输出查询计划；
+        - 禁止编造账本内容——你并不知道用户账本里有什么；
+        - **每个字段都要根据这句话真的填上对应值，禁止原样输出一个全空的模板**。
+        只输出一个 JSON 对象，不要解释、不要 markdown 代码块。示例（这句话里能提取到的全填上）：
+        {"keyword":"","category":"transport","minAmount":50,"maxAmount":0,"fromDate":"2026-08-01","toDate":"2026-08-31","type":"expense"}
+        字段规则：
+        - keyword：账单里可能出现的商户名或备注词（如「星巴克」「咖啡」）；拿不准就留空串。
+          不要把时间词（上周/八月）、金额词、分类名放进 keyword；
+        - category：只能是 dining/transport/shopping/daily/entertainment/health/education/other 之一，
+          说不清就空串。出现「打车/滴滴/地铁/公交」→ transport，「吃/饭/餐/咖啡」→ dining，
+          「买/网购/淘宝/京东」→ shopping，「药/医院」→ health；
+        - minAmount/maxAmount：数字，0 表示不限。「超过 50」→ minAmount=50；「100 块以内」→ maxAmount=100；
+        - fromDate/toDate：yyyy-MM-dd，空串表示不限。按 user 消息里给定的 today 现算：
+          本周从周一开始；上周 = 上周一到上周日；上个月 = 上月 1 号到月末；近 N 天 = today 往前 N-1 天到今天；
+        - type：expense/income/transfer/adjust 之一，只有用户明确说「收入/退款/转账/对账」时才填，否则空串。
+        参考映射（只看字段怎么填，日期按给定的 today 换算）：
+        「上周公司楼下那顿」→ keyword 留空，category=dining，日期=上周一到上周日；
+        「八月打车超过50的」→ category=transport，minAmount=50，日期=当年 8 月 1 日到 8 月 31 日，type=expense；
+        「星巴克那几笔」→ keyword=星巴克，其余不限。
+        """;
+
+    /**
+     * 语义化搜索查询计划（N4）：AI 只出计划，客户端本地过滤 → 零幻觉、账本数据不出端。
+     * 服务端做全部硬校验：分类必须合法 key、日期必须真实 yyyy-MM-dd 且 from<=to、
+     * 金额负数或超 100 万按不限、type 只认四种。任何不合法的值一律降级为「不限」，
+     * 保证客户端拿到的过滤条件可以无条件相信。
+     */
+    public AiDtos.SearchPlanResult searchPlan(AiDtos.SearchPlanRequest req) {
+        String query = req.query() == null ? "" : req.query().trim();
+        if (query.isEmpty() || query.length() > 100) {
+            throw new BizException(HttpStatus.BAD_REQUEST, "说说要找什么账单，比如「上周的打车」");
+        }
+        // 客户端只给年月（协议如此），日取服务端当天：跨零点最多差一天，最坏多/少一笔，可接受
+        java.time.LocalDate sysToday = java.time.LocalDate.now();
+        int y = req.nowYear() >= 2000 && req.nowYear() <= 2100 ? req.nowYear() : sysToday.getYear();
+        int m = req.nowMonth() >= 1 && req.nowMonth() <= 12 ? req.nowMonth() : sysToday.getMonthValue();
+        java.time.LocalDate anchor = java.time.LocalDate.of(y, m,
+            Math.min(sysToday.getDayOfMonth(), java.time.YearMonth.of(y, m).lengthOfMonth()));
+        StringBuilder sb = new StringBuilder();
+        sb.append("today：").append(anchor).append("（")
+            .append(anchor.getDayOfWeek().getDisplayName(
+                java.time.format.TextStyle.FULL, java.util.Locale.CHINA))
+            .append("）\n");
+        sb.append("用户要搜索的一句话：").append(query).append('\n');
+        sb.append("只输出查询计划 JSON。");
+        String out = chat(SEARCH_PLAN_SYSTEM, sb.toString(), 0.1, LIMIT_INSIGHT);
+        JsonNode j = extractJson(out);
+        if (j == null) {
+            throw new BizException(HttpStatus.BAD_GATEWAY, "没看懂要搜什么，换个说法试试");
+        }
+        // 以下是硬校验：客户端会把条件直接用于过滤，服务端必须先洗一遍（零幻觉的最后一公里）
+        String keyword = cut(stripQuotes(j.path("keyword").asText("")), SEARCH_KEYWORD_MAX);
+        String cat = j.path("category").asText("").trim().toLowerCase(java.util.Locale.ROOT);
+        if (!cat.isEmpty()) cat = CAT_LABELS.getOrDefault(cat, cat);
+        if (!EXPENSE_CATS.contains(cat)) cat = "";
+        double min = planAmount(j.path("minAmount"));
+        double max = planAmount(j.path("maxAmount"));
+        if (max > 0 && min > max) { // 上下限反了就当没给，避免客户端过滤出空集
+            min = 0;
+            max = 0;
+        }
+        java.time.LocalDate from = planDate(j.path("fromDate").asText(""));
+        java.time.LocalDate to = planDate(j.path("toDate").asText(""));
+        if (from != null && to != null && from.isAfter(to)) { // 起止反了就整段作废
+            from = null;
+            to = null;
+        }
+        String type = j.path("type").asText("").trim().toLowerCase(java.util.Locale.ROOT);
+        if (!TX_TYPES.contains(type)) type = "";
+        return new AiDtos.SearchPlanResult(new AiDtos.Plan(
+            keyword,
+            cat,
+            min,
+            max,
+            from == null ? "" : from.toString(),
+            to == null ? "" : to.toString(),
+            type));
+    }
+
+    /** 搜索计划里的日期：只认真实存在的 yyyy-MM-dd；「上周一」「8/1」这类一律作废（置空=不限） */
+    private static java.time.LocalDate planDate(String s) {
+        String t = s == null ? "" : s.trim();
+        if (!t.matches("\\d{4}-\\d{2}-\\d{2}")) return null;
+        try {
+            return java.time.LocalDate.parse(t);
+        } catch (Exception e) {
+            return null; // 2026-02-30 这类不存在的日期
+        }
+    }
+
+    /**
+     * 搜索计划里的金额：非数字 / 负数 / 超过 100 万 一律按「不限」(0) 处理。
+     * 0 = 不限 是客户端同口径（账单金额恒 > 0，0 作下限没有过滤意义）。
+     */
+    private static double planAmount(JsonNode n) {
+        double v;
+        if (n == null || n.isMissingNode() || n.isNull()) return 0;
+        if (n.isNumber()) {
+            v = n.asDouble();
+        } else {
+            try {
+                v = Double.parseDouble(n.asText("").trim());
+            } catch (Exception e) {
+                return 0;
+            }
+        }
+        if (v < 0 || v > 1_000_000) return 0;
+        return Math.round(v * 100) / 100.0;
+    }
+
+    /** 模型常把关键词带引号输出，去掉首尾引号：客户端是按子串匹配的，引号会导致一条都搜不到 */
+    private static String stripQuotes(String s) {
+        String t = s == null ? "" : s.trim();
+        boolean stripped = true;
+        while (t.length() >= 2 && stripped) {
+            stripped = false;
+            if ((t.startsWith("\"") && t.endsWith("\"")) || (t.startsWith("「") && t.endsWith("」"))
+                || (t.startsWith("“") && t.endsWith("”")) || (t.startsWith("'") && t.endsWith("'"))) {
+                t = t.substring(1, t.length() - 1).trim();
+                stripped = true;
+            }
+        }
+        return t;
     }
 }

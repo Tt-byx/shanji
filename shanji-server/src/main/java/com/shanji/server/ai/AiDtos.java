@@ -59,4 +59,67 @@ public class AiDtos {
     ) {}
 
     public record SubscribeScanResult(List<SubscribeScanItem> items) {}
+
+    /* ---------------- v1.21 新增：重复复核 / 批量归类 / 语义化搜索 ---------------- */
+
+    /**
+     * 重复账单语义复核（档二①）：客户端已经用本地规则（金额相同 + 日期接近 + 商户相似）
+     * 筛出候选，服务端只让 AI 做语义判断「是不是同一笔消费被记了两次」。
+     * 候选是一笔一行平铺，同一组候选由 AI 自己配对（客户端不再传组 id：组边界属于判重结论本身）。
+     */
+    public record DuplicateScanRequest(List<Cand> candidates) {}
+
+    /** 候选账单：id 由客户端生成，服务端用它做「AI 不许编 id」的存在性校验 */
+    public record Cand(String id, String merchant, double amount, String tsText, String category) {}
+
+    public record DuplicateScanResult(List<Ver> verdicts) {}
+
+    /**
+     * 复核结论。注意 isDuplicate 只是 AI 的**建议**，服务端不判决、不合并：
+     * 重复合并是破坏性操作，客户端必须做建议式 UI，让用户自己确认。
+     * JSON 字段名就是 isDuplicate（Jackson 对 record 用组件名原样序列化，已验证）。
+     */
+    public record Ver(
+        List<String> ids,       // 至少 2 个，且全部来自请求
+        boolean isDuplicate,
+        String reason,          // ≤20 字中文
+        String suggestion       // ≤20 字中文（怎么处理，不替用户下结论）
+    ) {}
+
+    /**
+     * 批量归类建议（档二②）：用 index 对齐而不用 id——
+     * 走对话批处理会把上下文顶爆，且账单 id 只在客户端侧可靠，服务端不该持有业务 id。
+     * rules 是客户端本机已学规则的文本摘要（与 /parse 的 rules 同格式）。
+     */
+    public record ClassifyBatchRequest(List<Item> items, List<String> rules) {}
+
+    /** 待归类的一笔：index 是客户端给的序号，原样回传即表示「这一笔」 */
+    public record Item(int index, String merchant, double amount, String accountId) {}
+
+    public record ClassifyBatchResult(List<Rec> recs) {}
+
+    /** 归类建议：index 必须回落在请求里且不重复，category 必须过白名单 */
+    public record Rec(int index, String category) {}
+
+    /**
+     * 语义化搜索查询计划（N4）：AI 只把自然语言翻译成查询条件，
+     * 真正的过滤在客户端本地做（数据不出端 + 零幻觉）。
+     */
+    public record SearchPlanRequest(String query, int nowYear, int nowMonth) {}
+
+    public record SearchPlanResult(Plan plan) {}
+
+    /**
+     * 查询条件：空串 / 0 表示「不限」。服务端已规范化，不会出现 null、非法 key 或非法日期。
+     * minAmount/maxAmount 为 0 时按不限处理（账单金额恒 > 0，0 作为下限没有实际过滤意义）。
+     */
+    public record Plan(
+        String keyword,
+        String category,    // 8 个支出分类 key 之一，或空串
+        Double minAmount,
+        Double maxAmount,
+        String fromDate,    // yyyy-MM-dd
+        String toDate,      // yyyy-MM-dd
+        String type         // expense | income | transfer | adjust | 空串
+    ) {}
 }

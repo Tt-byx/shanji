@@ -28,7 +28,9 @@ object ApiFactory {
     private fun client(): OkHttpClient =
         OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            // A16：同步读超时 15s 太紧——新设备首次同步要一次拉全部账单+账户+预算+固定支出，
+            // 几千行在慢网下 15s 直接被自己判死。放宽到 30s（服务端 pull 无分页参数，客户端侧续拉）。
+            .readTimeout(30, TimeUnit.SECONDS)
             .addInterceptor(
                 HttpLoggingInterceptor().apply {
                     level = HttpLoggingInterceptor.Level.BASIC
@@ -57,13 +59,17 @@ object ApiFactory {
     fun sync(context: Context): SyncApi =
         cachedSync ?: retrofit(context).create(SyncApi::class.java).also { cachedSync = it }
 
-    /** AI 中转：读超时放宽到 70s（服务端要等 GLM 返回） */
+    /**
+     * AI 中转：读超时放宽。
+     * A-13：服务端最坏路径（含 rewrite 重试 + 上游排队）实测可达 75s，
+     * 客户端原来 70s 会把还在跑的请求自己判死、白付一次调用费。抬到 90s 留足余量。
+     */
     fun ai(context: Context): AiApi {
         cachedAi?.let { return it }
         val url = baseUrl(context)
         val aiClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(70, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
             .build()
         return Retrofit.Builder()
             .baseUrl(url)

@@ -71,8 +71,13 @@ import com.shanji.app.data.AiClient
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.Categories
 import com.shanji.app.data.Tx
+import com.shanji.app.data.TxStore
+import com.shanji.app.data.UndoEntry
+import com.shanji.app.data.UndoStore
+import com.shanji.app.data.alignCategoryToType
 import com.shanji.app.data.fmtAmount
 import com.shanji.app.data.newTx
+import com.shanji.app.data.round2
 import com.shanji.app.data.toLocalDateTime
 import com.shanji.app.ui.theme.ChipGray
 import com.shanji.app.ui.theme.Primary
@@ -87,6 +92,7 @@ import java.time.ZoneId
  * 记账表单（新增 + 编辑共用）。
  * editing == null 为新增；否则编辑现有账单（含删除入口）。
  * presetAmount / presetDateTime：AI 识别预填（仅新增时生效）。
+ * presetFromTx：一键重复上一笔（调研 4.3 / 档二#6）——拿历史账单当模板预填，仅新增时生效。
  * source: manual=手动记账；share=分享截图进来
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
@@ -99,7 +105,9 @@ fun RecordSheet(
     presetAmount: Double? = null,
     presetDateTime: LocalDateTime? = null,
     presetCategory: String = "",
-    initialType: String = "expense"
+    initialType: String = "expense",
+    // 追加在末尾：既有调用点（HomeScreen / MainActivity / 分享页）都不需要改，参数顺序不动
+    presetFromTx: Tx? = null
 ) {
     val store = AppStore.store
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -121,39 +129,62 @@ fun RecordSheet(
     var nlParsing by remember { mutableStateOf(false) }
     var nlError by remember { mutableStateOf<String?>(null) }
 
-    var type by remember { mutableStateOf(editing?.type ?: initialType) }
+    // ===== 起手值 =====
+    // 起手类型：编辑沿用账单原类型；"重复上一笔"用模板类型；其余用调用方给的 initialType。
+    // adjust 只由账户对账生成、不进记账弹层——万一当模板传进来也按支出起手，
+    // 否则类型选择器三格全不亮，用户会卡在一个看不见的选中项上。
+    val startType = editing?.type
+        ?: presetFromTx?.type?.takeIf { it != "adjust" }
+        ?: initialType
+    // 起手分类：编辑值 > 上一笔模板 > AI/截图预填（中文标签也转 key）> 兜底 other
+    val startCategory = editing?.category
+        ?: presetFromTx?.category
+        // D8：预填不再「认不出就丢弃」——key/中文标签都转换（餐饮→dining），认不出才回退
+        ?: com.shanji.app.data.normalizeCatKey(presetCategory)
+        // A-01：兜底从 dining 改 other——截图识别不出分类时不再把整本账钉死成"餐饮"
+        ?: "other"
+
+    var type by remember { mutableStateOf(startType) }
     var amountText by remember {
         mutableStateOf(
             editing?.let { fmtAmount(it.amount) }
+                // 模板优先于截图/AI 预填：用户显式点了"跟上次一样"，意图比识别结果更强
+                ?: presetFromTx?.amount?.takeIf { it > 0 }?.let { fmtAmount(it) }
                 ?: presetAmount?.takeIf { it > 0 }?.let { fmtAmount(it) }
                 ?: ""
         )
     }
-    var merchant by remember { mutableStateOf(editing?.merchant ?: presetMerchant) }
-    var category by remember {
-        mutableStateOf(
-            editing?.category
-                // D8：预填不再「认不出就丢弃」——key/中文标签都转换（餐饮→dining），认不出才回退
-                ?: com.shanji.app.data.normalizeCatKey(presetCategory)
-                // A-01：兜底从 dining 改 other——截图识别不出分类时不再把整本账钉死成"餐饮"
-                ?: "other"
-        )
+    var merchant by remember {
+        mutableStateOf(editing?.merchant ?: presetFromTx?.merchant ?: presetMerchant)
     }
-    // A-01：分类是否有可信来源（用户点选 / AI 识别或解析给出 / 规则带出）。
+    var category by remember {
+        // A19：分类必须落在当前类型的分类集里——预填的「餐饮」跟着收入起手时要收口到 in_other，
+        // 否则收入统计里会冒出一个"餐饮"
+        mutableStateOf(alignCategoryToType(startType, startCategory))
+    }
+    // A-01：分类是否有可信来源（用户点选 / AI 识别或解析给出 / 规则带出 / 上一笔模板）。
     // false = 只是兜底的 other → 保存时**不写规则库**，否则一条脏规则会反过来压掉 AI 的正确判断（越用越差）。
     var catConfirmed by remember {
         mutableStateOf(
-            editing != null || com.shanji.app.data.normalizeCatKey(presetCategory) != null
+            editing != null || presetFromTx != null ||
+                com.shanji.app.data.normalizeCatKey(presetCategory) != null
         )
     }
     var note by remember { mutableStateOf(editing?.note?.removePrefix("备注：") ?: "") }
     var dateTime by remember {
         mutableStateOf(
+            // 模板只借字段、不借时间——"重复上一笔"记的是现在这一笔的花销，不是把上次那笔再记一遍
             editing?.let { toLocalDateTime(it.ts) }
                 ?: presetDateTime
                 ?: LocalDateTime.now()
         )
     }
+    // A9 手续费：只有转账要填。编辑时带出原值；模板不复制它（手续费是那次操作的附加成本，不是模板的一部分）
+    var feeText by remember {
+        mutableStateOf(editing?.fee?.takeIf { it > 0 }?.let { fmtAmount(it) } ?: "")
+    }
+    // 「复制上一笔」的回执：一行轻提示比 Toast 轻，不挡键盘和表单
+    var copyHint by remember { mutableStateOf<String?>(null) }
 
     // 档零#7：手工记账也走规则预测（见下方 LaunchedEffect），这里只声明交互状态
 
@@ -161,14 +192,17 @@ fun RecordSheet(
     var error by remember { mutableStateOf<String?>(null) }
     // 删除是不可逆操作，且入口和标题并排容易误触 → 二次确认
     var confirmDelete by remember { mutableStateOf(false) }
-    // 档零#7：用户手动点过分类后，不再让智能预选覆盖他的选择
-    var catTouched by remember { mutableStateOf(editing != null) }
+    // 档零#7：用户手动点过分类后，不再让智能预选覆盖他的选择。
+    // 上一笔模板带出的分类同样算"已定"——否则输入商户后预测会把它盖成别的分类。
+    var catTouched by remember { mutableStateOf(editing != null || presetFromTx != null) }
     val accountList = com.shanji.app.data.AppStore.accounts.list
     // 档零#7：记住上次账户——新开一笔沿用最近一次用过的账户（仍需在列表里才生效）
     val prefs = ctx.getSharedPreferences("shanji_flags", android.content.Context.MODE_PRIVATE)
     var accountId by remember {
         mutableStateOf(
             editing?.accountId
+                // 模板带的账户（同样要求还在列表里——那个账户可能已经被删了）
+                ?: presetFromTx?.accountId?.takeIf { id -> accountList.any { it.id == id } }
                 ?: prefs.getString("last_account_id", null)
                     ?.takeIf { id -> accountList.any { it.id == id } }
                 ?: com.shanji.app.data.AppStore.accounts.defaultId()
@@ -177,19 +211,77 @@ fun RecordSheet(
     var toAccountId by remember {
         mutableStateOf(
             editing?.toAccountId?.takeIf { it.isNotEmpty() }
+                ?: presetFromTx?.toAccountId?.takeIf { it.isNotEmpty() }
                 ?: accountList.firstOrNull { it.id != accountId }?.id ?: ""
         )
     }
 
     // 档零#7：手工记账也走规则预测——输入商户/金额时按「商户+金额区间+时段+账户」带出分类。
     // 只在用户没手动点过分类时生效；AI 一句话解析路径本来就会先查规则，这里补的是纯手工路径。
+    // 两个 key 的取舍（v1.21 确认现状正确）：
+    // - dateTime.hour 在签名里：改日期（昨天/前天）但不动时段 → 不重算；改时段才重算。
+    // - type 故意**不放进** key：支出↔收入切换不该触发一次重算，否则刚对齐好的 in_* 分类
+    //   会被支出规则盖掉。只在 body 里守「支出才有可预测的规则库」。
     androidx.compose.runtime.LaunchedEffect(merchant, amountText, dateTime.hour, accountId, catTouched) {
-        if (editing != null || catTouched || merchant.isBlank()) return@LaunchedEffect
+        if (editing != null || catTouched || type != "expense" || merchant.isBlank()) return@LaunchedEffect
         val amt = amountText.toDoubleOrNull() ?: 0.0
         val cat = com.shanji.app.data.CategoryLearner.predict(
             ctx, merchant, amount = amt, hour = dateTime.hour, accountId = accountId
         )
         if (cat != null && Categories.all.any { it.key == cat }) { category = cat; catConfirmed = true }
+    }
+
+    /**
+     * 切换账单类型（A19）：分类集跟着类型走。
+     * 支出↔收入切换时，原分类多半不属于目标分类集（dining 混进收入会污染收入统计），
+     * 用 [alignCategoryToType] 收口到 in_other / other。
+     *
+     * 两个状态位要保住语义：
+     * - catTouched 保持原值：用户没真的点过分类，手动点过的选择不该被这次切换"洗白"；
+     * - catConfirmed 在**发生纠正时**置 false：纠正后的值不是用户确认的——
+     *   不这么做的话，保存时会把「商户 → in_other」这条系统兜底当成用户规则写进规则库（A-01 的脏规则）。
+     * 转账不选分类，切过去时不纠正（保存时 finalCat 直接给 other）。
+     */
+    fun switchType(next: String) {
+        if (next == type) return
+        type = next
+        if (next == "transfer") return
+        val aligned = alignCategoryToType(next, category)
+        if (aligned != category) {
+            category = aligned
+            catConfirmed = false
+        }
+    }
+
+    /**
+     * 一键重复上一笔（调研 4.3 / 档二#6）：每天同一杯咖啡、同一份早饭是最高频的场景，
+     * 手打商户和金额是纯浪费。取**最近一笔真实收支**回填表单，时间保持"现在"。
+     * 排除 transfer / adjust：转账要另一个账户、对账差额根本不是花销，都不该被当成模板。
+     */
+    fun copyLastTx() {
+        val last = store.txs
+            .filter { it.type != "transfer" && it.type != "adjust" }
+            .maxByOrNull { it.ts }
+        if (last == null) {
+            copyHint = "还没有可复制的账单，先记一笔吧"
+            return
+        }
+        // 过滤后只剩 expense / income，非 income 一律按支出处理
+        val t = if (last.type == "income") "income" else "expense"
+        type = t
+        amountText = fmtAmount(last.amount)
+        merchant = last.merchant
+        category = alignCategoryToType(t, last.category)
+        // 账户还在才沿用（那条账户可能已经被删了）
+        last.accountId.takeIf { id -> accountList.any { it.id == id } }?.let { accountId = it }
+        // 时间不复制：记的是"这次"花销；手续费也不复制（不是这笔的附加成本）
+        dateTime = LocalDateTime.now()
+        feeText = ""
+        error = null
+        // 商户+分类都是现成的 → 守住智能预选，别让预测把模板分类盖掉（与 presetFromTx 同一理由）
+        catTouched = true
+        catConfirmed = true
+        copyHint = "已复制：${last.merchant} ¥${fmtAmount(last.amount)}"
     }
 
     /** 一句话记账：文本 → AI 解析 → 回填下方字段（语音识别出的句子也走这里） */
@@ -204,16 +296,23 @@ fun RecordSheet(
                 .onSuccess { p ->
                     amountText = fmtAmount(p.amount)
                     if (p.merchant.isNotBlank()) merchant = p.merchant
-                    // 学过的规则优先于 AI 建议；没命中再用 AI 分类，非法 key 兜底
+                    // A19：先落类型——收入/支出分类集不同，类型是"这个分类合不合法"的判断依据
+                    if (p.type == "income") type = "income"
+                    // 学过的规则优先于 AI 建议（规则库只学支出）；没命中再用 AI 分类
                     val learned = p.merchant.takeIf { it.isNotBlank() }?.let {
                         com.shanji.app.data.CategoryLearner.predict(ctx, it, p.amount, dateTime.hour, accountId)
                     }
-                    val aiCat = p.category.takeIf { c -> Categories.all.any { it.key == c } }
-                    category = learned ?: aiCat ?: category
+                    // AI 分类先归一到 key（中文标签也可能来，G11），再要求它属于当前类型的分类集：
+                    // 收入下只认 in_*、支出下只认普通 key，串台的直接丢掉（退回到规则/原值）
+                    val aiCat = com.shanji.app.data.normalizeCatKey(p.category)
+                        ?.takeIf { Categories.isIncomeKey(it) == (type == "income") }
+                    // 收入类型下不拿支出规则去压 AI 给的收入分类，否则「工资」会被 learned 挤成 in_other
+                    val picked = if (type == "income") aiCat else (learned ?: aiCat)
+                    // 无论走哪条路径落地都按类型对齐，避免收入账单挂着支出分类
+                    category = alignCategoryToType(type, picked ?: category)
                     // AI/规则给了分类 = 可信来源，允许写规则库；纯兜底的 other 不写（A-01）
-                    if (learned != null || aiCat != null) catConfirmed = true
+                    if (picked != null) catConfirmed = true
                     if (p.note.isNotBlank()) note = p.note
-                    if (p.type == "income") type = "income"
                     nlText = ""; nlParsing = false
                 }
                 .onFailure { nlError = it.message ?: "没听懂这句话，换个说法试试"; nlParsing = false }
@@ -251,7 +350,11 @@ fun RecordSheet(
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
                     if (editing == null) "记一笔" else "编辑账单",
                     fontSize = 16.sp, fontWeight = FontWeight.SemiBold
@@ -261,7 +364,20 @@ fun RecordSheet(
                         "删除", fontSize = 14.sp, color = Red,
                         modifier = Modifier.clickable { confirmDelete = true }
                     )
+                } else {
+                    // 一键重复上一笔（调研 4.3 / 档二#6）：只在新增时出现——编辑一笔时"复制"没意义
+                    Text(
+                        "复制上一笔", fontSize = 14.sp, color = Primary,
+                        modifier = Modifier
+                            .clickable { copyLastTx() }
+                            .padding(vertical = 4.dp, horizontal = 2.dp)
+                    )
                 }
+            }
+            // 复制回执：一行轻提示，不弹 Toast（不挡键盘和表单，看一眼就能改金额）
+            copyHint?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(it, fontSize = 12.sp, color = Primary)
             }
             Spacer(Modifier.height(16.dp))
 
@@ -419,12 +535,13 @@ fun RecordSheet(
             }
             Spacer(Modifier.height(14.dp))
 
-            // 分类（转账不选分类）
+            // 分类（转账不选分类；收入用收入分类集，A19）
             if (type != "transfer") {
                 Text("分类", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Categories.all.forEach { c ->
+                    // A19：按类型取分类集——收入渲染工资/奖金/兼职…（key 带 in_ 前缀），支出仍是原来 8 个
+                    Categories.forType(type).forEach { c ->
                         val selected = c.key == category
                         Text(
                             c.label, fontSize = 13.sp,
@@ -451,23 +568,23 @@ fun RecordSheet(
             )
             Spacer(Modifier.height(14.dp))
 
-            // 支出/收入/转账
+            // 支出/收入/转账（adjust 不在此列：账户对账差额只由对账流程生成）
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                 SegmentedButton(
                     selected = type == "expense",
-                    onClick = { type = "expense" },
+                    onClick = { switchType("expense") },
                     shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
                     label = { Text("支出") }
                 )
                 SegmentedButton(
                     selected = type == "income",
-                    onClick = { type = "income" },
+                    onClick = { switchType("income") },
                     shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
                     label = { Text("收入") }
                 )
                 SegmentedButton(
                     selected = type == "transfer",
-                    onClick = { type = "transfer" },
+                    onClick = { switchType("transfer") },
                     shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
                     label = { Text("转账") }
                 )
@@ -479,6 +596,28 @@ fun RecordSheet(
                 AccountPicker("转出账户", accountList, accountId) { accountId = it }
                 Spacer(Modifier.height(10.dp))
                 AccountPicker("转入账户", accountList, toAccountId) { toAccountId = it }
+                Spacer(Modifier.height(12.dp))
+                // A9 手续费：只在转账出现。金额 + 手续费都从转出账户扣（Ledger.accountBalance 已按此算余额），
+                // 手续费不计入收支统计——所以它是转账的附加成本，而不是另记一笔「其他」支出。
+                OutlinedTextField(
+                    value = feeText,
+                    onValueChange = { v ->
+                        // 只留钱的那几位：过滤键盘可能带出的负号/字母，小数位在保存时收口到分
+                        feeText = v.filter { it.isDigit() || it == '.' }.take(9)
+                    },
+                    label = { Text("手续费（可选）") },
+                    placeholder = { Text("0.00", fontFamily = FontFamily.Monospace) },
+                    prefix = { Text("¥", fontSize = 14.sp) },
+                    supportingText = { Text("从转出账户额外扣除，不计入收支统计", fontSize = 11.sp) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { keyboard?.hide() }),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Primary),
+                    modifier = Modifier.fillMaxWidth()
+                )
             } else {
                 AccountPicker(if (type == "income") "入账账户" else "付款账户", accountList, accountId) { accountId = it }
             }
@@ -492,14 +631,22 @@ fun RecordSheet(
             Button(
                 onClick = {
                     val amount = amountText.toDoubleOrNull()
+                    // A9：手续费只在转账里有意义——从转账改回支出时，旧输入不能漏进库；
+                    // 输入允许出现第三位小数，这里先收口到分（newTx 也会 round，editing.copy 不会）
+                    val fee = if (type == "transfer") round2(feeText.toDoubleOrNull() ?: 0.0) else 0.0
+                    // 校验顺序固定：金额 → 商户 → 转入账户空 → 转入=转出
                     when {
                         amount == null || amount <= 0 -> error = "请填写正确的金额"
                         type != "transfer" && merchant.isBlank() -> error = "请填写商户或事项"
+                        // A13：转入账户为空必须拦。Ledger 只按 accountId 扣钱、没有入账端，
+                        // 空值一路放行就是"钱凭空消失"（原来只校验了转出==转入）
+                        type == "transfer" && toAccountId.isBlank() -> error = "请选择转入账户"
                         type == "transfer" && accountId == toAccountId -> error = "转出和转入账户不能相同"
                         else -> {
                             val ts = dateTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
                             val finalMerchant = if (type == "transfer") "转账" else merchant
-                            val finalCat = if (type == "transfer") "other" else category
+                            // A19：分类与类型对齐后再入库/学习（收入必须 in_*，否则统计里会冒出支出分类）
+                            val finalCat = if (type == "transfer") "other" else alignCategoryToType(type, category)
                             // 学习：记住这次的 商户+金额区间+时段+账户 → 分类（下次自动带出）。
                             // A-01：分类只是兜底 other（截图没识别出、用户也没点选）时不写规则库，
                             // 否则这条脏规则会永久压掉下次 AI 的正确判断。
@@ -520,14 +667,16 @@ fun RecordSheet(
                                 newTx(
                                     type, amount, finalMerchant, finalCat, note, ts, source,
                                     accountId = accountId,
-                                    toAccountId = if (type == "transfer") toAccountId else ""
+                                    toAccountId = if (type == "transfer") toAccountId else "",
+                                    fee = fee
                                 ).also { store.add(it) }
                             } else {
                                 editing.copy(
                                     type = type, amount = amount, merchant = finalMerchant,
                                     category = finalCat, note = note, ts = ts,
                                     accountId = accountId,
-                                    toAccountId = if (type == "transfer") toAccountId else ""
+                                    toAccountId = if (type == "transfer") toAccountId else "",
+                                    fee = fee
                                 ).also { store.update(it) }
                             }
                             // 刚越过预算 → Toast 提醒
@@ -547,18 +696,22 @@ fun RecordSheet(
                             }
                             onDismiss()
                             // 档零#3：保存后必须有反馈 + 可撤销（原来弹层直接消失，用户不知道成没成）。
-                            // 撤销走软删回滚：新记一笔→删掉刚存的；编辑→把旧值写回去。
-                            val undo: () -> Unit = if (editing == null) {
-                                { store.remove(savedTx.id) }
-                            } else {
-                                { store.update(editing) }
-                            }
+                            // v1.21：撤销从"仅内存快照"升级为**落盘 5 分钟**——进程被系统杀掉/用户划掉后台，
+                            // 重进 App 仍能撤销（启动时由 MainActivity peek 出提示条，本文件只负责写快照）。
+                            // payload 存"撤销要写回的那份数据"：新增存新账单（撤销=删掉它），编辑存旧快照（撤销=写回旧值）。
+                            val label = if (editing == null) "已记 ¥${fmtAmount(amount)} · ${finalMerchant}"
+                            else "已保存修改 · ${finalMerchant}"
+                            val entry = UndoEntry(
+                                kind = if (editing == null) "txAdd" else "txEdit",
+                                label = label,
+                                // editing 非空 = 编辑 → 存旧快照；为空 = 新增 → 存刚存的那笔
+                                payload = UndoStore.encodeTxs(listOf(editing ?: savedTx)),
+                                at = System.currentTimeMillis()
+                            )
+                            UndoStore.put(ctx, entry)
                             AppSnack.show(
-                                ctx,
-                                if (editing == null) "已记 ¥${fmtAmount(amount)} · ${finalMerchant}"
-                                else "已保存修改 · ${finalMerchant}",
-                                actionLabel = "撤销",
-                                onAction = undo
+                                ctx, label, actionLabel = "撤销",
+                                onAction = { replayUndo(ctx, store, entry) }
                             )
                         }
                     }
@@ -634,10 +787,19 @@ fun RecordSheet(
                     val target = editing
                     store.remove(target.id)
                     onDismiss()
-                    // A7：删除也能撤销——数据层一直是软删墓碑，restore 把 deleted 置回 0
+                    // A7：删除也能撤销——数据层一直是软删墓碑，restore 把 deleted 置回 0。
+                    // v1.21：同样落盘（kind = txDelete，payload 存被删的那笔），进程被杀后重进仍能撤销。
+                    val entry = UndoEntry(
+                        kind = "txDelete",
+                        label = "已删除「${target.merchant} ¥${fmtAmount(target.amount)}」",
+                        payload = UndoStore.encodeTxs(listOf(target)),
+                        at = System.currentTimeMillis()
+                    )
+                    UndoStore.put(ctx, entry)
                     AppSnack.show(
-                        ctx, "已删除「${target.merchant} ¥${fmtAmount(target.amount)}」", "撤销"
-                    ) { store.restore(target.id) }
+                        ctx, entry.label, actionLabel = "撤销",
+                        onAction = { replayUndo(ctx, store, entry) }
+                    )
                 }) { Text("删除", color = Red) }
             },
             dismissButton = {
@@ -673,5 +835,29 @@ private fun AccountPicker(
                     .padding(horizontal = 14.dp, vertical = 7.dp)
             )
         }
+    }
+}
+
+/**
+ * 撤销快照重放（v1.21 落盘撤销的唯一执行入口）。
+ *
+ * 幂等：先过 [UndoStore.markRestored]，同一条快照只放行一次——Snackbar 的撤销按钮可能被连点，
+ * 进程恢复后同一份快照也可能被重放；撤销是"把数据改回去"，多放一次就是"改回去又改回来"，
+ * 用户会看到账目莫名变化。markRestored 返回 false 时这里不写任何数据。
+ *
+ * payload 存的就是"要写回的那份数据"（见 RecordSheet 保存/删除处注释）：
+ * txAdd → 删掉刚存的那笔；txEdit → 写回旧值；txDelete → restore 墓碑。
+ * 从 payload 反解而不靠内存闭包捕获，是为了让快照自洽——启动时 peek 出来重放也能用。
+ *
+ * internal 而非 private：MainActivity 启动时 [UndoStore.peek] 出上一条快照后要重放，
+ * 重放规则只该有一份，避免两处实现慢慢走偏。
+ */
+internal fun replayUndo(ctx: android.content.Context, store: TxStore, entry: UndoEntry) {
+    if (!UndoStore.markRestored(ctx, entry)) return
+    val target = UndoStore.decodeTxs(entry.payload).firstOrNull() ?: return
+    when (entry.kind) {
+        "txAdd" -> store.remove(target.id)
+        "txEdit" -> store.update(target)
+        "txDelete" -> store.restore(target.id)
     }
 }

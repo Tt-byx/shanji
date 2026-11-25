@@ -23,9 +23,11 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,10 +42,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.BackupManager
+import com.shanji.app.data.BudgetStore
 import com.shanji.app.data.Ledger
 import com.shanji.app.data.Tx
+import com.shanji.app.data.UndoEntry
+import com.shanji.app.data.UndoStore
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import com.shanji.app.data.fmtAmount
+import com.shanji.app.ui.theme.Amber
 import com.shanji.app.ui.theme.Bg
 import com.shanji.app.ui.theme.BorderSubtle
 import com.shanji.app.ui.theme.Red
@@ -78,6 +85,105 @@ fun ProfileScreen(onRecurring: () -> Unit = {}, onLogin: () -> Unit = {}) {
     var importing by remember { mutableStateOf(false) }
     // A7：清空前的账单快照，供 Snackbar「撤销」写回——只存内存（撤销窗口仅几秒，进程被杀就放弃）
     var clearSnapshot by remember { mutableStateOf<List<Tx>?>(null) }
+
+    // v1.21：落盘撤销快照（UndoStore，5 分钟窗口）。进页面读一次，顶部卡片给它一个入口：
+    // Snackbar 只有十秒、进程被杀就没了；快照落了盘，回来还能在窗口内撤销。
+    var undoEntry by remember { mutableStateOf<UndoEntry?>(null) }
+    // v1.21 A17：自动同步落点。卡片要显示"上次自动同步"，进入页面静默同步后立刻回读
+    var autoSyncAt by remember { mutableStateOf(com.shanji.app.data.SyncManager.lastAutoSyncAt(context)) }
+    var showThreshold by remember { mutableStateOf(false) }   // A20 配套：超支提醒阈值
+
+    // 页面进入：静默自动同步一次 + 读一次落盘撤销快照。
+    // 两件事都按"进入才做一次"处理，不挂在每次重组上（SharedPreferences 读取/网络副作用不该每帧跑）。
+    LaunchedEffect(Unit) {
+        // 手动「立即同步」按钮保留不动：自动的不打扰、只在登录态且距上次 >5 分钟时真发请求
+        // （两道闸都在 SyncManager.autoSync 内部），手动的是"现在就要"，两条路并存。
+        com.shanji.app.data.SyncManager.autoSync(context, "profile")
+        // autoSync 在发请求前就把 lastAutoSyncAt 写盘了，这里同步回读即是最新值
+        autoSyncAt = com.shanji.app.data.SyncManager.lastAutoSyncAt(context)
+        undoEntry = UndoStore.peek(context)
+    }
+
+    /**
+     * 落盘撤销分派：payload 的解释权属于写入方，这里只认"语义能确定"的 kind，绝不含糊执行。
+     *
+     * | kind         | payload              | 撤销动作                        |
+     * | txAdd        | 新增的 Tx JSON        | 逐笔 remove(id)，把刚记的删掉    |
+     * | txEdit       | 修改前的 Tx JSON      | 逐笔 update(旧值)                |
+     * | txDelete     | 被删的 Tx JSON        | 逐笔 add(写回)                  |
+     * | import       | id 数组 / Tx 数组     | removeMany(ids)，把这批导入软删   |
+     * | bulkCategory | 每行 `id|旧分类`      | 按旧分类分组 setCategory         |
+     * | bulkAccount  | 每行 `id|旧账户`      | 按旧账户分组 setAccount          |
+     * restore / clear：payload 是整份备份/全库快照，重放要连账户、预算、固定支出一起回滚，
+     * 跨进程只剩一份 payload 做不到 → 诚实提示不支持，不猜着撤销（撤错=把账改错一次）。
+     */
+    fun performUndo(entry: UndoEntry) {
+        // 幂等闸门：同一条快照只能执行一次（连点撤销、进程恢复后重放都要挡住）
+        if (!UndoStore.markRestored(context, entry)) {
+            android.widget.Toast.makeText(context, "已经撤销过了", android.widget.Toast.LENGTH_SHORT).show()
+            undoEntry = null
+            return
+        }
+        val done = runCatching {
+            when (entry.kind) {
+                "txAdd" -> {
+                    val list = UndoStore.decodeTxs(entry.payload)
+                    if (list.isEmpty()) error("payload 解析不出账单")
+                    list.forEach { AppStore.store.remove(it.id) }
+                }
+                "txEdit" -> {
+                    val list = UndoStore.decodeTxs(entry.payload)
+                    if (list.isEmpty()) error("payload 解析不出账单")
+                    list.forEach { AppStore.store.update(it) }
+                }
+                "txDelete" -> {
+                    val list = UndoStore.decodeTxs(entry.payload)
+                    if (list.isEmpty()) error("payload 解析不出账单")
+                    // add 而不是 restore：墓碑被清过/库被重建时 restore 会静默失败，add 两种都能写回
+                    list.forEach { AppStore.store.add(it) }
+                }
+                "import" -> {
+                    // 写入方可能存 id 数组（encodeIds），也可能存整段 Tx（encodeTxs）→ 两种都认
+                    val ids = UndoStore.decodeIds(entry.payload).ifEmpty {
+                        UndoStore.decodeTxs(entry.payload).map { it.id }
+                    }
+                    if (ids.isEmpty()) error("payload 解析不出 id")
+                    AppStore.store.removeMany(ids)
+                }
+                "bulkCategory", "bulkAccount" -> {
+                    // BulkClassifyScreen 约定：每行 `id|旧值`（换行分隔）。解析不了就报不支持，
+                    // 千万别退回"按 id 批量删"——那会把用户的账单删掉，是最坏的一种"撤销"。
+                    val pairs = entry.payload.lineSequence().mapNotNull { line ->
+                        val i = line.lastIndexOf('|')
+                        if (i <= 0 || i >= line.lastIndex) null
+                        else line.substring(0, i).trim() to line.substring(i + 1).trim()
+                    }.filter { (id, v) -> id.isNotEmpty() && v.isNotEmpty() }.toList()
+                    if (pairs.isEmpty()) error("payload 不是 id|旧值 格式")
+                    // 同一个旧值合成一批：setCategory/setAccount 都是一条 UPDATE，别按行循环打库
+                    val grouped = pairs.groupBy({ it.second }, { it.first })
+                    if (entry.kind == "bulkCategory") {
+                        grouped.forEach { (cat, ids) -> AppStore.store.setCategory(ids, cat) }
+                    } else {
+                        grouped.forEach { (acc, ids) -> AppStore.store.setAccount(ids, acc) }
+                    }
+                }
+                else -> error("不支持的 kind：${entry.kind}")
+            }
+        }
+        // 快照已被 markRestored 消费，卡片无论成败都要刷掉：留着只会让人再点一次落空
+        UndoStore.clear(context)
+        undoEntry = null
+        if (done.isSuccess) {
+            AppSnack.show(context, "已撤销刚才这一步")
+        } else {
+            android.widget.Toast.makeText(
+                context,
+                if (entry.kind == "restore" || entry.kind == "clear") "这类操作暂不支持跨进程撤销"
+                else "这项撤销暂不支持",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -141,6 +247,9 @@ fun ProfileScreen(onRecurring: () -> Unit = {}, onLogin: () -> Unit = {}) {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            // v1.21 账户校验：本机账户 id 集合在主线程先抓好——accounts.list 是 Compose 状态，
+            // 留到 IO 线程再读属于跨线程读快照状态，没必要冒这个险
+            val knownAccountIds = AppStore.accounts.list.mapTo(HashSet()) { it.id }
             importing = true
             scope.launch {
                 val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -148,7 +257,9 @@ fun ProfileScreen(onRecurring: () -> Unit = {}, onLogin: () -> Unit = {}) {
                         val text = context.contentResolver.openInputStream(uri)
                             ?.use { it.readBytes().toString(Charsets.UTF_8) }
                             ?: error("读取失败")
-                        BackupManager.parseCsv(text)
+                        // 传账户表：account_id 指向本机不存在的账户时归到「未指定」并计数
+                        // （跨设备导入几乎必然碰上，闷声兜底成「现金」等于账目悄悄错位）
+                        BackupManager.parseCsv(text, knownAccountIds = knownAccountIds)
                     }
                 }
                 importing = false
@@ -184,6 +295,40 @@ fun ProfileScreen(onRecurring: () -> Unit = {}, onLogin: () -> Unit = {}) {
     ) {
         Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 16.dp)) {
             Text("我的", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        }
+
+        // v1.21 落盘撤销入口：5 分钟窗口内有快照才出现，位置固定在云同步卡之上（最容易看见）。
+        // 只提示"刚才发生了什么"+ 两个动作，不打断、不自动回滚——回滚必须用户自己点。
+        undoEntry?.let { entry ->
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Amber.copy(alpha = 0.12f)),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Amber.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)
+            ) {
+                Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 6.dp)) {
+                    Text(
+                        "刚才的操作：${entry.label} · 可在 ${undoRemainMinutes(entry)} 分钟内撤销",
+                        fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                        lineHeight = 18.sp,
+                        modifier = Modifier.padding(top = 4.dp, end = 6.dp)
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = { performUndo(entry) }) { Text("撤销") }
+                        TextButton(onClick = {
+                            // 忽略 = 用户主动放弃这次回滚：清掉快照，卡片不再挂着
+                            UndoStore.clear(context)
+                            undoEntry = null
+                        }) {
+                            Text("忽略", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
         }
 
         // 云同步状态卡
@@ -237,11 +382,18 @@ fun ProfileScreen(onRecurring: () -> Unit = {}, onLogin: () -> Unit = {}) {
                     }
                     val last = com.shanji.app.data.SyncManager.lastSyncAt(context)
                     Text(
-                        if (last > 0) "上次同步：" + java.time.Instant.ofEpochMilli(last)
-                            .atZone(java.time.ZoneId.systemDefault())
-                            .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
-                        else "尚未同步过",
+                        if (last > 0) "上次同步：" + fmtSyncTime(last) else "尚未同步过",
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    // A17 落地点：手动按钮 + 自动触发并存——上面的按钮是"现在就要"，
+                    // 自动同步在进入本页时静默跑（登录态 + 距上次 >5 分钟才真发，失败只写日志）。
+                    // 这行小字只是让用户知道"后台在悄悄对齐"，不弹 Toast、不占屏幕。
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "已开启自动同步（启动/切回时静默同步） · 上次自动同步 " +
+                            if (autoSyncAt > 0) fmtSyncTime(autoSyncAt) else "尚未",
+                        fontSize = 11.sp, lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -272,6 +424,10 @@ fun ProfileScreen(onRecurring: () -> Unit = {}, onLogin: () -> Unit = {}) {
                 MenuItem("外观") { showTheme = true }
                 HorizontalDivider(color = MaterialTheme.colorScheme.background)
                 MenuItem("预算设置") { showBudget = true }
+                HorizontalDivider(color = MaterialTheme.colorScheme.background)
+                // A20 配套：超支提醒阈值。预算金额本身仍在「预算设置」弹层里改，
+                // 阈值管的是"花到几成才提醒我"——两个问题，各自一个入口更清楚
+                MenuItem("超支提醒阈值") { showThreshold = true }
                 HorizontalDivider(color = MaterialTheme.colorScheme.background)
                 MenuItem("固定支出（周期/订阅）") { onRecurring() }
                 HorizontalDivider(color = MaterialTheme.colorScheme.background)
@@ -360,6 +516,61 @@ fun ProfileScreen(onRecurring: () -> Unit = {}, onLogin: () -> Unit = {}) {
     if (showBudget) {
         // 与统计页预算卡空态共用同一份实现（BudgetCard.kt）
         BudgetDialog(onDismiss = { showBudget = false })
+    }
+    if (showThreshold) {
+        // 阈值是连续可调项：拖动就地落盘（SharedPreferences.apply 很轻），
+        // 不设「保存」按钮——少一层确认，退出弹层即已生效
+        // threshold/setThreshold 是 BudgetStore 的实例方法（常量才是 companion 的），
+        // 要走已初始化的 AppStore.budgets，不能用类名调
+        var th by remember { mutableStateOf(com.shanji.app.data.AppStore.budgets.threshold(context)) }
+        val pct = (th * 100).roundToInt()
+        AlertDialog(
+            onDismissRequest = { showThreshold = false },
+            title = { Text("超支提醒阈值") },
+            text = {
+                Column {
+                    Text(
+                        "花费达到预算的 ${pct}% 时提醒" +
+                            // 默认值说人话：100% 就是"刚好超支"，比解释"阈值=1.0"直观
+                            if (pct == 100) "（刚好超支时提醒）" else "",
+                        fontSize = 15.sp, lineHeight = 21.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Slider(
+                        value = th.toFloat(),
+                        onValueChange = { v ->
+                            // 拖动是连续的，落盘前先按 0.1 取整并夹紧，避免写出 0.8732 这种脏值
+                            val nv = (Math.round(v * 10) / 10.0)
+                                .coerceIn(BudgetStore.THRESHOLD_MIN, BudgetStore.THRESHOLD_MAX)
+                            if (nv != th) {
+                                th = nv
+                                com.shanji.app.data.AppStore.budgets.setThreshold(context, nv)
+                            }
+                        },
+                        valueRange = BudgetStore.THRESHOLD_MIN.toFloat()..BudgetStore.THRESHOLD_MAX.toFloat(),
+                        steps = 14   // 0.5~2.0 每 0.1 一档 = 16 个位置，中间 14 个刻度
+                    )
+                    Row(Modifier.fillMaxWidth()) {
+                        Text(
+                            "50%（提前预警）", fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            "200%（宽松）", fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "调低 = 花到预算的七八成就开始提醒；调高 = 超额更多才提醒。默认 100%。",
+                        fontSize = 12.sp, lineHeight = 17.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { showThreshold = false }) { Text("完成") } }
+        )
     }
     if (showAiSettings) {
         AiSettingsDialog(onDismiss = { showAiSettings = false })
@@ -505,6 +716,16 @@ fun ProfileScreen(onRecurring: () -> Unit = {}, onLogin: () -> Unit = {}) {
                             else -> "其中 ${fresh.size} 笔是新的，可导入。"
                         }
                     )
+                    // v1.21：账户对不上的行不算失败行（金额/时间都能读），但归属是错的，
+                    // 必须让用户知道有几行——用 Amber（预警色）而不是红色（红色留给解析失败）
+                    if (res.unknownAccountRows > 0) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "有 ${res.unknownAccountRows} 行账单的账户在当前设备不存在，已归为「未指定」，" +
+                                "导入后可在账单详情里改账户",
+                            fontSize = 12.sp, lineHeight = 17.sp, color = Amber
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -513,14 +734,41 @@ fun ProfileScreen(onRecurring: () -> Unit = {}, onLogin: () -> Unit = {}) {
                     pendingCsv = null
                     // A7：记下本次导入的 id，撤销 = 批量软删这批（墓碑保留，可同步传播）
                     val importedIds = fresh.map { it.id }
+                    // v1.21：同一件事再落一份盘——Snackbar 十秒后消失、进程被杀也还能在 5 分钟内撤销
+                    val importUndo = UndoEntry(
+                        kind = "import",
+                        label = "已导入 ${importedIds.size} 笔账单",
+                        payload = UndoStore.encodeIds(importedIds)
+                    )
+                    UndoStore.put(context, importUndo)
+                    undoEntry = importUndo
                     AppSnack.show(context, "已导入 ${importedIds.size} 笔账单", "撤销") {
                         AppStore.store.removeMany(importedIds)
+                        // Snackbar 撤销 = 同一件事，落盘快照同步作废，否则顶部卡片还能再撤销一次
+                        UndoStore.clear(context)
+                        undoEntry = null
                     }
                 }) { Text("导入") }
             },
             dismissButton = { TextButton(onClick = { pendingCsv = null }) { Text("取消") } }
         )
     }
+}
+
+/** 毫秒时间戳 → 本地「yyyy-MM-dd HH:mm」；同步卡片两行时间共用，避免两套格式 */
+private fun fmtSyncTime(ms: Long): String = java.time.Instant.ofEpochMilli(ms)
+    .atZone(java.time.ZoneId.systemDefault())
+    .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+
+/**
+ * 落盘撤销还剩几分钟（向上取整、至少 1）：与 UndoStore 的 5 分钟 TTL 对齐。
+ * 向上取整是因为"还剩 4 分 01 秒"写 4 分钟会让人以为窗口更快到期；
+ * 下限 1 是给快照刚写入时的边界，不显示「可在 0 分钟内撤销」。
+ */
+private fun undoRemainMinutes(entry: UndoEntry): Int {
+    val theTtl = 5 * 60_000L
+    val remain = (theTtl - (System.currentTimeMillis() - entry.at)).coerceAtLeast(0L)
+    return ((remain + 59_999L) / 60_000L).toInt().coerceIn(1, 5)
 }
 
 @Composable

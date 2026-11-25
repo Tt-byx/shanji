@@ -94,3 +94,21 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
         db.execSQL("ALTER TABLE `recurring` ADD COLUMN `source` TEXT NOT NULL DEFAULT 'manual'")
     }
 }
+
+/* DB 6 → 7：手续费 + 预算按月快照（A9/A20）
+ * - txs.fee：转账/提现/购汇的手续费挂在主账单上，不再另记一笔「其他」污染消费统计
+ * - budget_snapshot：预算原来只有「当前值」，改一次就把历史覆盖，无法做月度对比与结转
+ * 存量账单：fee 默认 0，不影响历史数据；快照表上线后由 BudgetStore 按需补齐。 */
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `txs` ADD COLUMN `fee` REAL NOT NULL DEFAULT 0")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `budget_snapshot` (" +
+                    "`id` TEXT NOT NULL, `ym` TEXT NOT NULL, `scope` TEXT NOT NULL, " +
+                    "`category` TEXT NOT NULL, `amount` REAL NOT NULL, " +
+                    "`updatedAt` INTEGER NOT NULL, `deleted` INTEGER NOT NULL, " +
+                    "PRIMARY KEY(`id`))"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_budget_snapshot_ym` ON `budget_snapshot` (`ym`)")
+    }
+}

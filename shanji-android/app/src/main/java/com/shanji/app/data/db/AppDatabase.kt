@@ -7,8 +7,8 @@ import androidx.room.RoomDatabase
 
 @Database(
     entities = [TxEntity::class, AccountEntity::class, BudgetEntity::class, RecurringEntity::class,
-        ConversationEntity::class, ChatMessageEntity::class],
-    version = 6, exportSchema = true
+        ConversationEntity::class, ChatMessageEntity::class, BudgetSnapshotEntity::class],
+    version = 7, exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
 
@@ -18,6 +18,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun recurringDao(): RecurringDao
     abstract fun conversationDao(): ConversationDao
     abstract fun chatMessageDao(): ChatMessageDao
+    abstract fun budgetSnapshotDao(): BudgetSnapshotDao
 
     companion object {
         @Volatile
@@ -30,7 +31,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "shanji.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .build().also { instance = it }
             }
     }

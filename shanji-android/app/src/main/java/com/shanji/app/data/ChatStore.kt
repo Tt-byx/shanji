@@ -1,9 +1,14 @@
 package com.shanji.app.data
 
 import android.content.Context
+import android.os.SystemClock
 import com.shanji.app.data.db.AppDatabase
 import com.shanji.app.data.db.ChatMessageEntity
 import com.shanji.app.data.db.ConversationEntity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 /**
@@ -11,6 +16,8 @@ import java.util.UUID
  * - 短期记忆：滑窗只取最近 WINDOW 条发给 AI
  * - 长期记忆：消息超过 SUMMARIZE_AT 条时，把最旧的一半 + 旧摘要压成新摘要（AI 生成），
  *   压缩后删除对应原始消息 —— 会话表 summary 字段持久化
+ * - 压缩时机（A-11）：不再在 buildMemory 里同步压缩，改成发送之后 [compressAsync] 后台触发；
+ *   压缩借用洞察接口（一次真实 AI 调用），串在发送主链路上会让发消息白等几秒
  * - 对话管理：会话列表/新建/切换/软删除/自动标题
  * 全部本地 Room，无网络依赖（摘要生成除外，失败则跳过不阻塞聊天）。
  */
@@ -20,6 +27,14 @@ object ChatStore {
     const val WINDOW = 20
     /** 超过该条数触发摘要压缩 */
     const val SUMMARIZE_AT = 40
+    /**
+     * A-12：单条消息进上下文的字符上限。粘贴长文本（日报/聊天记录/订单详情）会把提示词撑爆——
+     * 服务端对总长度有硬上限，超了整次请求直接失败。2000 字符 ≈ 一屏半的中文长文，
+     * 足够保留语义，截断后加「…」提示模型这里被裁剪过。
+     */
+    private const val MAX_MSG_CHARS = 2000
+    /** A-11：同一会话两次压缩的最小间隔（30s 防抖：连发几条消息不该反复调 AI 压缩） */
+    private const val COMPRESS_DEBOUNCE_MS = 30_000L
 
     private fun db(context: Context) = AppDatabase.getInstance(context)
 
@@ -110,24 +125,15 @@ object ChatStore {
 
     /**
      * 组装发给 AI 的消息：摘要（如有）+ 最近 WINDOW 条。
-     * 超过 SUMMARIZE_AT 条时先做摘要压缩（异步失败不影响本次）。
      * A-02：失败消息（role="error"）在此被过滤，错误文案只给人看、不喂回模型。
+     * A-11：这里不再顺手同步压缩——压缩是另一次真实 AI 调用，串在发送主链路上会让发消息变慢；
+     *       压缩改由发送之后的 [compressAsync] 在后台做，本次请求直接用现有摘要即可。
+     * A-12：两级上限都在这里生效——滑窗最近 WINDOW 条（多取一倍再截断，防失败气泡占配额）
+     *       + 单条超过 MAX_MSG_CHARS 截断（防粘贴长文本撑爆请求）。
      * 返回按时间正序的 messages。
      */
     suspend fun buildMemory(context: Context, convId: String): List<Pair<String, String>> {
         val msgDao = db(context).chatMessageDao()
-        val conv = db(context).conversationDao().get(convId)
-        val all = msgDao.listByConversation(convId)
-
-        // 触发压缩：旧消息一半 + 旧摘要 → 新摘要
-        if (all.size > SUMMARIZE_AT) {
-            try {
-                compress(context, convId, all, conv?.summary ?: "")
-            } catch (_: Exception) {
-                // 摘要失败不阻塞本次聊天，下次再试
-            }
-        }
-
         // A-02：失败消息(role="error")不进上下文——错误文案喂回去会污染下一轮模型输出；
         // 多取一倍再截断，避免失败气泡挤占滑窗配额
         val fresh = msgDao.recent(convId, WINDOW * 2).asReversed()
@@ -139,8 +145,47 @@ object ChatStore {
             out.add("system" to "以下是此前对话的摘要（长期记忆）：$summary")
         }
         // #CARD# 结构化卡片行是端上渲染用的协议，回传给 AI 只会干扰上下文
-        fresh.forEach { out.add(it.role to it.content.substringBefore("#CARD#").trimEnd()) }
+        fresh.forEach { out.add(it.role to capMsg(it.content.substringBefore("#CARD#").trimEnd())) }
         return out
+    }
+
+    /** A-12：单条消息超限截断。不是丢弃——留前半段 + 「…」，模型仍能理解大意 */
+    private fun capMsg(text: String): String =
+        if (text.length <= MAX_MSG_CHARS) text else text.take(MAX_MSG_CHARS) + "…"
+
+    // A-11：压缩跑在独立 scope（IO）上，不占调用方（发送逻辑）的协程
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** 正在压缩中的会话：同一会话并发压缩会互相覆盖 summary（后写的那次压的是同一批消息） */
+    private val compressing = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** 会话 → 上次压缩完成时刻（elapsedRealtime 不受用户改系统时间影响） */
+    private val lastCompressAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /**
+     * A-11：发送**之后**后台触发压缩，调用方立刻返回、绝不 await。
+     * 为什么不同步：压缩不是发送的必要条件——本次请求要用的历史在 buildMemory 里已经取好了，
+     * 摘要只影响「下一轮」的长期记忆，晚几秒生成没有任何损失；而它是一次额外 AI 调用（秒级），
+     * 串在发送主链路上就是让用户的白等。
+     * 两道闸：同一会话 [COMPRESS_DEBOUNCE_MS] 内只压一次；消息数没到 SUMMARIZE_AT 不压。
+     */
+    fun compressAsync(context: Context, conversationId: String) {
+        val app = context.applicationContext // 后台协程比页面活得久，不持 Activity
+        if (!compressing.add(conversationId)) return
+        scope.launch {
+            try {
+                val all = db(app).chatMessageDao().listByConversation(conversationId)
+                if (all.size <= SUMMARIZE_AT) return@launch     // 没到阈值：不压
+                val last = lastCompressAt[conversationId] ?: 0L
+                // 30s 防抖：连发消息时只有第一条真正触发压缩
+                if (SystemClock.elapsedRealtime() - last < COMPRESS_DEBOUNCE_MS) return@launch
+                val oldSummary = db(app).conversationDao().get(conversationId)?.summary ?: ""
+                compress(app, conversationId, all, oldSummary)
+                lastCompressAt[conversationId] = SystemClock.elapsedRealtime()
+            } catch (_: Exception) {
+                // 压缩失败不影响聊天：摘要下次触发再试（与原来同步压缩的兜底一致）
+            } finally {
+                compressing.remove(conversationId)
+            }
+        }
     }
 
     /** 溢出摘要：最旧一半 + 旧摘要 → 新摘要，删除已压缩消息 */

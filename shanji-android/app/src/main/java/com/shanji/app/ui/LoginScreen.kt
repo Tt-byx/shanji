@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Visibility
@@ -29,11 +31,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -50,13 +56,18 @@ fun LoginScreen(onBack: () -> Unit, onLoggedIn: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var mode by remember { mutableStateOf("login") }   // login | register
-    var username by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
+    // 表单字段用 rememberSaveable：旋转、切后台、Activity 重建后输入不丢
+    // （navigation 侧报告"离开登录页再回来就清空"，根因就是这里原来用 remember，组合一销毁状态就没了）。
+    // error/testMsg/busy 仍用 remember：都是瞬时状态，重建后重来一遍更合理，没必要把旧错误也存下来。
+    var mode by rememberSaveable { mutableStateOf("login") }   // login | register
+    var username by rememberSaveable { mutableStateOf("") }
+    var password by rememberSaveable { mutableStateOf("") }
+    var passwordVisible by rememberSaveable { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var testMsg by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    // 用户名回车「下一步」直接把焦点送到密码框，不用手指再点一次
+    val passwordFocus = remember { FocusRequester() }
 
     fun submit() {
         val u = username.trim()
@@ -114,6 +125,9 @@ fun LoginScreen(onBack: () -> Unit, onLoggedIn: () -> Unit) {
             label = { Text("用户名") },
             singleLine = true,
             isError = error?.contains("用户名") == true,
+            // 输入法右下角显示「下一步」：手机上是双手打字流程，回车/下一步直接跳密码框
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            keyboardActions = KeyboardActions(onNext = { passwordFocus.requestFocus() }),
             shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Primary),
             modifier = Modifier.fillMaxWidth()
@@ -125,11 +139,16 @@ fun LoginScreen(onBack: () -> Unit, onLoggedIn: () -> Unit) {
             label = { Text("密码") },
             singleLine = true,
             isError = error?.contains("密码") == true,
+            // 显隐切换（v1.20 已有，保留）：密码框旁边一眼能看见的图标按钮，
+            // 不用再长按或复制到别处确认自己输错没有
             visualTransformation = if (passwordVisible) VisualTransformation.None
                 else PasswordVisualTransformation(),
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                keyboardType = KeyboardType.Password
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                // 最后一个输入框：Done 直接提交，省掉"再点一次登录按钮"
+                imeAction = ImeAction.Done
             ),
+            keyboardActions = KeyboardActions(onDone = { if (!busy) submit() }),
             trailingIcon = {
                 IconButton(onClick = { passwordVisible = !passwordVisible }) {
                     Icon(
@@ -141,7 +160,7 @@ fun LoginScreen(onBack: () -> Unit, onLoggedIn: () -> Unit) {
             },
             shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Primary),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().focusRequester(passwordFocus)
         )
         Spacer(Modifier.height(20.dp))
 

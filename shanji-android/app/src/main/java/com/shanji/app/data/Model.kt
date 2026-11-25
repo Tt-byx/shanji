@@ -26,7 +26,7 @@ import kotlin.random.Random
 @Serializable
 data class Tx(
     val id: String,
-    val type: String,          // expense | income | transfer
+    val type: String,          // expense | income | transfer | adjust(账户对账差额，不入收支统计)
     val amount: Double,        // 元，两位小数
     val merchant: String,
     val category: String,
@@ -34,7 +34,9 @@ data class Tx(
     val ts: Long,              // 毫秒时间戳
     val source: String = "manual",  // manual | share
     val accountId: String = "acc_cash",   // 支出付款/收入进账/转出 账户
-    val toAccountId: String = ""          // 转入账户（仅 transfer）
+    val toAccountId: String = "",          // 转入账户（仅 transfer）
+    /** 手续费（A9）：转账/提现/购汇另扣的那笔。0 = 无。转账时从 accountId 额外扣。 */
+    val fee: Double = 0.0
 )
 
 /** 账户：微信/支付宝/现金/银行卡（@Serializable：v2 备份要连账户一起导出，A2） */
@@ -72,39 +74,118 @@ object Categories {
         Cat("education", "学习", 0xFF34C759, 0xFFE8F8EE),
         Cat("other", "其他", 0xFF8E8E93, 0xFFF2F2F7)
     )
-    fun of(key: String): Cat = all.firstOrNull { it.key == key }
-        ?: all.first { it.key == "other" }
+
+    /**
+     * 收入分类（A19）：原来收入/支出共用上面那套 8 个「支出」分类，
+     * 收入侧的实际分类维度是废的（工资和外卖都是"其他"）。
+     * key 加 in_ 前缀与支出分类彻底分开，避免统计/预算/规则库串台。
+     */
+    val income = listOf(
+        Cat("in_salary", "工资", 0xFF34C759, 0xFFE8F8EE),
+        Cat("in_bonus", "奖金", 0xFF30B0C7, 0xFFE5F6F9),
+        Cat("in_parttime", "兼职", 0xFF5856D6, 0xFFEBEAFB),
+        Cat("in_invest", "理财", 0xFFFF9500, 0xFFFFF3E6),
+        Cat("in_reimburse", "报销", 0xFFAF52DE, 0xFFF5E9FB),
+        Cat("in_gift", "红包礼金", 0xFFFF2D55, 0xFFFDE8EE),
+        Cat("in_other", "其他收入", 0xFF8E8E93, 0xFFF2F2F7)
+    )
+
+    /** 按账单类型给对应分类集：收入用收入集，其余（支出/转账/对账）用支出集 */
+    fun forType(type: String): List<Cat> = if (type == "income") income else all
+
+    /** 全部已知分类（含收入），用于展示时按 key 反查 */
+    private val byKey: Map<String, Cat> = (all + income).associateBy { it.key }
+
+    fun of(key: String): Cat = byKey[key] ?: all.first { it.key == "other" }
+
+    /** 该 key 是否属于收入分类集（统计/预算要把两侧分开） */
+    fun isIncomeKey(key: String): Boolean = income.any { it.key == key }
 }
 
 /** AI 传来的分类可能是 key（dining）也可能是中文 label（餐饮）→ 合法 key；认不出返回 null（G11） */
 fun normalizeCatKey(s: String): String? =
-    Categories.all.firstOrNull { it.key == s || it.label == s }?.key
+    (Categories.all + Categories.income).firstOrNull { it.key == s || it.label == s }?.key
+
+/**
+ * 分类与账单类型对齐（A19）：收入账单必须落在收入分类集，支出账单必须落在支出集。
+ * 只在输入类型明确时纠正——比如把支出账单改成收入后，原来的 dining 要换成 in_other，
+ * 否则收入统计里会冒出一个"餐饮"。
+ */
+fun alignCategoryToType(type: String, category: String): String {
+    val key = normalizeCatKey(category) ?: return if (type == "income") "in_other" else "other"
+    val isIncomeKey = Categories.isIncomeKey(key)
+    return when {
+        type == "income" && !isIncomeKey -> "in_other"
+        type != "income" && isIncomeKey -> "other"
+        else -> key
+    }
+}
 
 /**
  * AI 入参统一收口（U2+D8）：type 只认 expense/income/transfer（非法→expense），
  * category 归一为合法 key（认不出→other）。所有 AI 触发的记账入口都必须过这里，
  * 避免脏值入库后脱离收支统计/分类统计/预算。
  */
-fun sanitizeAiTx(type: String, category: String): Pair<String, String> =
-    (if (type in setOf("expense", "income", "transfer")) type else "expense") to
-        (normalizeCatKey(category) ?: "other")
+fun sanitizeAiTx(type: String, category: String): Pair<String, String> {
+    val t = if (type in setOf("expense", "income", "transfer", "adjust")) type else "expense"
+    // A19：分类集与类型对齐——收入账单给 in_* 分类，支出账单给支出分类
+    return t to alignCategoryToType(t, category)
+}
 
 fun round2(n: Double): Double = Math.round(n * 100) / 100.0
+
+/**
+ * 统一时间源（A15 / v1.21）：凡是会参与云同步 LWW 比较的时间戳，两端必须同源。
+ *
+ * 现状坑：本地行 updatedAt 用 System.currentTimeMillis()（设备时钟），
+ * 服务端 TxRepo 写入/回传的 updatedAt 与服务端时钟同源；同步时直接拿两个不同源的毫秒值比大小——
+ * 设备时钟偏快就"永远赢"（远端更新永远拉不下来），偏慢则本地改动被远端覆盖。
+ * 时基不统一，LWW 就退化成"谁的时钟准谁赢"，而不是"谁改得晚谁赢"。
+ *
+ * 这里留一个单点入口：所有写库的 updatedAt 取 [now]()，同步层再用服务端回传时间校准偏移，
+ * 两端就对齐到同一个时基上了。未校准时 offset = 0，等价于本机时钟，行为与旧代码完全一致。
+ */
+object SyncClock {
+    /** 服务端时钟 - 本机时钟（毫秒）。0 = 尚未校准，此时退化为本机时钟 */
+    @Volatile
+    private var offsetMs: Long = 0L
+
+    /** 统一的"当前时间"：本机时钟 + 已校准的服务端偏移 */
+    fun now(): Long = System.currentTimeMillis() + offsetMs
+
+    /**
+     * 用服务端回传的时间校准偏移。serverTime 是服务端本轮处理时取的时钟，
+     * rttMs 是往返耗时（能拿到就补偿一半，把误差压到单程网络延迟内）。
+     * 只做加减校正、不改系统时钟：App 无权也不该改系统时间。
+     * 旧版接口不回传 serverTime（<=0）时直接放弃校准，不做半吊子偏移。
+     */
+    fun calibrate(serverTime: Long, rttMs: Long = 0L) {
+        if (serverTime <= 0) return
+        offsetMs = serverTime + rttMs / 2 - System.currentTimeMillis()
+    }
+
+    /** 当前偏移（展示/调试用），0 表示尚未校准 */
+    fun offset(): Long = offsetMs
+
+    /** 退出登录等场景归零，避免把上一个账号的服务端时基带进下一轮同步 */
+    fun reset() { offsetMs = 0L }
+}
 
 fun newTx(
     type: String, amount: Double, merchant: String, category: String,
     note: String = "", ts: Long = System.currentTimeMillis(), source: String = "manual",
-    accountId: String = "acc_cash", toAccountId: String = ""
+    accountId: String = "acc_cash", toAccountId: String = "", fee: Double = 0.0
 ): Tx = Tx(
     id = "tx_" + UUID.randomUUID().toString().take(8),
     type = type, amount = round2(amount), merchant = merchant.trim().take(30),
     category = category, note = note.trim().take(100), ts = ts, source = source,
-    accountId = accountId, toAccountId = toAccountId
+    accountId = accountId, toAccountId = toAccountId, fee = round2(fee)
 )
 
 /* ---------------- 存储层：Room 数据库 + Compose 状态 ----------------
  * 对外 API（txs/add/update/remove/restore/removeMany/clear/replaceAll/exportJson/seedDemo）保持不变，
- * 内部由 tx.json 文件改为 Room；UI 调用点无需改动。 */
+ * 内部由 tx.json 文件改为 Room；UI 调用点无需改动。
+ * v1.21 新增批量写入口 setCategory/setAccount（多选后一条 UPDATE 改完，不再逐条 update）。 */
 class TxStore(context: Context) {
     private val prefs = context.getSharedPreferences("shanji_flags", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
@@ -157,40 +238,74 @@ class TxStore(context: Context) {
 
     // 写操作全部走 IO 协程：主线程只改 UI，Room 写入由 observeAll 流回刷。
     // notifyChanged 必须在写库完成之后调用（D2）：先通知会让小组件读到旧数据。
-    fun add(tx: Tx) { scope.launch { dao.insert(tx.toEntity()); AppStore.notifyChanged() } }
-    fun update(tx: Tx) { scope.launch { dao.update(tx.toEntity()); AppStore.notifyChanged() } }
+    // updatedAt 一律取 SyncClock.now()（A15）：它和云同步比较用的时基同源，
+    // 未校准时等于本机时钟，所以这次替换对现网行为零影响。
+    fun add(tx: Tx) { scope.launch { dao.insert(tx.toEntity(updatedAt = SyncClock.now())); AppStore.notifyChanged() } }
+    fun update(tx: Tx) { scope.launch { dao.update(tx.toEntity(updatedAt = SyncClock.now())); AppStore.notifyChanged() } }
     fun remove(id: String) {
         scope.launch {
-            dao.delete(id, System.currentTimeMillis())
+            dao.delete(id, SyncClock.now())
             AppStore.notifyChanged()
         }
     }
     /** 撤销删除（A7）：把软删墓碑置回活跃——数据层早已留了墓碑，这里补上回滚入口 */
     fun restore(id: String) {
         scope.launch {
-            dao.restore(id, System.currentTimeMillis())
+            dao.restore(id, SyncClock.now())
             AppStore.notifyChanged()
         }
     }
-    /** 批量软删（A7 导入撤销）：只动给定 id，其余账单与墓碑都不受影响 */
+    /** 批量软删（A7 导入撤销 / v1.21 多选删除）：只动给定 id，其余账单与墓碑都不受影响 */
     fun removeMany(ids: List<String>) {
         if (ids.isEmpty()) return
         scope.launch {
-            dao.deleteMany(ids, System.currentTimeMillis())
+            dao.deleteMany(ids, SyncClock.now())
             AppStore.notifyChanged()
         }
     }
     fun clear() {
         scope.launch {
-            dao.softClear(System.currentTimeMillis())
+            dao.softClear(SyncClock.now())
             AppStore.notifyChanged()
         }
     }
     fun replaceAll(list: List<Tx>) {
         scope.launch {
             // 软清空（墓碑）→ 恢复的行覆盖墓碑，未包含的行保持删除态并可同步传播
-            dao.softClear(System.currentTimeMillis())
-            dao.insertAll(list.map { it.toEntity() })
+            dao.softClear(SyncClock.now())
+            dao.insertAll(list.map { it.toEntity(updatedAt = SyncClock.now()) })
+            AppStore.notifyChanged()
+        }
+    }
+
+    /**
+     * 批量改分类（v1.21：列表多选后一次改完）。
+     *
+     * 必须用一条 UPDATE，不能循环 update：逐条要 N 次写库 + N 次 observeAll 失效通知，
+     * 选 100 条时回流会把列表刷成幻灯片；批量 UPDATE 只触发一次推送。
+     * dirty=1 / updatedAt 与单条写一致，云同步照样能传播。
+     *
+     * 契约（调用方负责）：批量 SQL 无法按行区分 type，所以调用方要保证选中的账单类型一致；
+     * 收入行必须给 in_* 分类、支出行给支出分类（见 [alignCategoryToType]），
+     * 混选收支时请分两批调用，否则会出现"收入账单挂着餐饮分类"这种脏数据。
+     */
+    fun setCategory(ids: List<String>, category: String) {
+        if (ids.isEmpty()) return
+        scope.launch {
+            dao.setCategoryMany(ids, category, SyncClock.now())
+            AppStore.notifyChanged()
+        }
+    }
+
+    /**
+     * 批量改账户（v1.21：整批"微信"记错了，一次改成"支付宝"）。
+     * 只动付款/进账那一侧（accountId），不改 toAccountId——转入账户是 transfer 的专属字段，
+     * 批量改账户不该把转账目标也顺手改掉。
+     */
+    fun setAccount(ids: List<String>, accountId: String) {
+        if (ids.isEmpty()) return
+        scope.launch {
+            dao.setAccountMany(ids, accountId, SyncClock.now())
             AppStore.notifyChanged()
         }
     }
@@ -199,7 +314,7 @@ class TxStore(context: Context) {
     fun addAll(list: List<Tx>) {
         if (list.isEmpty()) return
         scope.launch {
-            dao.insertAll(list.map { it.toEntity() })
+            dao.insertAll(list.map { it.toEntity(updatedAt = SyncClock.now()) })
             AppStore.notifyChanged()
         }
     }

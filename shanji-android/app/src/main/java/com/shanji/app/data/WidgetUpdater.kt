@@ -15,7 +15,9 @@ object WidgetUpdater {
     data class Snapshot(
         val monthSpent: Double,
         val todaySpent: Double,
-        val budget: Double
+        val budget: Double,
+        /** 月份标签（"11月支出" / "2025年12月支出"）：跨年后要带年份，原来是布局里写死的"本月支出" */
+        val monthLabel: String = "本月支出"
     )
 
     private const val PREFS = "shanji_widget_snapshot"
@@ -48,12 +50,15 @@ object WidgetUpdater {
                                         .toLocalDate() == today
                         }.sumOf { it.amount }
                     ),
-                    budget = budget
+                    budget = budget,
+                    // 小组件固定展示"当前月"，所以标签就是 M 月支出（跨年也不用带年份：它就是本月）
+                    monthLabel = "${ym.monthValue}月支出"
                 )
                 context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                     .putFloat("monthSpent", snap.monthSpent.toFloat())
                     .putFloat("todaySpent", snap.todaySpent.toFloat())
                     .putFloat("budget", snap.budget.toFloat())
+                    .putString("monthLabel", snap.monthLabel)
                     .apply()
                 ShanjiWidgetProvider.refresh(context)
             }
@@ -70,7 +75,8 @@ object WidgetUpdater {
         val snap = Snapshot(
             monthSpent = prefs.getFloat("monthSpent", 0f).toDouble(),
             todaySpent = prefs.getFloat("todaySpent", 0f).toDouble(),
-            budget = prefs.getFloat("budget", 0f).toDouble()
+            budget = prefs.getFloat("budget", 0f).toDouble(),
+            monthLabel = prefs.getString("monthLabel", null) ?: "本月支出"
         )
         val views = WidgetViews.build(context, snap)
         manager.updateAppWidget(ids, views)

@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -36,7 +38,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.AppStore
@@ -44,6 +49,7 @@ import com.shanji.app.data.Categories
 import com.shanji.app.data.Recurring
 import com.shanji.app.data.ScanResult
 import com.shanji.app.data.SubscriptionDetector
+import com.shanji.app.data.alignCategoryToType
 import com.shanji.app.data.fmtAmount
 import com.shanji.app.ui.theme.Green
 import com.shanji.app.ui.theme.Primary
@@ -142,6 +148,10 @@ fun RecurringScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(8.dp))
         }
 
+        // UI 优化 #19（列表增删动效）：这里刻意没加 Modifier.animateItem()。
+        // animateItem 只存在于 LazyItemScope（LazyColumn/LazyRow）里，本页是 verticalScroll 的普通
+        // Column（v1.20 的 P0 修复要求保留滚动容器），没有 LazyList 就调不到那个 API；
+        // 为了动效把整页改成 LazyColumn 又会牵动空态/提示条/按钮布局，收益不抵风险 → 先跳过。
         rules.forEach { r ->
             FixedCard(
                 r = r,
@@ -220,7 +230,8 @@ fun RecurringScreen(onBack: () -> Unit) {
                             found.forEach {
                                 Text(
                                     "· ${it.merchant}  ¥${fmtAmount(it.amount)}" +
-                                        if (it.cycle == "yearly") "/年  每年${it.dueMonth}月"
+                                        // A-19：年付也要说清是"几月几号"，原来只到月份，用户看不出具体扣款日
+                                        if (it.cycle == "yearly") "/年  每年${it.dueMonth}月${it.dayOfMonth}号"
                                         else "/月  每月${it.dayOfMonth}号",
                                     fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -392,7 +403,13 @@ private fun RecurringDialog(
     var autoRecord by remember { mutableStateOf(initial?.autoRecord ?: initialAutoRecord) }
     var amountText by remember { mutableStateOf(initial?.let { fmtAmount(it.amount) } ?: "") }
     var merchant by remember { mutableStateOf(initial?.merchant ?: "") }
-    var category by remember { mutableStateOf(initial?.category ?: "daily") }
+    // A19：老数据里可能存着"收入规则 + 支出分类"这种不匹配组合（升级前收入也挂支出分类），
+    // 进弹层先纠正一次；用户不动分类也会在保存时顺手自愈
+    var category by remember {
+        mutableStateOf(alignCategoryToType(initial?.type ?: "expense", initial?.category ?: "daily"))
+    }
+    // 数字键盘的「下一步 / Done」需要它来收键盘：弹层里 Done 不直接提交，避免误触保存
+    val focusManager = LocalFocusManager.current
     var day by remember { mutableStateOf((initial?.dayOfMonth ?: 1).toString()) }
     var cycle by remember { mutableStateOf(initialCycle) }
     var dueMonthText by remember { mutableStateOf(if (initialDueMonth in 1..12) initialDueMonth.toString() else "") }
@@ -411,7 +428,12 @@ private fun RecurringDialog(
                         Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
                             listOf("expense" to "支出", "income" to "收入").forEach { (t, label) ->
                                 val selected = t == type
-                                Chip(label, selected) { type = t }
+                                Chip(label, selected) {
+                                    // A19：分类集与类型绑死——切到收入就把 dining 这类支出分类纠正成收入分类，
+                                    // 否则会存出"收入规则挂着餐饮"的脏数据（统计/预算全部串台）
+                                    category = alignCategoryToType(t, category)
+                                    type = t
+                                }
                             }
                         }
                         Spacer(Modifier.height(10.dp))
@@ -438,6 +460,11 @@ private fun RecurringDialog(
                     value = amountText,
                     onValueChange = { amountText = it.filter { c -> c.isDigit() || c == '.' }.take(10) },
                     label = { Text("金额（元）") }, singleLine = true,
+                    // UI 优化 #9：金额走小数键盘，省得用户先在符号键盘里找小数点
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Next
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
@@ -445,6 +472,7 @@ private fun RecurringDialog(
                     value = merchant,
                     onValueChange = { merchant = it.take(30) },
                     label = { Text("商户 / 事项") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
@@ -453,6 +481,12 @@ private fun RecurringDialog(
                     onValueChange = { day = it.filter { c -> c.isDigit() }.take(2) },
                     label = { Text(if (isYearly) "到期几号（1~31）" else "每月几号（1~31）") },
                     singleLine = true,
+                    // UI 优化 #9：纯数字字段给数字键盘；年付时后面还有"到期月份" → 下一步，否则它就是最后一项
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = if (isYearly) ImeAction.Next else ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (isYearly) {
@@ -461,16 +495,29 @@ private fun RecurringDialog(
                         value = dueMonthText,
                         onValueChange = { dueMonthText = it.filter { c -> c.isDigit() }.take(2) },
                         label = { Text("到期月份（1~12）") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
                 Spacer(Modifier.height(10.dp))
-                Text("分类", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "分类（${if (type == "income") "收入" else "支出"}）",
+                    fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
-                    Categories.all.take(4).forEach { c ->
-                        Chip(c.label, c.key == category) { category = c.key }
+                // A19：分类集跟着规则类型走（收入 7 个 / 支出 8 个）。一行放不下就按 4 个换行，
+                // 不做横向滚动——弹层里横滑和纵向滚动很容易打架
+                Categories.forType(type).chunked(4).forEach { rowCats ->
+                    Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+                        rowCats.forEach { c ->
+                            Chip(c.label, c.key == category) { category = c.key }
+                        }
                     }
+                    Spacer(Modifier.height(6.dp))
                 }
             }
         },
@@ -510,6 +557,9 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
         color = if (selected) androidx.compose.ui.graphics.Color.White
         else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier
+            // UI 优化 #12：可点目标至少 48dp 高。原来只有 6dp 内边距撑出的 ~32dp，
+            // 在弹层里手指点"餐饮/交通"经常擦边点到隔壁；加在背景之前，整块胶囊都是热区
+            .defaultMinSize(minHeight = 48.dp)
             .background(
                 if (selected) Primary else MaterialTheme.colorScheme.surfaceVariant,
                 RoundedCornerShape(999.dp)

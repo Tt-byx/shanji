@@ -12,6 +12,23 @@ import retrofit2.http.Streaming
 
 /* ---- AI 中转接口（服务器持有 GLM key） DTO ---- */
 
+/**
+ * AI 接口专用响应包装：比通用 ApiResponse 多一个 errorCode（A-09）。
+ * 服务端限流类错误（429）会带 errorCode="AI_BUSY"，客户端据此结构化判定「AI 忙」，
+ * 不用再去 message 里找「频繁」「忙不过来」这种文案（文案一改就失效，v1.20 前就是这么坏的）。
+ * 服务端不返回该字段时为 null，与通用 ApiResponse 完全兼容。
+ */
+@Serializable
+data class AiResponse<T>(
+    val code: Int,
+    val message: String = "",
+    val data: T? = null,
+    val errorCode: String? = null
+)
+
+/** 服务端限流错误的 errorCode 取值（服务端见 AiController.ERROR_AI_BUSY，两端同口径） */
+const val AI_ERROR_BUSY = "AI_BUSY"
+
 @Serializable
 data class AiParseReq(
     val rawText: String,
@@ -98,6 +115,81 @@ data class SubscribeScanItem(
 @Serializable
 data class SubscribeScanData(val items: List<SubscribeScanItem> = emptyList())
 
+/* ---- 档二①：重复账单语义复核（本地规则先筛候选，AI 只判是不是同一笔被记了两次） ---- */
+
+@Serializable
+data class AiDupCand(
+    val id: String,
+    val merchant: String = "",
+    val amount: Double = 0.0,
+    /** 账单时间的展示文本（"2026-03-01 12:30" / "2026-03-01" 都行），AI 只拿来看先后 */
+    val tsText: String = "",
+    val category: String = "other"
+)
+
+@Serializable
+data class AiDuplicateScanReq(val candidates: List<AiDupCand>)
+
+/**
+ * 复核结论。isDuplicate 只是 AI 的**建议**（服务端也不判决）：
+ * 重复合并是破坏性操作，UI 必须做建议式展示，让用户自己点确认，禁止自动合并。
+ */
+@Serializable
+data class AiDupVerdict(
+    val ids: List<String> = emptyList(),
+    /** 属性名 isDuplicate 即 JSON 字段名（服务端 record 组件同名，已实测两端一致） */
+    val isDuplicate: Boolean = false,
+    val reason: String = "",
+    val suggestion: String = ""
+)
+
+@Serializable
+data class AiDuplicateScanData(val verdicts: List<AiDupVerdict> = emptyList())
+
+/* ---- 档二②：批量归类建议（index 对齐，不用 id） ---- */
+
+@Serializable
+data class AiClassifyItem(
+    /** 客户端给的序号，服务端原样回传，用来对齐「这是哪一笔」 */
+    val index: Int,
+    val merchant: String = "",
+    val amount: Double = 0.0,
+    val accountId: String = ""
+)
+
+@Serializable
+data class AiClassifyReq(
+    val items: List<AiClassifyItem>,
+    /** 本机已学规则摘要（与 /parse 的 rules 同格式），让 AI 优先遵循用户习惯 */
+    val rules: List<String> = emptyList()
+)
+
+@Serializable
+data class AiClassifyRec(val index: Int = -1, val category: String = "other")
+
+@Serializable
+data class AiClassifyData(val recs: List<AiClassifyRec> = emptyList())
+
+/* ---- N4：语义化搜索查询计划（AI 只出条件，客户端本地过滤 → 零幻觉） ---- */
+
+@Serializable
+data class AiSearchPlanReq(val query: String, val nowYear: Int, val nowMonth: Int)
+
+/** 查询条件：空串 / 0 表示不限；服务端已规范化，可直接拿去本地过滤 */
+@Serializable
+data class AiSearchPlan(
+    val keyword: String = "",
+    val category: String = "",
+    val minAmount: Double = 0.0,
+    val maxAmount: Double = 0.0,
+    val fromDate: String = "",   // yyyy-MM-dd
+    val toDate: String = "",     // yyyy-MM-dd
+    val type: String = ""        // expense | income | transfer | adjust | 空
+)
+
+@Serializable
+data class AiSearchPlanData(val plan: AiSearchPlan = AiSearchPlan())
+
 /* ---- AI 结构化卡片（#ACT# JSON 的 card 字段，随正文 #CARD# 行持久化） ---- */
 
 @Serializable
@@ -120,20 +212,27 @@ interface AiApi {
     suspend fun parse(
         @Header("Authorization") bearer: String?,
         @Body req: AiParseReq
-    ): ApiResponse<AiParseData>
+    ): AiResponse<AiParseData>
 
     /** 截图识别（多模态）：端上只传压缩后的 base64，key 在服务端 */
     @POST("api/ai/vision")
     suspend fun vision(
         @Header("Authorization") bearer: String?,
         @Body req: AiVisionReq
-    ): ApiResponse<AiVisionData>
+    ): AiResponse<AiVisionData>
 
+    /**
+     * 非流式对话。
+     * A-10：死接口——v1.21 起客户端一律走 [startTask] + [streamTask]（流式 + 断点续传），
+     * `AiClient.chat()` 已删除，全仓无调用点。声明保留只为对齐服务端的兼容端点，
+     * 将来若确认线上旧版本全部升级，可连同服务端 `/api/ai/chat` 一起下线。
+     */
+    @Deprecated("改用 startTask + streamTask（流式，支持断点续传）")
     @POST("api/ai/chat")
     suspend fun chat(
         @Header("Authorization") bearer: String?,
         @Body req: AiChatReq
-    ): ApiResponse<AiChatData>
+    ): AiResponse<AiChatData>
 
     /** 启动后台生成任务，立即返回 messageId（生成在服务端执行，不依赖客户端连接） */
     @POST("api/ai/chat/task")
@@ -159,12 +258,33 @@ interface AiApi {
     suspend fun insight(
         @Header("Authorization") bearer: String?,
         @Body req: AiInsightReq
-    ): ApiResponse<AiInsightData>
+    ): AiResponse<AiInsightData>
 
     /** 订阅识别：客户端把账单摘要交给服务端 AI 判断（F7），失败由客户端本地规则兜底 */
     @POST("api/ai/subscribe-scan")
     suspend fun subscribeScan(
         @Header("Authorization") bearer: String?,
         @Body req: SubscribeScanReq
-    ): ApiResponse<SubscribeScanData>
+    ): AiResponse<SubscribeScanData>
+
+    /** 重复账单语义复核（档二①）：返回的只是建议，调用方必须让用户确认，禁止自动合并 */
+    @POST("api/ai/duplicate-scan")
+    suspend fun duplicateScan(
+        @Header("Authorization") bearer: String?,
+        @Body req: AiDuplicateScanReq
+    ): AiResponse<AiDuplicateScanData>
+
+    /** 批量归类建议（档二②）：index 对齐，服务端只回白名单内的分类，调用方本地写回 */
+    @POST("api/ai/classify-batch")
+    suspend fun classifyBatch(
+        @Header("Authorization") bearer: String?,
+        @Body req: AiClassifyReq
+    ): AiResponse<AiClassifyData>
+
+    /** 语义化搜索查询计划（N4）：只拿查询条件，过滤在本地做 */
+    @POST("api/ai/search-plan")
+    suspend fun searchPlan(
+        @Header("Authorization") bearer: String?,
+        @Body req: AiSearchPlanReq
+    ): AiResponse<AiSearchPlanData>
 }

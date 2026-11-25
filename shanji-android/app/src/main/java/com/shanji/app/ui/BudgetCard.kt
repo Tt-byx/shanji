@@ -1,14 +1,13 @@
 package com.shanji.app.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -17,35 +16,88 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.BudgetCalc
 import com.shanji.app.data.Categories
-import com.shanji.app.data.Tx
 import com.shanji.app.data.fmtAmount
+import com.shanji.app.data.round2
+import com.shanji.app.ui.common.NumberField
+import com.shanji.app.ui.common.SkeletonBlock
+import com.shanji.app.ui.theme.Amber
+import com.shanji.app.ui.theme.Green
 import com.shanji.app.ui.theme.Primary
 import com.shanji.app.ui.theme.Red
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.YearMonth
 
-/* 本月预算卡：总预算进度 + 已设置的分类预算（超支红色） */
+/**
+ * 本月预算卡：总预算进度 + 已设置的分类预算（接近提醒线橙色、真超支红色）。
+ *
+ * A20 两处硬编码已去掉：
+ * 1. 预算金额不再一律读「当前值」——历史月份走 [BudgetStore.amountAt] 的按月快照，
+ *    否则用户 11 月改过预算后，回看 10 月会显示成新预算，对比永远失真；
+ * 2. 超支/提醒判定不再写死 100%，改读 [BudgetStore.threshold]（可调 50%~200%），
+ *    卡片底部文案也跟着阈值走。
+ *
+ * @param ym 要展示的月份（默认本月）；历史月份只读（预算写入永远落在当前月）
+ */
 @Composable
 fun BudgetCard(ym: YearMonth = YearMonth.now()) {
     val budgets = AppStore.budgets.list
     val txs = AppStore.store.txs
+    val ctx = LocalContext.current
     var showSet by remember { mutableStateOf(false) }
+
+    val now = YearMonth.now()
+    val isCurrent = ym == now
+    val dataVersion = AppStore.version.value
+
+    // A20「阈值写死」：提醒线由用户在「我的」里调（0.5~2.0），这里每次重组都读一次。
+    // getSharedPreferences().getFloat 是内存读（首次后不再碰磁盘），不做 remember 缓存——
+    // 缓存了的话设置页改完返回本页还是旧值，得杀进程才生效。
+    val threshold = AppStore.budgets.threshold(ctx)
+
+    // A20：非当前月的预算金额从按月快照读（当前月直接读实时列表：值相同、零查询，
+    // 而且能立刻反映「刚在弹窗里改完的预算」）。null = 快照还在读，先给骨架。
+    var snapshotAmounts by remember(ym, dataVersion) { mutableStateOf<Map<String, Double>?>(null) }
+    LaunchedEffect(ym, dataVersion) {
+        if (!isCurrent) {
+            snapshotAmounts = withContext(Dispatchers.IO) {
+                AppStore.budgets.list.associate { b ->
+                    budgetKey(b.scope, b.category) to AppStore.budgets.amountAt(ym, b.scope, b.category)
+                }
+            }
+        }
+    }
+
+    // A20 结转：上月预算 - 上月实际支出。
+    // 上月预算同样必须取「上月当时的值」（amountAt(ym-1)），否则结转额会随本月改预算而漂移；
+    // carryOver(ym) 内部就是 amountAt(ym-1) - Ledger.monthSummaryDb(上月)，
+    // 返回 null = 上月根本没设预算 → 显示「无结转」，而不是误导性的 ¥0.00。
+    var prevInfo by remember(ym, dataVersion) { mutableStateOf<Pair<Double, Double?>?>(null) }
+    LaunchedEffect(ym, dataVersion) {
+        val prevBudget = withContext(Dispatchers.IO) {
+            AppStore.budgets.amountAt(ym.minusMonths(1), "total", "")
+        }
+        prevInfo = prevBudget to AppStore.budgets.carryOver(ym)
+    }
 
     // 没设预算时不再整块消失：新用户得知道「预算」这个功能存在
     if (budgets.isEmpty()) {
@@ -56,10 +108,10 @@ fun BudgetCard(ym: YearMonth = YearMonth.now()) {
             modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)
         ) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(Modifier.weight(1f)) {
+                Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
                     Text("本月还没设预算", fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -69,8 +121,10 @@ fun BudgetCard(ym: YearMonth = YearMonth.now()) {
                 }
                 Text(
                     "设置预算 →", fontSize = 13.sp, color = Primary,
+                    // 调研 #12：小字按钮也得点得着，热区至少 48dp
                     modifier = Modifier
-                        .clickable { showSet = true }
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clickable(role = Role.Button) { showSet = true }
                         .padding(start = 12.dp)
                 )
             }
@@ -79,7 +133,7 @@ fun BudgetCard(ym: YearMonth = YearMonth.now()) {
         return
     }
 
-    val totalBudget = AppStore.budgets.total()
+    val totalBudget = if (isCurrent) AppStore.budgets.total() else snapshotAmounts?.get(budgetKey("total", "")) ?: 0.0
     val totalSpent = BudgetCalc.spentTotal(txs, ym)
 
     Card(
@@ -89,34 +143,88 @@ fun BudgetCard(ym: YearMonth = YearMonth.now()) {
         modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)
     ) {
         Column(Modifier.padding(16.dp)) {
-            if (totalBudget > 0) {
-                BudgetRow("本月总预算", totalBudget, totalSpent, txs, ym, null)
-            }
-            val catBudgets = budgets.filter { it.scope == "category" }
-            if (catBudgets.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                catBudgets.forEach { b ->
-                    val spent = BudgetCalc.spentOf(txs, ym, b.category)
+            // 历史月份的预算快照还没读回来：先占位，避免先显示当前月的预算再跳变
+            if (!isCurrent && snapshotAmounts == null) {
+                SkeletonBlock(8.dp, Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                SkeletonBlock(13.dp, Modifier.fillMaxWidth(0.7f))
+            } else {
+                if (totalBudget > 0) {
                     BudgetRow(
-                        Categories.of(b.category).label, b.amount, spent, txs, ym, b.category
+                        if (isCurrent) "本月总预算" else "${ym.monthValue}月总预算",
+                        totalBudget, totalSpent, threshold
                     )
-                    Spacer(Modifier.height(10.dp))
+                    PrevMonthLine(prevInfo)
+                }
+                val catBudgets = budgets.filter { it.scope == "category" }
+                if (catBudgets.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    catBudgets.forEach { b ->
+                        // 分类预算同样按月取：当前月读实时值，历史月读快照
+                        val amount = if (isCurrent) b.amount
+                        else snapshotAmounts?.get(budgetKey(b.scope, b.category)) ?: b.amount
+                        val spent = BudgetCalc.spentOf(txs, ym, b.category)
+                        BudgetRow(Categories.of(b.category).label, amount, spent, threshold)
+                        Spacer(Modifier.height(10.dp))
+                    }
                 }
             }
+            // 提醒线文案：阈值可调，所以必须拼出来；写死「100%」在用户把线调到 150% 后就是错的
+            if (totalBudget > 0) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    // Math.round：阈值在 SharedPreferences 里是 Float（0.85f*100 = 84.99999），
+                    // 直接 toInt() 会把 "85%" 显示成 "84%"，边界值就会和设置页对不上
+                    "提醒线：达到预算 ${Math.round(threshold * 100).toInt()}% 时提醒（可在「我的」里调整）",
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
+    }
+}
+
+/** 上月预算 vs 上月实际 + 结转（A20）：只有上月真设过预算才显示这一行 */
+@Composable
+private fun PrevMonthLine(prevInfo: Pair<Double, Double?>?) {
+    val info = prevInfo ?: return
+    val prevBudget = info.first
+    val carry = info.second
+    if (prevBudget <= 0) return
+    // carry = 上月预算 - 上月实际；反过来就是上月实际支出，不必再查一次聚合
+    val prevSpent = round2(prevBudget - (carry ?: 0.0))
+    val carryText = when {
+        carry == null -> "无结转"
+        carry > 0 -> "结转 +¥${fmtAmount(carry)}"
+        carry < 0 -> "上月超支 ¥${fmtAmount(-carry)}"
+        else -> "结转 ¥0.00"
+    }
+    val carryColor = when {
+        carry == null -> MaterialTheme.colorScheme.onSurfaceVariant
+        carry > 0 -> Green
+        carry < 0 -> Red
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Spacer(Modifier.height(6.dp))
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "上月预算 ¥${fmtAmount(prevBudget)} / 实际 ¥${fmtAmount(prevSpent)}",
+            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
+        )
+        Text(carryText, fontSize = 11.sp, color = carryColor)
     }
 }
 
 /** 预算设置弹窗（我的页 / 统计页空态共用一份实现） */
 @Composable
 fun BudgetDialog(onDismiss: () -> Unit) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val budgets = AppStore.budgets
     var totalText by remember {
         mutableStateOf(budgets.total().takeIf { it > 0 }?.let { fmtAmount(it) } ?: "")
     }
     val catTexts = remember {
-        androidx.compose.runtime.mutableStateMapOf<String, String>().apply {
+        mutableStateMapOf<String, String>().apply {
             Categories.all.forEach { c ->
                 val v = budgets.ofCategory(c.key)
                 if (v > 0) put(c.key, fmtAmount(v))
@@ -128,18 +236,21 @@ fun BudgetDialog(onDismiss: () -> Unit) {
         title = { Text("预算设置") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                OutlinedTextField(
+                // 调研 #9：9 个预算框统一数字键盘 + 非法字符过滤，交给 NumberField 收口
+                NumberField(
                     value = totalText,
-                    onValueChange = { totalText = it.filter { c -> c.isDigit() || c == '.' }.take(10) },
-                    label = { Text("本月总预算（元）") }, singleLine = true,
+                    onValueChange = { totalText = it },
+                    label = "本月总预算",
+                    suffix = "元",
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(12.dp))
                 Categories.all.forEach { c ->
-                    OutlinedTextField(
+                    NumberField(
                         value = catTexts[c.key] ?: "",
-                        onValueChange = { catTexts[c.key] = it.filter { ch -> ch.isDigit() || ch == '.' }.take(10) },
-                        label = { Text("${c.label}预算（元）") }, singleLine = true,
+                        onValueChange = { catTexts[c.key] = it },
+                        label = "${c.label}预算",
+                        suffix = "元",
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                     )
                 }
@@ -159,13 +270,29 @@ fun BudgetDialog(onDismiss: () -> Unit) {
     )
 }
 
+/** 预算行的唯一标识：与按月快照的 (scope, category) 口径一致 */
+private fun budgetKey(scope: String, category: String): String =
+    "$scope/${if (scope == "total") "" else category}"
+
+/**
+ * 单条预算进度。
+ * @param threshold 提醒线（1.0 = 花完预算就提醒）：真超支一律红色，
+ *   只是碰到提醒线（threshold < 1 时）用橙色预警，其余走主题色。
+ */
 @Composable
 private fun BudgetRow(
-    label: String, budget: Double, spent: Double,
-    txs: List<Tx>, ym: YearMonth, category: String?
+    label: String,
+    budget: Double,
+    spent: Double,
+    threshold: Double
 ) {
     val p = BudgetCalc.progress(budget, spent)
-    val color = if (p.over) Red else MaterialTheme.colorScheme.primary
+    val alertLine = budget * threshold
+    val color = when {
+        p.over -> Red                                   // 真超支
+        budget > 0 && spent >= alertLine -> Amber       // 到了提醒线但还没超（阈值 <100% 时会出现）
+        else -> MaterialTheme.colorScheme.primary
+    }
 
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))

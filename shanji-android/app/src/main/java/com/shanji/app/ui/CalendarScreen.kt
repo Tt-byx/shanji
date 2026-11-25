@@ -61,7 +61,10 @@ fun CalendarScreen(onBack: () -> Unit) {
     val today = LocalDate.now()
 
     // 当月每日支出
-    val dayExpense = remember(ym, txs.size) {
+    // A11：缓存 key 原来用 txs.size——把一笔 ¥38 改成 ¥380 条数不变，热力图停在旧颜色。
+    // 改用 Ledger.dataFingerprint（条数 + 各笔时间/金额/分类的稳定哈希）
+    val dataFingerprint = Ledger.dataFingerprint(txs)
+    val dayExpense = remember(ym, dataFingerprint) {
         Ledger.monthTx(txs, ym)
             .filter { it.type == "expense" }
             .groupBy { toLocalDateTime(it.ts).toLocalDate() }

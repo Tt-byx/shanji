@@ -6,8 +6,14 @@ import com.shanji.app.data.net.ApiFactory
 import com.shanji.app.data.net.AuthRequest
 import com.shanji.app.data.net.PullData
 import com.shanji.app.data.net.PushRequest
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 
 data class SyncReport(val pushed: Int, val pulled: Int)
 
@@ -19,6 +25,30 @@ data class SyncReport(val pushed: Int, val pulled: Int)
 object SyncManager {
 
     private const val PREFS = "shanji_auth"
+
+    private const val TAG = "SHANJI"
+
+    /**
+     * 单轮 pull 行数达到这个量级就认为"这一轮可能不是全部"（A16）。
+     * 服务端 pull 没有分页参数（也不能改服务端），一次就返回 since 之后的全部行，
+     * 所以续拉的价值不是"翻页"，而是补上**本次拉取窗口内**别的设备又写进来的行。
+     */
+    private const val PULL_ROUND_ROWS = 500
+
+    /** 续拉最多 20 轮：服务端 serverTime 万一不前进，这里也不能变成死循环 */
+    private const val PULL_MAX_ROUNDS = 20
+
+    /** LWW 落库分片大小：几千行一次性灌库会把 IO 线程占满一整段，分片 + yield 让出（A16） */
+    private const val APPLY_CHUNK = 200
+
+    /** 自动同步的最小间隔：5 分钟（A17） */
+    private const val AUTO_SYNC_INTERVAL = 5 * 60 * 1000L
+
+    /** 同步互斥：自动同步与「立即同步」按钮可能撞在同一刻，并发同步会互相踩水位/脏标记 */
+    private val syncLock = Mutex()
+
+    /** autoSync 的静默执行作用域（失败只写日志，不惊动用户） */
+    private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
      * 把技术错误翻译成用户能懂的话（UX：绝不暴露状态码/英文术语）。
@@ -88,6 +118,9 @@ object SyncManager {
 
     fun lastSyncAt(context: Context): Long = prefs(context).getLong("lastSyncAt", 0)
 
+    /** 上次自动同步时间（A17）：只用于限流，不参与同步水位（水位是 lastSyncAt） */
+    fun lastAutoSyncAt(context: Context): Long = prefs(context).getLong("lastAutoSyncAt", 0)
+
     private fun saveSession(context: Context, token: String, username: String) {
         prefs(context).edit()
             .putString("token", token)
@@ -100,7 +133,11 @@ object SyncManager {
             .remove("token")
             .remove("username")
             .remove("lastSyncAt")
+            // 换账号后自动同步限流也要归零，否则新账号登录后 5 分钟内不会自动同步
+            .remove("lastAutoSyncAt")
             .apply()
+        // A15：上一个账号校准出的服务端时基不能带进下一个账号（不同后端实例/账号可能不同源）
+        SyncClock.reset()
     }
 
     /** 注册并登录；失败抛出的 message 已是人话（见 friendlyError） */
@@ -138,62 +175,8 @@ object SyncManager {
 
     suspend fun syncNow(context: Context): Result<SyncReport> = withContext(Dispatchers.IO) {
         runCatching {
-            val bearer = "Bearer " + (token(context) ?: error("尚未登录"))
-            val db = AppDatabase.getInstance(context)
-            val api = ApiFactory.sync(context)
-
-            // 1) push：脏账单 + 全量账户/预算/固定支出（列表很小，全量推由服务端 LWW 裁决）
-            val dirty = db.txDao().listDirty()
-            val pushResp = api.push(
-                bearer,
-                PushRequest(
-                    txs = dirty,
-                    accounts = db.accountDao().listAllWithDeleted(),   // 含墓碑（D4）
-                    budgets = db.budgetDao().listAllWithDeleted(),      // 含墓碑（D4）
-                    fixeds = db.recurringDao().listAllWithDeleted()   // 含墓碑：本地删除要能传播到其它设备
-                )
-            )
-            if (pushResp.code != 0) error(pushResp.message.ifEmpty { "推送失败" })
-
-            // 2) pull：取 since 之后的远端变更（含软删行）
-            val pullResp = api.pull(bearer, lastSyncAt(context))
-            if (pullResp.code != 0 || pullResp.data == null) {
-                error(pullResp.message.ifEmpty { "拉取失败" })
-            }
-            val data: PullData = pullResp.data
-
-            // 3) LWW 合并
-            for (r in data.txs) {
-                val local = db.txDao().get(r.id)
-                if (local == null || r.updatedAt > local.updatedAt) {
-                    db.txDao().insert(r.copy(dirty = 0))
-                }
-            }
-            for (r in data.accounts) {
-                val local = db.accountDao().get(r.id)
-                if (local == null || r.updatedAt > local.updatedAt) {
-                    db.accountDao().insert(r)
-                }
-            }
-            for (r in data.budgets) {
-                val local = db.budgetDao().get(r.id)
-                if (local == null || r.updatedAt > local.updatedAt) {
-                    db.budgetDao().upsert(r)
-                }
-            }
-            for (r in data.fixeds) {
-                val local = db.recurringDao().get(r.id)
-                if (local == null || r.updatedAt > local.updatedAt) {
-                    db.recurringDao().upsert(r)   // 含远端软删墓碑（deleted 原样落库）
-                }
-            }
-
-            // 4) 本地脏标记清零 + 记录同步水位
-            if (dirty.isNotEmpty()) db.txDao().clearDirty(dirty.map { it.id })
-            prefs(context).edit().putLong("lastSyncAt", data.serverTime).apply()
-
-            AppStore.notifyChanged()
-            SyncReport(dirty.size, data.txs.size)
+            // 串行化：自动同步和手动同步撞车时排队，不并发写同一批行
+            syncLock.withLock { doSync(context) }
         }.fold(
             onSuccess = { Result.success(it) },
             onFailure = { t ->
@@ -207,5 +190,147 @@ object SyncManager {
                 }
             }
         )
+    }
+
+    /**
+     * 云同步自动触发（A17）：启动、关键写操作后、回到前台时各调一次即可。
+     * 只在登录状态下、且距上次自动同步超过 5 分钟才真的发请求——
+     * 每记一笔账都打网络既费流量电量，又会把服务端 LWW 打成一串无意义的覆盖。
+     * 手动「立即同步」按钮保留：用户想"现在就要"的时候不能让他等 5 分钟。
+     * reason 只用于日志（launch / afterWrite / resume），排查"这次同步是谁触发的"。
+     * 失败静默：自动同步不该在用户记账时弹「同步失败」，只写日志；要看结果请用「立即同步」。
+     */
+    fun autoSync(context: Context, reason: String) {
+        if (!isLoggedIn(context)) return
+        val now = System.currentTimeMillis()
+        if (now - lastAutoSyncAt(context) < AUTO_SYNC_INTERVAL) return
+        // 先落时间再发请求：启动 + resume 两个入口常在同一秒进来，
+        // 先把时间写进去，第二次进来就被限流挡住，避免同一刻发两次同步。
+        prefs(context).edit().putLong("lastAutoSyncAt", now).apply()
+        val appCtx = context.applicationContext   // 协程里可能比 Activity 活得久
+        io.launch {
+            syncNow(appCtx).fold(
+                onSuccess = { android.util.Log.i(TAG, "autoSync($reason) 完成 push=${it.pushed} pull=${it.pulled}") },
+                // 静默失败：只留日志（含人话 message），不弹 Toast
+                onFailure = { android.util.Log.w(TAG, "autoSync($reason) 跳过：${it.message}") }
+            )
+        }
+    }
+
+    /** 真正的同步流程：push → pull（可续拉）→ 分片 LWW 合并 → 清脏标记 + 落水位 */
+    private suspend fun doSync(context: Context): SyncReport {
+        val bearer = "Bearer " + (token(context) ?: error("尚未登录"))
+        val db = AppDatabase.getInstance(context)
+        val api = ApiFactory.sync(context)
+
+        // 1) push：脏账单 + 全量账户/预算/固定支出（列表很小，全量推由服务端 LWW 裁决）
+        val dirty = db.txDao().listDirty()
+        val pushStart = System.currentTimeMillis()
+        val pushResp = api.push(
+            bearer,
+            PushRequest(
+                txs = dirty,
+                accounts = db.accountDao().listAllWithDeleted(),   // 含墓碑（D4）
+                budgets = db.budgetDao().listAllWithDeleted(),      // 含墓碑（D4）
+                fixeds = db.recurringDao().listAllWithDeleted()   // 含墓碑：本地删除要能传播到其它设备
+            )
+        )
+        if (pushResp.code != 0) error(pushResp.message.ifEmpty { "推送失败" })
+        // A15：push 成功后用服务端回传时间校准 LWW 时钟（rtt 用本地发起→收到的耗时估算）。
+        // 为什么必须校准：LWW 比较必须两端同源，否则设备时钟偏快会永远赢（远端更新拉不下来）、
+        // 偏慢则本地改动被服务端覆盖。calibrate 只改本地偏移量，不动系统时钟。
+        SyncClock.calibrate(pushResp.data?.serverTime ?: 0L, System.currentTimeMillis() - pushStart)
+
+        // 2) pull：since 增量（现有逻辑）+ 客户端侧续拉（A16）。
+        // 服务端 pull 是 `where updatedAt > since`，没有 limit/offset 参数，一次就返回全部行，
+        // 所以这里做不出"服务端分页"；能做到的是：一轮拉满 500 行时，用本次返回的 serverTime
+        // 作为新的 since 再补一轮，把"本次拉取窗口里别的设备又写进来的行"收掉，直到没有新东西。
+        // serverTime 由服务端在查询**之前**取（System.currentTimeMillis()），可安全当新水位：
+        // 查询期间/之后写入的行 updatedAt 必然 > serverTime，下一轮会再拉一次，不会漏。
+        var since = lastSyncAt(context)
+        var pulledTxs = 0
+        var round = 0
+        while (true) {
+            round++
+            val pullStart = System.currentTimeMillis()
+            val pullResp = api.pull(bearer, since)
+            val pullRtt = System.currentTimeMillis() - pullStart
+            if (pullResp.code != 0 || pullResp.data == null) {
+                error(pullResp.message.ifEmpty { "拉取失败" })
+            }
+            val data: PullData = pullResp.data
+
+            // A15：pull 成功后同样校准（每天多次同步可把偏移持续拉回服务端时基）。
+            // 注意 lastSyncAt 继续保持**服务端时基**（就是 data.serverTime 本身），
+            // 不要换成 SyncClock.now()——水位要和 pull 的 since 条件同源，否则会多拉或漏拉。
+            SyncClock.calibrate(data.serverTime, pullRtt)
+
+            applyPull(db, data)   // 3) LWW 合并（分片落库，避免长时间独占 IO 线程）
+            pulledTxs += data.txs.size
+
+            // 4) 水位逐轮落库：这一轮已完整应用，断在下一轮也不会重复拉这一轮的数据
+            val advanced = data.serverTime > since
+            if (advanced) {
+                prefs(context).edit().putLong("lastSyncAt", data.serverTime).apply()
+                since = data.serverTime
+            }
+            val rows = data.txs.size + data.accounts.size + data.budgets.size + data.fixeds.size
+            // 续拉条件：拉满一页 + 服务端时间确实前进 + 未到轮数上限（防死循环）
+            val continuePull = rows >= PULL_ROUND_ROWS && advanced && round < PULL_MAX_ROUNDS
+            if (!continuePull) break
+        }
+
+        // 5) 本地脏标记清零
+        if (dirty.isNotEmpty()) db.txDao().clearDirty(dirty.map { it.id })
+
+        AppStore.notifyChanged()
+        return SyncReport(dirty.size, pulledTxs)
+    }
+
+    /**
+     * LWW 合并（A16 分片）：规则不变——远端 updatedAt 严格大于本地才覆盖，相等保留本地。
+     * 分片 + yield 的原因：一次拉回几千行时，逐行 get/insert 会长时间占住同一个 IO 线程
+     * （表现为启动后台同步时列表滚动发涩）；按 200 行一片让出一次，让其它 IO 任务能插进来。
+     * 每条 get/insert 本身是独立事务，不构成一个大事务，因此不会长时间锁库。
+     */
+    private suspend fun applyPull(db: AppDatabase, data: PullData) {
+        data.txs.chunked(APPLY_CHUNK).forEach { chunk ->
+            for (r in chunk) {
+                val local = db.txDao().get(r.id)
+                if (local == null || r.updatedAt > local.updatedAt) {
+                    // dirty=0：刚从服务端拉下来的行不是本地待推的变更。
+                    // type/fee 都是整行落库（TxEntity 序列化自带），adjust 与手续费不会被过滤
+                    db.txDao().insert(r.copy(dirty = 0))
+                }
+            }
+            yield()
+        }
+        data.accounts.chunked(APPLY_CHUNK).forEach { chunk ->
+            for (r in chunk) {
+                val local = db.accountDao().get(r.id)
+                if (local == null || r.updatedAt > local.updatedAt) {
+                    db.accountDao().insert(r)
+                }
+            }
+            yield()
+        }
+        data.budgets.chunked(APPLY_CHUNK).forEach { chunk ->
+            for (r in chunk) {
+                val local = db.budgetDao().get(r.id)
+                if (local == null || r.updatedAt > local.updatedAt) {
+                    db.budgetDao().upsert(r)
+                }
+            }
+            yield()
+        }
+        data.fixeds.chunked(APPLY_CHUNK).forEach { chunk ->
+            for (r in chunk) {
+                val local = db.recurringDao().get(r.id)
+                if (local == null || r.updatedAt > local.updatedAt) {
+                    db.recurringDao().upsert(r)   // 含远端软删墓碑（deleted 原样落库）
+                }
+            }
+            yield()
+        }
     }
 }

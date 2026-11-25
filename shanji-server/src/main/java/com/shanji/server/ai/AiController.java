@@ -1,9 +1,13 @@
 package com.shanji.server.ai;
 
 import com.shanji.server.common.ApiResponse;
+import com.shanji.server.common.BizException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -20,6 +24,12 @@ import java.nio.charset.StandardCharsets;
 @RequiredArgsConstructor
 public class AiController {
 
+    /**
+     * 限流类错误的机器可读码（A-09）：客户端看 errorCode 判「AI 忙」，
+     * 不再去 message 里找「频繁」「忙不过来」这类文案——文案一改客户端就失效，v1.20 前就是这么坏的。
+     */
+    public static final String ERROR_AI_BUSY = "AI_BUSY";
+
     private final AiService aiService;
     private final AiTaskService taskService;
 
@@ -35,7 +45,15 @@ public class AiController {
         return ApiResponse.ok(aiService.vision(req));
     }
 
-    /** 对话查账/记账（多轮由客户端维护） */
+    /**
+     * 对话查账/记账（**非流式**）。
+     *
+     * A-10：这条已经是死路径——v1.21 的新客户端只用 `/chat/task` + `/chat/stream/{id}`
+     * （流式 + 断点续传），客户端 `AiClient.chat()` 已删除，全仓无调用点。
+     * 端点保留不删：线上还有旧 APK 在发它，删了会让老用户「AI 问答」直接 404。
+     * 内部那套旧 JSON 协议兜底（模型回 {"reply":...} 而不是纯文本）同理保留，只作兼容层。
+     */
+    @Deprecated
     @PostMapping("/chat")
     public ApiResponse<AiDtos.ChatResult> chat(@RequestBody AiDtos.ChatRequest req) {
         return ApiResponse.ok(aiService.chat(req));
@@ -136,6 +154,40 @@ public class AiController {
     @PostMapping("/subscribe-scan")
     public ApiResponse<AiDtos.SubscribeScanResult> subscribeScan(@RequestBody AiDtos.SubscribeScanRequest req) {
         return ApiResponse.ok(aiService.subscribeScan(req));
+    }
+
+    /**
+     * 重复账单语义复核（档二①）：客户端本地规则先筛候选，AI 只判「是不是同一笔被记了两次」。
+     * 服务端不判决、不合并，返回的只是建议——客户端必须做建议式 UI（高亮 + 用户确认）。
+     */
+    @PostMapping("/duplicate-scan")
+    public ApiResponse<AiDtos.DuplicateScanResult> duplicateScan(@RequestBody AiDtos.DuplicateScanRequest req) {
+        return ApiResponse.ok(aiService.duplicateScan(req));
+    }
+
+    /** 批量归类建议（档二②）：index 对齐 + 白名单校验，客户端自己决定是否写回（AI 建议不直接落库） */
+    @PostMapping("/classify-batch")
+    public ApiResponse<AiDtos.ClassifyBatchResult> classifyBatch(@RequestBody AiDtos.ClassifyBatchRequest req) {
+        return ApiResponse.ok(aiService.classifyBatch(req));
+    }
+
+    /** 语义化搜索查询计划（N4）：AI 只出查询条件，客户端本地过滤（零幻觉、账本数据不出端） */
+    @PostMapping("/search-plan")
+    public ApiResponse<AiDtos.SearchPlanResult> searchPlan(@RequestBody AiDtos.SearchPlanRequest req) {
+        return ApiResponse.ok(aiService.searchPlan(req));
+    }
+
+    /**
+     * AI 端点专用的业务异常处理（A-09）。
+     * 为什么不在 GlobalExceptionHandler 里改：那是全局出口、不在本轮可改文件范围内，
+     * 在控制器里局部 @ExceptionHandler 优先级更高、改动面最小，行为与全局处理器完全一致，
+     * 只是限流类错误（429）额外带上 errorCode=AI_BUSY 供客户端结构化判定。
+     */
+    @ExceptionHandler(BizException.class)
+    public ResponseEntity<ApiResponse<Void>> handleBiz(BizException e) {
+        String errorCode = e.getStatus() == HttpStatus.TOO_MANY_REQUESTS ? ERROR_AI_BUSY : null;
+        return ResponseEntity.status(e.getStatus())
+            .body(ApiResponse.error(e.getStatus().value(), e.getMsg(), errorCode));
     }
 
     private void write(java.io.OutputStream out, String s) throws java.io.IOException {

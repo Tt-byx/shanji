@@ -21,8 +21,8 @@ android {
         applicationId = "com.shanji.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 21
-        versionName = "1.20"
+        versionCode = 22
+        versionName = "1.21"
         buildConfigField("String", "SERVER_URL", "\"$serverUrl\"")
     }
 
@@ -81,6 +81,18 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+
+    // 导航（v1.21）：类型化路由 NavHost。
+    // 版本 2.8.5 的选型理由：
+    // ① 本项目 compose-bom 是 2024.12.01（compose ui 1.7.6 / material3 1.3.1），
+    //    navigation 2.8.x 依赖的就是 compose 1.7.*；2.8.5 发布于 2024-12-11，与 BOM 同期，
+    //    不会把 compose 拉高/拉低（2.9.x 起才转向更新的 compose 版本，用不着冒这个险）。
+    // ② 类型化路由（@Serializable 路由对象）自 2.8.0 起才是稳定 API：2.7.x 的叫
+    //    "type safety API" 实验版，类名/函数后来改过，没必要踩迁移。
+    // ③ 它需要 kotlinx-serialization 1.6.3+ 且工程开启 serialization 插件——本项目是 1.7.3
+    //    且 org.jetbrains.kotlin.plugin.serialization 已启用，零额外改动。
+    // 若后续 compose 升级导致冲突，2.8.4/2.8.3 同属 2.8 线（API 一致）可平移降级。
+    implementation("androidx.navigation:navigation-compose:2.8.5")
 
     // Room 数据库
     implementation("androidx.room:room-runtime:2.6.1")
