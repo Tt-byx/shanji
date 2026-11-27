@@ -112,3 +112,23 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_budget_snapshot_ym` ON `budget_snapshot` (`ym`)")
     }
 }
+
+/* DB 7 → 8：AI 建议留痕（N3「可纠正」的可验证版）
+ * - ai_suggestions：AI 说 X、用户最终改成 Y，按自然月统计采纳率；
+ * - 不做云同步：本机行为数据，丢了只影响统计，同步反增冲突面；
+ * - id 自增（AUTOINCREMENT），与 Room 生成的 schema 必须一致。 */
+val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `ai_suggestions` (" +
+                    "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "`merchant` TEXT NOT NULL, `amount` REAL NOT NULL, " +
+                    "`fieldName` TEXT NOT NULL, `suggested` TEXT NOT NULL, " +
+                    "`finalValue` TEXT NOT NULL, `accepted` INTEGER NOT NULL, " +
+                    "`source` TEXT NOT NULL, `txId` TEXT NOT NULL, " +
+                    "`at` INTEGER NOT NULL, `ym` TEXT NOT NULL)"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_suggestions_at` ON `ai_suggestions` (`at`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_suggestions_merchant` ON `ai_suggestions` (`merchant`)")
+    }
+}

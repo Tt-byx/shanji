@@ -36,7 +36,8 @@ object ChatStreamManager {
         val act: String? = null,          // 首轮 #ACT# 动作行（正文不含它）
         val allowAct: Boolean = true,     // 二轮不递归动作
         val persisted: Boolean = false,   // 已落库（用于裁剪与去重）
-        val order: Long = 0               // 创建序，保证多任务展示顺序
+        val order: Long = 0,              // 创建序，保证多任务展示顺序
+        val startedAt: Long = 0           // T-4：发起时刻（墙钟），用于算端到端耗时
     )
 
     private val _snapshots = MutableStateFlow<Map<String, Snapshot>>(emptyMap())
@@ -70,11 +71,11 @@ object ChatStreamManager {
         val resp = runCatching {
             ApiFactory.ai(app).startTask(bearer(app), req)
         }.getOrElse {
-            AiUsage.record(app, false)
+            AiUsage.record(app, "chat", false, 0L, SyncManager.friendlyError(it))
             throw Exception(SyncManager.friendlyError(it))
         }
         if (resp.code != 0 || resp.data == null) {
-            AiUsage.record(app, false)
+            AiUsage.record(app, "chat", false, 0L, resp.message.ifEmpty { "发起对话失败" })
             error(resp.message.ifEmpty { "发起对话失败" })
         }
         // A-02：这里不再记成功——创建任务≠生成成功，改在 finish 按终态计数（失败会拉高失败次数）
@@ -88,7 +89,8 @@ object ChatStreamManager {
                 text = "",
                 status = Status.STREAMING,
                 allowAct = allowAct,
-                order = System.nanoTime()
+                order = System.nanoTime(),
+                startedAt = System.currentTimeMillis()
             ))
         }
         savePending(app, id, conversationId, allowAct)
@@ -125,7 +127,8 @@ object ChatStreamManager {
                     text = "",
                     status = Status.STREAMING,
                     allowAct = allowAct,
-                    order = System.nanoTime()
+                    order = System.nanoTime(),
+                    startedAt = System.currentTimeMillis()
                 ))
             }
             launchReader(app, id)
@@ -256,7 +259,12 @@ object ChatStreamManager {
                 Status.DONE
             }
         }
-        AiUsage.record(context, status != Status.ERROR) // A-02：按终态计数，生成失败不再漏记
+        // A-02/T-4：按终态计数，并记下从发起到结束的真实耗时（含排队与流式生成）
+        val elapsed = if (snap.startedAt > 0) (System.currentTimeMillis() - snap.startedAt).coerceAtLeast(0) else 0L
+        AiUsage.record(
+            context, "chat", status != Status.ERROR, elapsed,
+            if (status == Status.ERROR) text else null
+        )
         // 结构化卡片（act JSON 的 card 字段）随正文持久化成 #CARD# 行：
         // 切走/重进会话仍能渲染，渲染时该行从 Markdown 正文中剥离
         val cardJson = if (status == Status.DONE) snap.act?.let { extractCard(it) } else null

@@ -101,6 +101,9 @@ import com.shanji.app.data.toLocalDateTime
 import com.shanji.app.data.net.AiAction
 import com.shanji.app.data.net.AiChatMsg
 import com.shanji.app.data.net.AiChatReq
+import com.shanji.app.ui.common.AiBadge
+import com.shanji.app.ui.common.AiFailBanner
+import com.shanji.app.ui.common.ChipFlow
 import com.shanji.app.ui.theme.Primary
 import com.shanji.app.ui.theme.PrimaryDeep
 import com.shanji.app.ui.theme.Red
@@ -113,7 +116,7 @@ import java.time.YearMonth
 
 private data class ChatItem(
     val id: String,
-    val role: String,       // user | assistant
+    val role: String,       // user | assistant | error（T-5：失败态，渲染成一行提示 + 重试）
     val text: String,
     val streaming: Boolean = false  // 生成中：尾部显示闪烁光标 ▍
 )
@@ -374,6 +377,17 @@ private suspend fun LazyListState.animateScrollToBottom() {
     if (excess > 0) animateScrollBy(excess.toFloat())
 }
 
+/** 对话里 AI 要记的一笔（C-1：一次可能多笔，必须逐笔让用户确认） */
+data class AiTxDraft(val amount: Double, val merchant: String, val category: String, val type: String)
+
+/**
+ * C-6：发给模型的上下文硬上限（字符数）。
+ * 长对话里「最近 20 笔 + 6 个月 + 12 条习惯」能把提示词顶到上万字符，
+ * 既拖慢首字、也容易撞上游的请求体上限（撞了就是 400，用户只看到「没查成」）。
+ * 固定段先拼，剩下的预算才给动态笔数，最后兜底截断到整行。
+ */
+private const val MAX_CONTEXT_CHARS = 6000
+
 /**
  * AI 问账本 tab：DeepSeek 风格 —— 欢迎态居中大标题+建议 chips，
  * 后台流式（ChatStreamManager 全局管理，切会话/最小化不断流）+ 本地记忆 + 会话管理，
@@ -382,7 +396,9 @@ private suspend fun LazyListState.animateScrollToBottom() {
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
-    onAddTx: (amount: Double, merchant: String, category: String, type: String) -> Unit,
+    // C-4：当前浏览月份（用户可能在看历史月）。只是上下文锚点，不决定「今天」是哪天
+    viewYm: java.time.YearMonth,
+    onAddTx: (List<AiTxDraft>) -> Unit,
     onEditTx: (id: String) -> Unit = {}
 ) {
     val ctx = LocalContext.current
@@ -399,9 +415,10 @@ fun ChatScreen(
     var confirmDelConv by remember { mutableStateOf<com.shanji.app.data.db.ConversationEntity?>(null) }
     var confirmDelMsg by remember { mutableStateOf<ChatItem?>(null) }
     // A-04/B-3：AI 改账/删账必须先弹确认再落库（写操作不能只凭模型一句话执行）；
-    // Tx 是不可变 data class，进入待确认态时旧值已随对象留好，撤销直接回写
-    var pendingTxUpdate by remember { mutableStateOf<TxPatch?>(null) }
-    var pendingTxDelete by remember { mutableStateOf<com.shanji.app.data.Tx?>(null) }
+    // Tx 是不可变 data class，进入待确认态时旧值已随对象留好，撤销直接回写。
+    // C-1：一次可能来多笔同类动作 —— 用队列逐笔确认（队首弹窗，确认/取消后 removeAt(0)，下一条自动接上）
+    val pendingTxUpdates = remember { mutableStateListOf<TxPatch>() }
+    val pendingTxDeletes = remember { mutableStateListOf<com.shanji.app.data.Tx>() }
     var renameText by remember { mutableStateOf("") }
     // 长按气泡 → 底部操作表（复制 / 删除）
     var sheetTarget by remember { mutableStateOf<ChatItem?>(null) }
@@ -505,11 +522,17 @@ fun ChatScreen(
         }
     }
 
-    /** 近 6 个月 + 最近 20 笔 + 预算/周期状态（给 AI 的数字必须来自本机，禁止编造） */
-    fun monthContext(): String {
+    /**
+     * 近 6 个月 + 最近 N 笔 + 预算/周期状态（给 AI 的数字必须来自本机，禁止编造）。
+     * C-4：补上「用户目标」与「当前浏览月份」——用户翻到历史月再说「这个月」时，模型才有得可依。
+     * C-6：整段受 [MAX_CONTEXT_CHARS] 约束：固定段先拼，剩下的预算才给「最近 N 笔」，
+     *       习惯规则在体积超标时降档，最后兜底截断到整行——防长对话把请求顶爆。
+     */
+    fun monthContext(viewYm: java.time.YearMonth): String {
         val txs = AppStore.store.txs
         val now = YearMonth.now()
         val sb = StringBuilder()
+        // ===== 固定段：先拼不随对话增长的锚点信息 =====
         // A-06：日期锚点/账户/今日与本月已花——缺了它 AI 答不了「昨天花了多少」「我微信花了多少」；
         // 数值全部取自本机 Ledger/AppStore 真实数据，不让模型自己编
         val today = java.time.LocalDate.now()
@@ -537,17 +560,6 @@ fun ChatScreen(
             sb.append("本月分类：")
                 .append(cats.joinToString("、") { "${it.cat.label}¥${fmtAmount(it.amount)}" }).append('\n')
         }
-        val recent = txs.sortedByDescending { it.ts }.take(20)
-        if (recent.isNotEmpty()) {
-            sb.append("[最近20笔]\n")
-            recent.forEach { t ->
-                val d = toLocalDateTime(t.ts)
-                val sign = if (t.type == "expense") "-" else if (t.type == "income") "+" else "±"
-                // B-3/A-04：带上账单 id，模型才拿得到 tx_update/tx_delete 的定位参数（客户端会再校验存在性）
-                sb.append("${d.monthValue}-${d.dayOfMonth} ${t.merchant} ")
-                    .append("${Categories.of(t.category).label} $sign¥${fmtAmount(t.amount)} id=${t.id}\n")
-            }
-        }
         val budgets = AppStore.budgets
         if (budgets.list.isNotEmpty()) {
             sb.append("[预算] 总预算¥${fmtAmount(budgets.total())}")
@@ -563,13 +575,48 @@ fun ChatScreen(
                 "每月${it.dayOfMonth}号 ${it.merchant}¥${fmtAmount(it.amount)}"
             }).append('\n')
         }
+        // C-4：用户目标（设置页填的长期目标；没填则整行省略，别让模型对着空值瞎猜）
+        val goal = ctx.getSharedPreferences("shanji_prefs", android.content.Context.MODE_PRIVATE)
+            .getString("ai_user_goal", "")?.trim().orEmpty()
+        if (goal.isNotEmpty()) {
+            sb.append("[用户目标] ").append(goal).append('\n')
+        }
+        // C-4：当前浏览月份。用户可能在看历史月，模型不能一律按「今天所在月」当「这个月」
+        sb.append("[当前浏览] 页面=AI 对话 · 月份=$viewYm")
+            .append("（用户可能在看历史月；他说\"这个月\"时按这个月份回答，并说明是几月）\n")
+
+        // ===== 动态段 1：最近 N 笔 =====
+        // C-6：每笔账单行约 55 字符（日期 + 商户 + 分类 + 金额 + id），先给习惯段与收尾留 900 字符余量；
+        // 剩余预算算能塞几笔，再夹到 4~20 之间——太少模型定位不到账单，太多又会顶爆请求。
+        val n = ((MAX_CONTEXT_CHARS - sb.length - 900) / 55).coerceIn(4, 20)
+        val recent = txs.sortedByDescending { it.ts }.take(n)
+        if (recent.isNotEmpty()) {
+            sb.append("[最近${recent.size}笔]\n")
+            recent.forEach { t ->
+                val d = toLocalDateTime(t.ts)
+                val sign = if (t.type == "expense") "-" else if (t.type == "income") "+" else "±"
+                // B-3/A-04：带上账单 id，模型才拿得到 tx_update/tx_delete 的定位参数（客户端会再校验存在性）
+                sb.append("${d.monthValue}-${d.dayOfMonth} ${t.merchant} ")
+                    .append("${Categories.of(t.category).label} $sign¥${fmtAmount(t.amount)} id=${t.id}\n")
+            }
+        }
+
+        // ===== 动态段 2：本机学到的分类习惯 =====
         // A-16：本机学到的分类规则也喂给对话（原来只有 /parse 带 rules，
         // 同一个 AI 在「记账解析」和「对话」两条路径上会给出两种分类）。
         // 体积受控：aiRules 自己只发命中 ≥2 次的、最多 12 条（默认 limit），不要放开成无穷。
         val habits = com.shanji.app.data.CategoryLearner.aiRules(ctx)
-        if (habits.isNotEmpty()) {
+        // C-6：默认 12 条；前面已经长得离谱（>4200）时只发 6 条，别把最后一点配额全吃在习惯上
+        val keptHabits = if (sb.length > 4200) habits.take(6) else habits
+        if (keptHabits.isNotEmpty()) {
             sb.append("[用户习惯]（用户已养成的分类规则，命中时优先遵循，不要改成别的分类）\n")
-            habits.forEach { sb.append("- ").append(it).append('\n') }
+            keptHabits.forEach { sb.append("- ").append(it).append('\n') }
+        }
+
+        // C-6 兜底：仍超硬上限 → 截到上限并回退到最后一个换行，避免把半行/半句话截断（模型最怕残句）
+        if (sb.length > MAX_CONTEXT_CHARS) {
+            val cut = sb.lastIndexOf("\n", MAX_CONTEXT_CHARS - 1)
+            sb.setLength(if (cut > 0) cut + 1 else MAX_CONTEXT_CHARS)
         }
         return sb.toString()
     }
@@ -581,15 +628,17 @@ fun ChatScreen(
             // 首轮回复已由 ChatStreamManager 以 messageId 幂等落库，这里只补查询结果
             withContext(Dispatchers.IO) { ChatStore.append(ctx, cid, "user", "[系统] $resultText") }
             val mem = withContext(Dispatchers.IO) { ChatStore.buildMemory(ctx, cid) }
-            val req = AiChatReq(capMemory(mem).map { AiChatMsg(it.first, it.second) }, monthContext(), persona)
+            val req = AiChatReq(capMemory(mem).map { AiChatMsg(it.first, it.second) }, monthContext(viewYm), persona)
             runCatching { ChatStreamManager.start(ctx, cid, req, allowAct = false) }
                 .onSuccess { startPending = false }
                 .onFailure {
                     startPending = false
                     android.util.Log.w("SHANJI", "round2 start fail: ${it.message}")
                     val msg = it.message ?: "没查成，稍后再试"
-                    items.add(ChatItem("e${System.nanoTime()}", "assistant", msg))
-                    withContext(Dispatchers.IO) { ChatStore.append(ctx, cid, "assistant", msg) }
+                    // T-5：本地发起失败同样走统一失败态（role=error → 气泡位置给一行提示 + 重试）；
+                    // 落库也用 "error"（ChatStore 约定：失败消息只给 UI 看，不进模型上下文）
+                    items.add(ChatItem("e${System.nanoTime()}", "error", msg))
+                    withContext(Dispatchers.IO) { ChatStore.append(ctx, cid, "error", msg) }
                 }
         }
     }
@@ -635,35 +684,35 @@ fun ChatScreen(
     }
 
     /**
-     * budget_set 动作：直接写预算库，返回回传给 AI 的结果文本。
+     * budget_set 动作：直接写预算库，返回（回传 AI 的结果文本 + 撤销动作）。
      * A-21：执行前记旧值，提示条一键撤销。
+     * C-1：一次可能设多项预算——撤销动作不在这里自己弹，交给 handleAct 汇总：
+     *      多项时合并成一条「已设置 N 项预算」+ 一个撤销（倒序回放），只有一项时沿用原文案。
      * A-08：只执行 + 返回文本，不再自己发二轮（由 handleAct 汇总成一条 follow-up）。
      */
-    fun budgetSetResult(params: Map<String, kotlinx.serialization.json.JsonElement>): String {
+    fun budgetSetResult(params: Map<String, kotlinx.serialization.json.JsonElement>): Pair<String, (() -> Unit)?> {
         val amount = params["amount"]?.toString()?.trim('"')?.toDoubleOrNull() ?: 0.0
-        if (amount <= 0) return "预算设置失败：金额无效"
+        if (amount <= 0) return "预算设置失败：金额无效" to null
         val scope = params["scope"]?.toString()?.trim('"') ?: "total"
         val cat = params["category"]?.toString()?.trim('"') ?: ""
         if (scope == "category") {
             // G11：AI 可能传中文/未知分类，非法 key 会存出「其他」预算并撞通知 id → 拒绝并告知
             val catKey = com.shanji.app.data.normalizeCatKey(cat)
-            if (catKey == null) return "分类「$cat」不认识，预算没有设置"
+            if (catKey == null) return "分类「$cat」不认识，预算没有设置" to null
             // 撤销要恢复的旧值（null = 此前没有这项预算 → 恢复成删除）
             val old = AppStore.budgets.list.firstOrNull {
                 it.scope == "category" && it.category == catKey
             }?.amount
             AppStore.budgets.set("category", catKey, amount)
-            AppSnack.show(ctx, "已设置${Categories.of(catKey).label}预算 ¥${fmtAmount(amount)}", "撤销") {
+            val undo: () -> Unit = {
                 AppStore.budgets.set("category", catKey, old ?: 0.0) // BudgetStore 约定：amount<=0 即删除
             }
-            return "已设置${Categories.of(catKey).label}预算 ¥${fmtAmount(amount)}（月度循环）"
+            return "已设置${Categories.of(catKey).label}预算 ¥${fmtAmount(amount)}（月度循环）" to undo
         }
         val old = AppStore.budgets.total() // 0.0 = 此前没有总预算
         AppStore.budgets.set("total", "", amount)
-        AppSnack.show(ctx, "已设置总预算 ¥${fmtAmount(amount)}", "撤销") {
-            AppStore.budgets.set("total", "", old)
-        }
-        return "已设置总预算 ¥${fmtAmount(amount)}（月度循环）"
+        val undo: () -> Unit = { AppStore.budgets.set("total", "", old) }
+        return "已设置总预算 ¥${fmtAmount(amount)}（月度循环）" to undo
     }
 
     /**
@@ -729,6 +778,12 @@ fun ChatScreen(
      * 整轮只发一轮二次请求。
      * 需要用户确认的动作（addTx 预填、tx_update、tx_delete）不塞进 follow-up：
      * 它们等用户在弹框里点确认后才落库/改库，AI 提前复述只会和确认结果打架，也容易说成「已修改」。
+     * C-1：一条动作行里可能带**多笔**同类动作（「记两笔」「改两笔」），原来 firstOrNull 只执行第一笔，
+     * 用户以为都改了、其实只改了一笔。现在全部按 fn 过滤后逐条执行：
+     * - addTx 汇总成一个 List 交给记账页逐笔确认，无效金额只统计条数并提示；
+     * - queryTx/trend/budget_set 按顺序执行，结果依次并进同一条 follow-up；
+     * - tx_update/tx_delete 进待确认队列，逐笔弹框；
+     * - budget_set 的撤销动作攒起来统一弹：多项合成一条「已设置 N 项预算」，单项沿用原文案。
      */
     fun handleAct(actJson: String, cid: String) {
         val act = runCatching {
@@ -760,37 +815,70 @@ fun ChatScreen(
             }
         }
 
-        // addTx：只预填记账弹层，用户点保存才落库 → 不进 follow-up（A-08：等用户确认）
-        val add = actions.firstOrNull { it.fn == "addTx" }
-        if (add != null) {
-            val amount = add.params["amount"]?.toString()?.trim('"')?.toDoubleOrNull() ?: 0.0
-            if (amount > 0) {
+        // ===== addTx：C-1 一次可能多笔 =====
+        // 只预填记账弹层，用户点保存才落库 → 不进 follow-up（A-08：等用户确认）。
+        // 多笔一起交给记账页，由它逐笔弹确认（MainActivity 侧维护待确认队列）
+        val addActions = actions.filter { it.fn == "addTx" }
+        if (addActions.isNotEmpty()) {
+            val drafts = mutableListOf<AiTxDraft>()
+            var invalidAmount = 0
+            addActions.forEach { a ->
+                val amount = a.params["amount"]?.toString()?.trim('"')?.toDoubleOrNull() ?: 0.0
+                if (amount <= 0) {
+                    invalidAmount++ // 金额无效：跳过这一笔，最后统一提示条数（不静默吞掉）
+                    return@forEach
+                }
                 // U2+D8：type/category 先过收口，脏值不进 RecordSheet 预填
                 val (txType, txCat) = com.shanji.app.data.sanitizeAiTx(
-                    add.params["type"]?.toString()?.trim('"') ?: "expense",
-                    add.params["category"]?.toString()?.trim('"') ?: "other"
+                    a.params["type"]?.toString()?.trim('"') ?: "expense",
+                    a.params["category"]?.toString()?.trim('"') ?: "other"
                 )
-                onAddTx(
-                    amount,
-                    add.params["merchant"]?.toString()?.trim('"') ?: "",
-                    txCat,
-                    txType
+                drafts.add(
+                    AiTxDraft(
+                        amount,
+                        a.params["merchant"]?.toString()?.trim('"') ?: "",
+                        txCat,
+                        txType
+                    )
                 )
-            } else {
+            }
+            // 合法的一起交出去（一次回调，记账页按队列逐笔确认）；全无效时上面已经提示过条数
+            if (drafts.isNotEmpty()) onAddTx(drafts)
+            if (invalidAmount > 0) {
                 android.widget.Toast.makeText(
-                    ctx, "AI 没给金额，这笔没记上", android.widget.Toast.LENGTH_SHORT
+                    ctx, "有 $invalidAmount 笔金额无效，没记上", android.widget.Toast.LENGTH_SHORT
                 ).show()
             }
         }
-        // 查账/趋势/预算：都是同步算出结果，攒进同一条 follow-up
-        actions.firstOrNull { it.fn == "queryTx" }?.let {
+        // 查账/趋势/预算：都是同步算出结果，攒进同一条 follow-up（C-1：同类多条全部执行，按顺序并入）
+        actions.filter { it.fn == "queryTx" }.forEach {
             results.add("queryTx → " + queryTxResult(it.params))
         }
-        actions.firstOrNull { it.fn == "trend" }?.let {
+        actions.filter { it.fn == "trend" }.forEach {
             results.add("trend → " + trendResult(it.params))
         }
-        actions.firstOrNull { it.fn == "budget_set" }?.let {
-            results.add("budget_set → " + budgetSetResult(it.params))
+        // C-1：预算可能一次设多项 —— 逐个执行并把撤销动作攒起来，全部执行完再统一弹一条提示条
+        val budgetMsgs = mutableListOf<String>()
+        val budgetUndos = mutableListOf<() -> Unit>()
+        actions.filter { it.fn == "budget_set" }.forEach {
+            val (text, undo) = budgetSetResult(it.params)
+            results.add("budget_set → $text")
+            if (undo != null) {
+                budgetMsgs.add(text)
+                budgetUndos.add(undo)
+            }
+        }
+        when {
+            // 多项：一条提示条 + 一个撤销，撤销时倒序回放（后设的先撤，旧值才不会被中间态覆盖）
+            budgetUndos.size > 1 -> AppSnack.show(ctx, "已设置 ${budgetUndos.size} 项预算", "撤销") {
+                budgetUndos.asReversed().forEach { it() }
+            }
+            // 单项：沿用原来的文案（去掉回执里的「（月度循环）」，提示条只说结果）
+            budgetUndos.size == 1 -> AppSnack.show(
+                ctx,
+                budgetMsgs.first().removeSuffix("（月度循环）"),
+                "撤销"
+            ) { budgetUndos.first()() }
         }
         // subscribe 是挂起扫描：先记 pendingAsync，扫完再并进同一条 follow-up
         if (actions.any { it.fn == "subscribe" }) {
@@ -802,9 +890,8 @@ fun ChatScreen(
                 flush()
             }
         }
-        // B-3/A-04：改账/删账——先按 id 找到账单、校验字段，进待确认态弹框，确认后才落库
-        val upd = actions.firstOrNull { it.fn == "tx_update" }
-        if (upd != null) {
+        // B-3/A-04：改账/删账——先按 id 找到账单、校验字段，进待确认队列，确认后才落库（C-1：逐笔入队）
+        actions.filter { it.fn == "tx_update" }.forEach { upd ->
             val id = upd.params["id"]?.toString()?.trim('"') ?: ""
             val old = id.takeIf { it.isNotBlank() }
                 ?.let { key -> AppStore.store.txs.firstOrNull { it.id == key } }
@@ -826,16 +913,17 @@ fun ChatScreen(
                         results.add("tx_update → 修改失败：金额无效，账单没有修改")
                     cat == null && amt == null && merch == null ->
                         results.add("tx_update → 修改失败：没有要修改的内容")
-                    else -> pendingTxUpdate = TxPatch(
-                        old, catKey,
-                        amt?.let { com.shanji.app.data.round2(it) },
-                        merch?.trim()?.take(30)
+                    else -> pendingTxUpdates.add(
+                        TxPatch(
+                            old, catKey,
+                            amt?.let { com.shanji.app.data.round2(it) },
+                            merch?.trim()?.take(30)
+                        )
                     )
                 }
             }
         }
-        val del = actions.firstOrNull { it.fn == "tx_delete" }
-        if (del != null) {
+        actions.filter { it.fn == "tx_delete" }.forEach { del ->
             val id = del.params["id"]?.toString()?.trim('"') ?: ""
             val old = id.takeIf { it.isNotBlank() }
                 ?.let { key -> AppStore.store.txs.firstOrNull { it.id == key } }
@@ -845,7 +933,7 @@ fun ChatScreen(
                         "请说明是哪一笔（商户/金额/日期）"
                 )
             } else {
-                pendingTxDelete = old // 待确认：等用户点确认（不进 follow-up）
+                pendingTxDeletes.add(old) // 待确认：等用户点确认（不进 follow-up）
             }
         }
         flush()
@@ -899,11 +987,16 @@ fun ChatScreen(
                         btn.params["type"]?.toString()?.trim('"') ?: "expense",
                         btn.params["category"]?.toString()?.trim('"') ?: "other"
                     )
+                    // C-1：卡片按钮也走 List 入口（单笔就是只含一笔的列表，记账页统一逐笔确认）
                     onAddTx(
-                        amount,
-                        btn.params["merchant"]?.toString()?.trim('"') ?: "",
-                        txCat,
-                        txType
+                        listOf(
+                            AiTxDraft(
+                                amount,
+                                btn.params["merchant"]?.toString()?.trim('"') ?: "",
+                                txCat,
+                                txType
+                            )
+                        )
                     )
                 } else {
                     android.widget.Toast.makeText(
@@ -983,15 +1076,17 @@ fun ChatScreen(
                 ChatStore.buildMemory(ctx, cid)
             }
             android.util.Log.d("SHANJI", "send: memory 构建完成 msgs=${mem.size}")
-            val req = AiChatReq(capMemory(mem).map { AiChatMsg(it.first, it.second) }, monthContext(), persona)
+            val req = AiChatReq(capMemory(mem).map { AiChatMsg(it.first, it.second) }, monthContext(viewYm), persona)
             runCatching { ChatStreamManager.start(ctx, cid, req) }
                 .onSuccess { startPending = false } // 气泡与增量由快照同步负责
                 .onFailure {
                     startPending = false
                     android.util.Log.w("SHANJI", "send start fail: ${it.message}")
                     val msg = it.message ?: "没查成，稍后再试"
-                    items.add(ChatItem("e${System.nanoTime()}", "assistant", msg))
-                    withContext(Dispatchers.IO) { ChatStore.append(ctx, cid, "assistant", msg) }
+                    // T-5：发起就失败（断网/服务挂）同样标 error → 显示统一失败条，可一键重试；
+                    // 落库也用 "error"（失败文案不进模型上下文，见 ChatStore.buildMemory）
+                    items.add(ChatItem("e${System.nanoTime()}", "error", msg))
+                    withContext(Dispatchers.IO) { ChatStore.append(ctx, cid, "error", msg) }
                 }
         }
     }
@@ -1047,15 +1142,18 @@ fun ChatScreen(
                 }
                 val streaming = t.status == ChatStreamManager.Status.STREAMING
                 val text = cleanText(t.text)
+                // T-5：终态 ERROR 的气泡改挂 role=error（渲染成一行提示 + 重试），
+                // 不再假装是一条正常回答；流式期间仍是 assistant，等终态到了才切换
+                val role = if (t.status == ChatStreamManager.Status.ERROR) "error" else "assistant"
                 val idx = items.indexOfFirst { it.id == t.messageId }
                 if (idx >= 0) {
                     val cur = items[idx]
-                    if (cur.text != text || cur.streaming != streaming) {
-                        items[idx] = cur.copy(text = text, streaming = streaming)
+                    if (cur.text != text || cur.streaming != streaming || cur.role != role) {
+                        items[idx] = cur.copy(text = text, streaming = streaming, role = role)
                     }
                 } else {
                     // 不在列表（Room 里没有 =尚未落库的进行中任务）→ 追加气泡
-                    items.add(ChatItem(t.messageId, "assistant", text, streaming))
+                    items.add(ChatItem(t.messageId, role, text, streaming))
                 }
             }
             // 首轮动作行：DONE 后一次性消费（幂等），由所属会话执行
@@ -1156,6 +1254,14 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(items, key = { it.id }) { m ->
+                        // T-5：失败消息的重试 = 用它前面最近一条用户提问再发一次。
+                        // send 是本页局部函数，可直接调用（会自己清空输入、置忙态、滚到底）
+                        val onRetry: (() -> Unit)? = if (m.role == "error") {
+                            val self = items.indexOfFirst { it.id == m.id }
+                            val prev = if (self <= 0) null else
+                                items.take(self).lastOrNull { it.role == "user" }
+                            if (prev == null) null else ({ input = prev.text; send() })
+                        } else null
                         ChatBubble(
                             m = m,
                             batchCuts = batchCuts,
@@ -1166,7 +1272,8 @@ fun ChatScreen(
                                 sheetTarget = m
                             },
                             onCardAction = { cardAction(it) },
-                            onTrace = { traceLink(it) }
+                            onTrace = { traceLink(it) },
+                            onRetry = onRetry
                         )
                     }
                     if (busy && items.lastOrNull()?.text?.isEmpty() != true) {
@@ -1409,14 +1516,15 @@ fun ChatScreen(
     }
 
     // A-04/B-3：改账确认——确认后才落库，提示条可撤销（改动前的旧 Tx 已随待确认态留存）
-    pendingTxUpdate?.let { p ->
+    // C-1：队列只展示队首；确认/取消后 removeAt(0)，下一条自动接上弹出（连点确认就能逐笔过）
+    pendingTxUpdates.firstOrNull()?.let { p ->
         val changes = buildList {
             p.category?.let { add("分类 → ${Categories.of(it).label}") }
             p.amount?.let { add("金额 → ¥${fmtAmount(it)}") }
             p.merchant?.let { add("商户 → $it") }
         }.joinToString("，")
         AlertDialog(
-            onDismissRequest = { pendingTxUpdate = null },
+            onDismissRequest = { if (pendingTxUpdates.isNotEmpty()) pendingTxUpdates.removeAt(0) },
             title = { Text("修改这笔账单？", fontWeight = FontWeight.SemiBold) },
             text = {
                 Text(
@@ -1427,7 +1535,7 @@ fun ChatScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    pendingTxUpdate = null
+                    if (pendingTxUpdates.isNotEmpty()) pendingTxUpdates.removeAt(0)
                     val patched = p.tx.copy(
                         category = p.category ?: p.tx.category,
                         amount = p.amount ?: p.tx.amount,
@@ -1439,23 +1547,27 @@ fun ChatScreen(
                     }
                 }) { Text("修改") }
             },
-            dismissButton = { TextButton(onClick = { pendingTxUpdate = null }) { Text("取消") } }
+            dismissButton = {
+                TextButton(onClick = { if (pendingTxUpdates.isNotEmpty()) pendingTxUpdates.removeAt(0) }) {
+                    Text("取消")
+                }
+            }
         )
     }
-    // 删账确认（复用 U3 删除共用件）+ 删除撤销 = 原对象重新插入（软删只是墓碑）
-    pendingTxDelete?.let { t ->
+    // 删账确认（复用 U3 删除共用件）+ 删除撤销 = 原对象重新插入（软删只是墓碑）；C-1：同样逐笔出队
+    pendingTxDeletes.firstOrNull()?.let { t ->
         ConfirmDeleteDialog(
             title = "删除这笔账单？",
             message = "${t.merchant} ¥${fmtAmount(t.amount)}" +
                 "（${Categories.of(t.category).label}）\n删除后可在提示条一键撤销。",
             onConfirm = {
-                pendingTxDelete = null
+                if (pendingTxDeletes.isNotEmpty()) pendingTxDeletes.removeAt(0)
                 AppStore.store.remove(t.id)
                 AppSnack.show(ctx, "已删除账单", "撤销") {
                     AppStore.store.add(t) // toEntity 置 deleted=0，重插即恢复且带 dirty=1 走同步
                 }
             },
-            onDismiss = { pendingTxDelete = null }
+            onDismiss = { if (pendingTxDeletes.isNotEmpty()) pendingTxDeletes.removeAt(0) }
         )
     }
 
@@ -1504,9 +1616,16 @@ private fun ChatBubble(
     reducedMotion: Boolean,
     onLongPress: () -> Unit,
     onCardAction: (com.shanji.app.data.net.AiCardBtn) -> Unit = {},
-    onTrace: (String) -> Unit = {}
+    onTrace: (String) -> Unit = {},
+    onRetry: (() -> Unit)? = null   // T-5：失败气泡的「重试」，由调用方按「上一条用户提问」算好
 ) {
     val isUser = m.role == "user"
+    // T-5：失败态统一——role=error 一律渲染成一行琥珀提示（可带重试），
+    // 不再伪装成正常回答气泡、也不再只是一个转圈到底的空白
+    if (m.role == "error") {
+        com.shanji.app.ui.common.AiFailBanner(message = m.text, onRetry = onRetry)
+        return
+    }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start) {
         if (isUser) {
             // 用户消息：强调色气泡贴合文字——限宽80%屏宽，PrimaryDeep 底白字对比度4.7:1 ≥4.5
@@ -1524,6 +1643,16 @@ private fun ChatBubble(
         } else {
             // #CARD# 结构化卡片行：从正文剥离，正文走批次揭示，卡片渲染在气泡下方
             val bodyText = m.text.substringBefore("\n#CARD#").substringBefore("#CARD#")
+            // T-2 溯源补链：非流式正文渲染前扫一遍金额，能在本机账本里唯一对上（分类, 月份）的才补
+            // shanji-trace 链接；账本版本（dataVersion）变了要重算，否则改了账链接还指着旧分类。
+            // 流式期间 displayText == bodyText（不补链，避免边生成边变蓝抖动），批次切割逻辑完全不受影响
+            val dataVersion = com.shanji.app.data.AppStore.version.value
+            val displayText = remember(bodyText, dataVersion, m.streaming) {
+                if (m.streaming) bodyText
+                else com.shanji.app.data.TraceLinks.ensure(
+                    bodyText, com.shanji.app.data.AppStore.store.txs, java.time.YearMonth.now()
+                )
+            }
             val card = remember(m.id, m.text) {
                 val idx = m.text.indexOf("#CARD#")
                 if (idx < 0) null else runCatching {
@@ -1534,23 +1663,27 @@ private fun ChatBubble(
                 }.getOrNull()
             }
             // ===== 段落批次揭示：本地播放队列，攒到安全边界整批 ~520ms 淡入 =====
-            val currentText by rememberUpdatedState(bodyText)
+            val currentText by rememberUpdatedState(displayText)
             val currentStreaming by rememberUpdatedState(m.streaming)
             if (m.id !in batchCuts) {
                 // 空缓冲新任务 → 从零攒批；已有缓冲（切回/历史）→ 立即全文渲染（规则4）
-                val instant = !(m.streaming && bodyText.isEmpty())
-                batchCuts[m.id] = if (instant) listOf(bodyText.length) else emptyList()
+                val instant = !(m.streaming && displayText.isEmpty())
+                batchCuts[m.id] = if (instant) listOf(displayText.length) else emptyList()
                 batchSettled[m.id] = if (instant) 1 else 0
                 android.util.Log.d(
-                    "SHANJI", "batch init id=${m.id.take(6)} instant=$instant len=${bodyText.length}"
+                    "SHANJI", "batch init id=${m.id.take(6)} instant=$instant len=${displayText.length}"
                 )
             }
-            val cuts = batchCuts[m.id] ?: emptyList()
-            val settledCount = batchSettled[m.id] ?: 0
-            val full = bodyText
+            // 终态一律整段渲染：补链后文本长度会变（插入 [金额](shanji-trace:…)），
+            // 流式期间攒下的切割点是按旧长度算的，继续沿用会把结尾截掉或错位。
+            // 只有 m.streaming 期间才走批次揭示；定稿/历史消息直接一整块。
+            val cuts = if (m.streaming) (batchCuts[m.id] ?: emptyList()) else listOf(displayText.length)
+            // 批次切割与 MarkdownText 一律用 displayText（流式时它就等于 bodyText，补链只在终态发生）
+            val full = displayText
 
             // 播放驱动：按安全边界逐批揭示；上一批淡入完成才切下一批（有界节奏）
-            LaunchedEffect(m.id) {
+            LaunchedEffect(m.id, m.streaming) {
+                if (!m.streaming) return@LaunchedEffect
                 while (true) {
                     delay(80)
                     val text = currentText
@@ -1650,14 +1783,20 @@ private fun AiCardView(card: com.shanji.app.data.net.AiCard, onClick: (com.shanj
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        // v1.22：6dp 让标题和下面的按钮几乎贴在一起（实测标题底到按钮顶只有 6dp），
+// 抬到 8dp，并给按钮行再补 4dp —— 视觉上标题与动作按钮之间才有"分段"感
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(card.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        // T-1：AI 生成内容合规标识。只挂在结构化卡片上（普通气泡每条都挂会变成噪音，反而没人看）
+        com.shanji.app.ui.common.AiBadge()
         card.lines.forEach {
             Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp)
         }
         if (card.buttons.isNotEmpty()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // C-2：按钮改成 chip 流式换行——原来是一行 Row，按钮一多就被挤出屏幕/裁掉点击区；
+            // 触控目标（≥48dp）与样式保持不变，只是排布换成可换行的 ChipFlow
+            com.shanji.app.ui.common.ChipFlow(modifier = Modifier.padding(top = 4.dp)) {
                 card.buttons.forEach { btn ->
                     Text(
                         btn.label, fontSize = 13.sp, color = Primary,

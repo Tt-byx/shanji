@@ -43,7 +43,7 @@ public class AiService {
      * 纯内部常量：不进任何请求/响应协议，客户端不受影响。
      */
     static final int VISION_SYSTEM_V = 2;
-    static final int PARSE_SYSTEM_V = 3;
+    static final int PARSE_SYSTEM_V = 5;
     static final int CHAT_SYSTEM_V = 4;
     static final int INSIGHT_SYSTEM_V = 2;
     static final int INSIGHT_CARD_SYSTEM_V = 3;
@@ -276,7 +276,17 @@ public class AiService {
     /** 解析提示词；改内容时同步把 PARSE_SYSTEM_V +1（A-20） */
     private static final String PARSE_SYSTEM = """
         你是记账解析器。把用户的一句话消费解析成账单 JSON。只输出 JSON，禁止 markdown，禁止解释。
-        格式：{"amount":数字(>0),"type":"expense或income","merchant":"商户或事项","category":"分类key","note":"备注，可空"}
+        格式：{"amount":数字(>0),"type":"expense或income","merchant":"商户或事项","category":"分类key","note":"备注，可空","date":"yyyy-MM-dd或空串","time":"HH:mm或空串"}
+        date 与 time 的规则（v1.21 新增：让「昨天午饭 15」能把日期也填上）：
+        - 只有用户**在这句话里说了时间**时才填；一个字没提时间，date 和 time 都必须输出空串 ""。
+          绝对禁止拿"今天/现在/当前时间"去顶，那会把用户随手一记的账改成错的日期。
+        - 相对日期按下面给出的「今天」换算成 yyyy-MM-dd：今天/昨天/前天/大前天/上周三/上个月X号/X月X号……
+          换算「X月X号」时**取离今天最近的那一年**：例如今天 2026-11-26 说「12月1号」= 2026-12-01（5 天后，
+          预交下月房租很常见），说「3月5号」= 2026-03-05（今年已过）。只有差出大半年才跨年。
+        - 相对时刻按词表换算：早上或上午→09:00，中午→12:00，下午→15:00，傍晚→18:00，晚上→20:00，深夜或凌晨→01:00；
+          说了具体几点就用那个时刻（「七点半」→07:30，「10点20」→10:20）。
+        - 只说了日期没提时刻 → time 输出空串；只说了时刻没提日期 → date 输出空串（含义是"今天那个时刻"）。
+        - 示例里尖括号包着的是占位符，**禁止原样输出**，必须按用户自己说的话换算成真实值。
         category 必须从下面 8 个 key 里选，按语义判断，不要输出 other，除非确实无法归类：
         dining=吃饭/外卖/奶茶/咖啡/食堂/晚饭/午饭/早饭/夜宵/餐厅
         transport=打车/地铁/公交/高铁/加油/共享单车/机票
@@ -287,8 +297,9 @@ public class AiService {
         education=书/课程/学费/文具
         other=实在无法归类
         merchant 缺省时用动作场景（如「午饭」→「午饭」）。金额单位元，type 默认 expense。
-        例子：输入「午饭 15 块」→ {"amount":15.0,"type":"expense","merchant":"午饭","category":"dining","note":""}
-        输入「打车去机场 80」→ {"amount":80.0,"type":"expense","merchant":"打车","category":"transport","note":""}
+        例子：输入「午饭 15 块」→ {"amount":15.0,"type":"expense","merchant":"午饭","category":"dining","note":"","date":"","time":""}
+        输入「打车去机场 80」→ {"amount":80.0,"type":"expense","merchant":"打车","category":"transport","note":"","date":"","time":""}
+        输入「昨天中午吃面 22」→ {"amount":22.0,"type":"expense","merchant":"吃面","category":"dining","note":"","date":"<按今天换算出的昨天日期>","time":"12:00"}
         """;
 
     /**
@@ -300,9 +311,17 @@ public class AiService {
     private String buildParseSystem(AiDtos.ParseRequest req) {
         boolean hasRules = req.rules() != null && !req.rules().isEmpty();
         boolean hasPersona = req.persona() != null && !req.persona().isBlank();
-        if (!hasRules && !hasPersona) return PARSE_SYSTEM;
-
         StringBuilder sb = new StringBuilder(PARSE_SYSTEM);
+
+        // 日期基准：由客户端传它本地的「今天」（服务端容器是 UTC，不能自己取 today）
+        String today = req.today() == null ? "" : req.today().trim();
+        if (today.matches("\\d{4}-\\d{2}-\\d{2}")) {
+            sb.append("\n今天是 ").append(today).append("。上面说的相对日期/时刻一律以这一天为基准换算。\n");
+        } else {
+            // 老客户端不传 today：宁可让日期留空让用户手点，也不许模型猜一个日期落库
+            sb.append("\n没有拿到今天的日期：date 和 time 一律输出空串 \"\"，禁止自行猜测。\n");
+        }
+
         if (hasPersona) {
             sb.append("\n用户的 AI 助手人设是「").append(req.persona().trim()).append("」：");
             sb.append("只允许用它来润色 note 字段的语气，");
@@ -358,14 +377,53 @@ public class AiService {
         }
         String type = j.path("type").asText("expense");
         if (!type.equals("income")) type = "expense";
+        // 日期基准：优先用客户端传的「今天」，老客户端不传才退回服务端日期（只用于区间校验）
+        java.time.LocalDate base;
+        try {
+            String t = req.today() == null ? "" : req.today().trim();
+            base = t.matches("\\d{4}-\\d{2}-\\d{2}") ? java.time.LocalDate.parse(t) : java.time.LocalDate.now();
+        } catch (Exception e) {
+            base = java.time.LocalDate.now();
+        }
         return new AiDtos.ParseResult(
             amount,
             type,
             j.path("merchant").asText(""),
             // A-09：category 过服务端白名单，AI 原样输出不再直通客户端
             normalizeParseCategory(type, j.path("category").asText("other")),
-            j.path("note").asText("")
+            j.path("note").asText(""),
+            // v1.21：日期/时刻。格式不对或超出合理区间一律丢成空串，宁可让用户手点，
+            // 也不允许模型编的日期写进账本（记账最怕的就是"账单日期悄悄错了"）
+            normalizeParseDate(j.path("date").asText(""), base),
+            normalizeParseTime(j.path("time").asText(""))
         );
+    }
+
+    /** AI 给的日期 → 合法 yyyy-MM-dd；不合法或超出 [今天-2年, 今天+1个月] 一律返回空串 */
+    private String normalizeParseDate(String raw, java.time.LocalDate today) {
+        String s = raw == null ? "" : raw.trim();
+        if (!s.matches("\\d{4}-\\d{2}-\\d{2}")) return "";
+        java.time.LocalDate d;
+        try {
+            d = java.time.LocalDate.parse(s);
+        } catch (Exception e) {
+            return "";
+        }
+        // 未来放宽到 1 个月：预交下月房租/年费是正常记账，不是幻觉。
+        // 再往后的日期对记账没有意义，按幻觉丢弃。
+        if (d.isBefore(today.minusDays(730)) || d.isAfter(today.plusDays(31))) return "";
+        return d.toString();
+    }
+
+    /** AI 给的时刻 → 合法 HH:mm；不合法返回空串 */
+    private String normalizeParseTime(String raw) {
+        String s = raw == null ? "" : raw.trim();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^(\\d{1,2}):(\\d{2})$").matcher(s);
+        if (!m.matches()) return "";
+        int h = Integer.parseInt(m.group(1));
+        int mi = Integer.parseInt(m.group(2));
+        if (h > 23 || mi > 59) return "";
+        return String.format("%02d:%02d", h, mi);
     }
 
     /** 对话提示词；改内容时同步把 CHAT_SYSTEM_V +1（A-20）。persona 由 buildChatSystem 前置拼接 */

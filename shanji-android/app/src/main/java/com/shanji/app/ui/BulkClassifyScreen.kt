@@ -63,6 +63,7 @@ import com.shanji.app.data.AiClient
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.Categories
 import com.shanji.app.data.CategoryLearner
+import com.shanji.app.data.SuggestionStore
 import com.shanji.app.data.Tx
 import com.shanji.app.data.UndoEntry
 import com.shanji.app.data.UndoStore
@@ -111,6 +112,12 @@ private data class ClassifySuggestion(
     val oldCategory: String,
     /** 当前采纳的分类，用户可以在分类选择里改 */
     val suggested: String,
+    /**
+     * AI 最初的建议（N3 留痕用）。
+     * 必须和 [suggested] 分开存：用户改分类时只覆盖 suggested，
+     * 留痕要记的是"AI 说 X、用户最终选 Y"，两者相同则 accepted=true。
+     */
+    val aiSuggested: String,
     /** 默认采纳：AI 建议是"建议"不是"判决"，但默认值应该顺着用户的目的（他就是来归类的） */
     val accepted: Boolean = true
 )
@@ -272,7 +279,9 @@ fun BulkClassifyScreen(onBack: () -> Unit, onApplied: (Int) -> Unit) {
                             merchant = tx.merchant,
                             amount = tx.amount,
                             oldCategory = tx.category,
-                            suggested = key
+                            suggested = key,
+                            // 原始建议单独留一份：用户后面改分类只会覆盖 suggested，不影响这里
+                            aiSuggested = key
                         )
                     }
                 }
@@ -351,6 +360,22 @@ fun BulkClassifyScreen(onBack: () -> Unit, onApplied: (Int) -> Unit) {
                     CategoryLearner.learn(
                         appCtx, tx.merchant, s.suggested,
                         amount = tx.amount, hour = hour, accountId = tx.accountId
+                    )
+                }
+            }
+        }
+
+        // N3 留痕：把「AI 建议 → 用户最终选择」写进 ai_suggestion 表（只做统计，不参与归类）。
+        // 用 learnScope 而不是页面 scope：applyNow 之后调用方立刻 popBackStack，页面 scope 会被取消，
+        // 留痕写库必须跨页面存活——与上面写学习规则的理由完全相同。
+        // 只记有 AI 建议的条目（本页 recs 全部来自 AI 回复）；用户改过分类的也照记，
+        // accepted 由 SuggestionStore 按 aiSuggested == finalValue 自动算出。
+        learnScope.launch {
+            keep.forEach { s ->
+                if (s.aiSuggested.isNotBlank()) {
+                    SuggestionStore.record(
+                        appCtx, s.merchant, s.amount, s.aiSuggested, s.suggested,
+                        source = "classify", txId = s.txId
                     )
                 }
             }

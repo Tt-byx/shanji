@@ -51,6 +51,8 @@ import com.shanji.app.data.ScanResult
 import com.shanji.app.data.SubscriptionDetector
 import com.shanji.app.data.alignCategoryToType
 import com.shanji.app.data.fmtAmount
+import com.shanji.app.ui.common.AiFailBanner
+import com.shanji.app.ui.common.PillChip
 import com.shanji.app.ui.theme.Green
 import com.shanji.app.ui.theme.Primary
 import com.shanji.app.ui.theme.Red
@@ -78,6 +80,28 @@ fun RecurringScreen(onBack: () -> Unit) {
     var scan by remember { mutableStateOf<ScanResult?>(null) }
     var existingCount by remember { mutableStateOf(0) }   // 扫描时已有的固定支出数（空结果文案用）
     var showDetect by remember { mutableStateOf(false) }
+
+    // AI 识别入口：按钮点击与失败横幅的「重试」共用同一条扫描链路，避免两处逻辑跑偏
+    val startScan: () -> Unit = {
+        if (!detecting) {
+            detecting = true
+            val existing = store.list.map { it.merchant }
+            existingCount = existing.size
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    SubscriptionDetector.scan(
+                        ctx,
+                        AppStore.store.txs,
+                        existing,
+                        AppStore.accounts.defaultId()
+                    )
+                }
+                scan = result
+                detecting = false
+                showDetect = true
+            }
+        }
+    }
 
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
@@ -169,25 +193,7 @@ fun RecurringScreen(onBack: () -> Unit) {
                 Text("+ 新增", fontSize = 15.sp, color = Primary, fontWeight = FontWeight.Medium)
             }
             Row(
-                Modifier.weight(1f).clickable(enabled = !detecting) {
-                    if (detecting) return@clickable
-                    detecting = true
-                    val existing = store.list.map { it.merchant }
-                    existingCount = existing.size
-                    scope.launch {
-                        val result = withContext(Dispatchers.IO) {
-                            SubscriptionDetector.scan(
-                                ctx,
-                                AppStore.store.txs,
-                                existing,
-                                AppStore.accounts.defaultId()
-                            )
-                        }
-                        scan = result
-                        detecting = false
-                        showDetect = true
-                    }
-                }.padding(vertical = 14.dp),
+                Modifier.weight(1f).clickable(enabled = !detecting) { startScan() }.padding(vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -219,6 +225,15 @@ fun RecurringScreen(onBack: () -> Unit) {
             },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
+                    // AI 不可用已降级本地规则：用统一失败横幅给出明确原因和重试入口，
+                    // 下方结果确认/入库流程保持不变
+                    if (scan?.usedAi == false && !noData) {
+                        AiFailBanner(
+                            message = "AI 识别不可用，已改用本地规则",
+                            onRetry = { startScan() }
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
                     when {
                         found.isNotEmpty() -> {
                             Text(
@@ -247,10 +262,6 @@ fun RecurringScreen(onBack: () -> Unit) {
                             "本地规则也没找到新的固定支出：可能数据还不够，或者这些支出本来就不固定。",
                             fontSize = 13.sp
                         )
-                    }
-                    if (result != null && !result.usedAi && !result.error.isNullOrBlank() && !noData) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(result.error, fontSize = 12.sp, color = Red)
                     }
                 }
             },
@@ -549,22 +560,8 @@ private fun RecurringDialog(
     )
 }
 
-/** 单选小圆片（选中 = 主题色底白字） */
+/** 单选小圆片：直接复用全站共用件（v1.22 收口，原来这里是第 3 份独立实现） */
 @Composable
 private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
-    Text(
-        label, fontSize = 13.sp,
-        color = if (selected) androidx.compose.ui.graphics.Color.White
-        else MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier
-            // UI 优化 #12：可点目标至少 48dp 高。原来只有 6dp 内边距撑出的 ~32dp，
-            // 在弹层里手指点"餐饮/交通"经常擦边点到隔壁；加在背景之前，整块胶囊都是热区
-            .defaultMinSize(minHeight = 48.dp)
-            .background(
-                if (selected) Primary else MaterialTheme.colorScheme.surfaceVariant,
-                RoundedCornerShape(999.dp)
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 6.dp)
-    )
+    PillChip(label, selected, onClick = onClick)
 }

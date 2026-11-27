@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -42,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -414,10 +416,31 @@ private fun AccountCard(
                     }
                 }
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    typeLabel(acc.type), fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                // v1.22：对账入口放在「类型」这一行右侧。原来它是右列单独一行，
+                // 夹在类型和本月流水之间，上不贴、下不贴，看着就是一行蓝字飘在卡里；
+                // 挪到流水同一行又会在金额长时把流水挤成两行（现金卡实测）。
+                // 类型文案很短（"微信/支付宝/现金/银行卡"），右边放个胶囊最不挤。
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        typeLabel(acc.type), fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        Modifier
+                            .heightIn(min = 48.dp)
+                            .clickable(role = Role.Button, onClick = onReconcile),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "对账", fontSize = 12.sp, color = Primary,
+                            modifier = Modifier
+                                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
+                }
                 Spacer(Modifier.height(6.dp))
                 // 本月流入/流出（不含转账与对账，口径同 Ledger.accountMonthFlow）。
                 // 有手续费就并进来：手续费是转账时从本账户额外扣掉的，不进收支统计——
@@ -428,19 +451,13 @@ private fun AccountCard(
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    "¥" + fmtAmount(balance), fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                    // 负余额标红：它就是欠款
-                    color = if (balance < 0.0) Red else Color.Unspecified
-                )
-                // 对账入口：最小 48dp 触摸区（M3 TextButton 自带 content padding，再兜一层 sizeIn）
-                TextButton(
-                    onClick = onReconcile,
-                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                ) { Text("对账", fontSize = 13.sp) }
-            }
+            Spacer(Modifier.width(10.dp))
+            Text(
+                "¥" + fmtAmount(balance), fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                // 负余额标红：它就是欠款
+                color = if (balance < 0.0) Red else Color.Unspecified
+            )
         }
     }
 }

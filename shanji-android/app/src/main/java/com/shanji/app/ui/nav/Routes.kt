@@ -69,6 +69,10 @@ sealed interface TabRoute : Route {
 // TODO v1.21 R2-B：批量归类建议页。同 R2-A，占位路由先行。
 @Serializable data object BulkClassifyRoute : Route
 
+// v1.22 T-3：「AI 记忆」管理页（我的 → AI 助手 → 我教过它什么）。
+// 子页面，返回 = popBackStack 回「我的」。
+@Serializable data object AiMemoryRoute : Route
+
 /**
  * 切 Tab 的标准写法（官方 bottom-navigation 模板）：
  * `popUpTo(起始页) { saveState = true }` 会把被弹掉的 Tab 状态存进 SaveableStateHolder，

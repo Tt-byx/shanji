@@ -6,15 +6,32 @@ import java.util.Map;
 /** AI 接口请求/响应 DTO */
 public class AiDtos {
 
-    /** 自然语言记账解析。rules = 客户端本机学到的分类规则摘要（商户+金额+时段 → 分类） */
-    public record ParseRequest(String rawText, String persona, List<String> rules) {}
+    /**
+     * 自然语言记账解析。rules = 客户端本机学到的分类规则摘要（商户+金额+时段 → 分类）
+     *
+     * <p>today：客户端本地的「今天」（yyyy-MM-dd）。为什么由客户端传而不由服务端取
+     * LocalDate.now()——服务端容器是 UTC，客户端在国内 +8，跨零点前后 8 小时窗口里
+     * 两边「今天」不是同一天，"昨晚 23:40 吃饭" 会被算成另一天。日期基准必须跟着用户走。
+     * 老客户端不传时为 null，服务端退回自己的日期（仅作兜底，不参与计算）。
+     */
+    public record ParseRequest(String rawText, String persona, List<String> rules, String today) {}
 
     public record ParseResult(
         double amount,
         String type,        // expense | income
         String merchant,
         String category,    // 分类 key，如 food/transport
-        String note
+        String note,
+        /**
+         * 解析出的日期 yyyy-MM-dd；这句话没提日期就是空串（不是 null）。
+         * 空串的语义是"没说"，客户端必须保留它原来的日期，不能用今天去猜。
+         */
+        String date,
+        /**
+         * 解析出的时刻 HH:mm；这句话没提时间点就是空串。
+         * 只给时间不给日期时 date 为空串，语义是"今天那个时刻"。
+         */
+        String time
     ) {}
 
     /** 对话（查账/记账），多轮由客户端维护 */

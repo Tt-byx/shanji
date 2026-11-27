@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
@@ -40,6 +42,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.shanji.app.data.AiUsage
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.BackupManager
 import com.shanji.app.data.BudgetStore
@@ -63,7 +66,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 
 @Composable
-fun ProfileScreen(onRecurring: () -> Unit = {}, onLogin: () -> Unit = {}) {
+fun ProfileScreen(
+    onRecurring: () -> Unit,
+    onLogin: () -> Unit,
+    onAiMemory: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val txs = AppStore.store.txs
@@ -573,7 +580,11 @@ fun ProfileScreen(onRecurring: () -> Unit = {}, onLogin: () -> Unit = {}) {
         )
     }
     if (showAiSettings) {
-        AiSettingsDialog(onDismiss = { showAiSettings = false })
+        AiSettingsDialog(
+            onDismiss = { showAiSettings = false },
+            // T-3：先关弹窗再跳「AI 记忆」页，返回时不会又看到一层弹窗
+            onOpenMemory = { showAiSettings = false; onAiMemory() }
+        )
     }
     if (showTheme) {
         val current = com.shanji.app.ui.theme.ThemeMode.get(context)
@@ -760,6 +771,14 @@ private fun fmtSyncTime(ms: Long): String = java.time.Instant.ofEpochMilli(ms)
     .atZone(java.time.ZoneId.systemDefault())
     .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
 
+/** 毫秒 → 秒（保留 1 位小数）；AI 调用明细的「均 X.Xs」「X.Xs」共用。 */
+private fun fmtAiSeconds(ms: Long): String = String.format("%.1f", ms / 1000.0)
+
+/** 毫秒时间戳 → 本地「MM-dd HH:mm」；最近调用只看最近几天，不需要年份。 */
+private fun fmtAiCallTime(ms: Long): String = java.time.Instant.ofEpochMilli(ms)
+    .atZone(java.time.ZoneId.systemDefault())
+    .format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm"))
+
 /**
  * 落盘撤销还剩几分钟（向上取整、至少 1）：与 UndoStore 的 5 分钟 TTL 对齐。
  * 向上取整是因为"还剩 4 分 01 秒"写 4 分钟会让人以为窗口更快到期；
@@ -800,26 +819,30 @@ private fun MenuItem(label: String, danger: Boolean = false, onClick: () -> Unit
 }
 
 /**
- * AI 助手：只保留「说话风格」（作用于对话/洞察/月报，走服务器中转零配置）。
+ * AI 助手：说话风格 + 我的目标 +「我教过它什么」入口 + T-4 调用明细。
  * 原「接口地址/API Key/模型名」三件套是废弃的端侧识别配置——文本 AI 从不读它，
  * 图片识别也已确定走服务器，留着只会让用户白填一次 401（见优化建议 2.1/3.8）。
  */
-@androidx.compose.runtime.Composable
-private fun AiSettingsDialog(onDismiss: () -> Unit) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    // AI 人设（作用于对话/洞察/月报）
-    var persona by remember {
-        mutableStateOf(
-            context.getSharedPreferences("shanji_prefs", android.content.Context.MODE_PRIVATE)
-                .getString("ai_persona", null) ?: ""
-        )
+@Composable
+private fun AiSettingsDialog(onDismiss: () -> Unit, onOpenMemory: () -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember {
+        context.getSharedPreferences("shanji_prefs", android.content.Context.MODE_PRIVATE)
     }
+    // AI 人设（作用于对话/洞察/月报）
+    var persona by remember { mutableStateOf(prefs.getString("ai_persona", null) ?: "") }
+    // 我的目标（T-4 配套）：一句话约束 AI 的回答方向；只存本机，随请求带给 AI
+    var goal by remember { mutableStateOf(prefs.getString("ai_user_goal", null) ?: "") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("AI 助手") },
         text = {
-            Column {
+            // 内容比原来长很多（人设 + 目标 + 调用明细），给滚动区一个 420dp 上限：
+            // 小屏/大字体下不会把「完成」按钮挤出屏幕，也不会整页顶死
+            Column(
+                Modifier.verticalScroll(rememberScrollState()).heightIn(max = 420.dp)
+            ) {
                 Text("说话风格", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -827,7 +850,7 @@ private fun AiSettingsDialog(onDismiss: () -> Unit) {
                         val selected = persona == key
                         Text(
                             label, fontSize = 13.sp,
-                            color = if (selected) androidx.compose.ui.graphics.Color.White
+                            color = if (selected) Color.White
                                     else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier
                                 .background(
@@ -837,19 +860,85 @@ private fun AiSettingsDialog(onDismiss: () -> Unit) {
                                 )
                                 .clickable {
                                     persona = key
-                                    context.getSharedPreferences("shanji_prefs", android.content.Context.MODE_PRIVATE)
-                                        .edit().putString("ai_persona", key.ifBlank { null }).apply()
+                                    prefs.edit().putString("ai_persona", key.ifBlank { null }).apply()
                                 }
                                 .padding(horizontal = 14.dp, vertical = 7.dp)
                         )
                     }
                 }
-                Spacer(Modifier.height(10.dp))
-                // AI 使用统计（本月调用/失败次数，AiClient 全入口计数）
-                val (aiTotal, aiFail) = com.shanji.app.data.AiUsage.current(context)
-                Text("本月 AI 调用 $aiTotal 次" + (if (aiFail > 0) " · 失败 $aiFail 次" else ""),
-                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(12.dp))
+
+                Text("我的目标", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = goal,
+                    onValueChange = {
+                        // 60 字上限 + 立即写盘：没有「保存」按钮，关掉弹窗也不丢
+                        val text = it.take(60)
+                        goal = text
+                        prefs.edit().putString("ai_user_goal", text).apply()
+                    },
+                    placeholder = { Text("如：这个月想存 500 块 / 少点外卖", fontSize = 13.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "这句话会带给 AI，让它按你的目标回答（只存本机）",
+                    fontSize = 11.sp, lineHeight = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(4.dp))
+
+                // AI 记忆入口：先关弹窗再跳页（调用方也会再关一次，幂等）
+                Row(
+                    Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                        .clickable { onDismiss(); onOpenMemory() },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "我教过它什么 →",
+                        fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                        color = com.shanji.app.ui.theme.Primary,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+
+                // T-4 调用明细：本月总数 → 分端点聚合 → 最近 8 次
+                val (aiTotal, aiFail) = AiUsage.current(context)
+                Text(
+                    "本月 AI 调用 $aiTotal 次 · 失败 $aiFail 次",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                val eps = AiUsage.endpoints(context)
+                if (eps.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    eps.forEach { s ->
+                        Text(
+                            "${s.label} · ${s.total} 次 · 失败 ${s.fail} · 均 ${fmtAiSeconds(s.avgMs)}s",
+                            fontSize = 11.sp, lineHeight = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                val recentCalls = AiUsage.recent(context, 8)
+                if (recentCalls.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("最近调用", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(2.dp))
+                    recentCalls.forEach { e ->
+                        // 失败原因只留 30 字：err 本身已在 AiUsage 截到 60，这里给弹窗再收一道
+                        val reason = if (!e.ok && e.err.isNotBlank()) " · " + e.err.take(30) else ""
+                        Text(
+                            "${fmtAiCallTime(e.at)} · ${AiUsage.label(e.ep)} · " +
+                                (if (e.ok) "成功" else "失败") + " · ${fmtAiSeconds(e.ms)}s" + reason,
+                            fontSize = 11.sp, lineHeight = 16.sp,
+                            color = if (e.ok) MaterialTheme.colorScheme.onSurfaceVariant else Red
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
                 Text(
                     "对话、统计洞察、月报均由服务器 AI 生成，无需任何配置。",
                     fontSize = 12.sp, lineHeight = 17.sp,

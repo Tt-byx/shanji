@@ -1,6 +1,7 @@
 package com.shanji.app.data
 
 import android.content.Context
+import android.os.SystemClock
 import com.shanji.app.data.net.AI_ERROR_BUSY
 import com.shanji.app.data.net.AiApi
 import com.shanji.app.data.net.AiChatMsg
@@ -20,6 +21,7 @@ import com.shanji.app.data.net.AiVisionReq
 import com.shanji.app.data.net.ApiFactory
 import com.shanji.app.data.net.SubscribeScanReq
 import com.shanji.app.data.net.SubscribeScanItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -39,7 +41,7 @@ class AiCallException(message: String, val errorCode: String? = null) : Exceptio
  * AI 中转客户端（服务器持 GLM key）。
  * AI 接口免登录（除云同步外全功能可用）：登录了就带 token，没登录不带。
  * 所有异常统一过 SyncManager.friendlyError，抛出的 message 已是人话。
- * 每次调用计入 AiUsage（我的页「AI 助手」可查本月调用/失败次数）。
+ * 每次调用计入 AiUsage（我的页「AI 助手」可查本月调用/失败/分端点耗时）。
  */
 object AiClient {
 
@@ -63,6 +65,31 @@ object AiClient {
         return AiCallException(SyncManager.friendlyError(t), (t as? AiCallException)?.errorCode)
     }
 
+    /**
+     * T-4：统一收口「计时 + 记 AiUsage + 失败翻译」。
+     * 每个 AI 入口都必须走这里，否则「分端点/耗时/失败原因」就会漏记——这正是 v1.21 之前
+     * 只有 total/fail 两个数的原因（每个函数各写一遍 runCatching，谁都不想再加字段）。
+     */
+    private suspend fun <T> tracked(
+        context: Context,
+        ep: String,
+        block: suspend () -> T
+    ): T {
+        val t0 = SystemClock.elapsedRealtime()
+        return try {
+            block().also {
+                AiUsage.record(context, ep, true, SystemClock.elapsedRealtime() - t0)
+            }
+        } catch (ce: CancellationException) {
+            // 页面退出/协程取消不是 AI 失败，不能计入失败率
+            throw ce
+        } catch (e: Throwable) {
+            val msg = (e as? AiCallException)?.message ?: e.message
+            AiUsage.record(context, ep, false, SystemClock.elapsedRealtime() - t0, msg)
+            throw failed(e)
+        }
+    }
+
     /** 一句话记账解析：「午饭 15 块」→ 账单字段；rules = 本机学到的分类规则摘要 */
     suspend fun parse(
         context: Context,
@@ -70,35 +97,29 @@ object AiClient {
         persona: String? = null,
         rules: List<String>? = null
     ): AiParseData = withContext(Dispatchers.IO) {
-        runCatching {
+        tracked(context, "parse") {
+            // 日期基准跟着用户走：服务端容器是 UTC，它自己取 today 会与国内用户差 8 小时
+            val today = java.time.LocalDate.now().toString()
             val resp = ApiFactory.ai(context)
-                .parse(bearer(context), AiParseReq(rawText, persona, rules))
+                .parse(bearer(context), AiParseReq(rawText, persona, rules, today))
             if (resp.code != 0 || resp.data == null) {
                 throw AiCallException(resp.message.ifEmpty { "" }, resp.errorCode)
             }
-            AiUsage.record(context, true)
             resp.data
-        }.getOrElse {
-            AiUsage.record(context, false)
-            throw failed(it)
         }
     }
 
     /** 截图识别（多模态走服务器，端侧不再需要自己配 key）：压缩 JPEG → base64 → /api/ai/vision */
     suspend fun vision(context: Context, jpegBytes: ByteArray): AiResult =
         withContext(Dispatchers.IO) {
-            val b64 = java.util.Base64.getEncoder().encodeToString(jpegBytes)
-            runCatching {
+            tracked(context, "vision") {
+                val b64 = java.util.Base64.getEncoder().encodeToString(jpegBytes)
                 val resp = ApiFactory.ai(context).vision(bearer(context), AiVisionReq(b64))
                 if (resp.code != 0 || resp.data == null) {
                     throw AiCallException(resp.message.ifEmpty { "" }, resp.errorCode)
                 }
                 val d = resp.data
-                AiUsage.record(context, true)
                 AiResult(d.amount, d.merchant, d.time, d.category)
-            }.getOrElse {
-                AiUsage.record(context, false)
-                throw failed(it)
             }
         }
 
@@ -109,17 +130,13 @@ object AiClient {
         monthContext: String? = null,
         persona: String? = null
     ) = withContext(Dispatchers.IO) {
-        runCatching {
+        tracked(context, "chat") {
             val resp = ApiFactory.ai(context)
                 .chat(bearer(context), AiChatReq(messages, monthContext, persona))
             if (resp.code != 0 || resp.data == null) {
                 throw AiCallException(resp.message.ifEmpty { "" }, resp.errorCode)
             }
-            AiUsage.record(context, true)
             resp.data
-        }.getOrElse {
-            AiUsage.record(context, false)
-            throw failed(it)
         }
     }
 
@@ -131,17 +148,13 @@ object AiClient {
         stats: String,
         persona: String? = null
     ): String = withContext(Dispatchers.IO) {
-        runCatching {
+        tracked(context, if (kind == "monthly_report") "monthly" else "insight") {
             val resp = ApiFactory.ai(context)
                 .insight(bearer(context), AiInsightReq(kind, ruleHits, stats, persona))
             if (resp.code != 0 || resp.data == null) {
                 throw AiCallException(resp.message.ifEmpty { "" }, resp.errorCode)
             }
-            AiUsage.record(context, true)
             resp.data.text
-        }.getOrElse {
-            AiUsage.record(context, false)
-            throw failed(it)
         }
     }
 
@@ -154,17 +167,13 @@ object AiClient {
         txSummary: String,
         existing: List<String>
     ): List<SubscribeScanItem> = withContext(Dispatchers.IO) {
-        runCatching {
+        tracked(context, "subscribe") {
             val resp = ApiFactory.ai(context)
                 .subscribeScan(bearer(context), SubscribeScanReq(txSummary, existing))
             if (resp.code != 0 || resp.data == null) {
                 throw AiCallException(resp.message.ifEmpty { "" }, resp.errorCode)
             }
-            AiUsage.record(context, true)
             resp.data.items
-        }.getOrElse {
-            AiUsage.record(context, false)
-            throw failed(it)
         }
     }
 
@@ -177,17 +186,13 @@ object AiClient {
         context: Context,
         candidates: List<AiDupCand>
     ): List<AiDupVerdict> = withContext(Dispatchers.IO) {
-        runCatching {
+        tracked(context, "duplicate") {
             val resp = ApiFactory.ai(context)
                 .duplicateScan(bearer(context), AiDuplicateScanReq(candidates))
             if (resp.code != 0 || resp.data == null) {
                 throw AiCallException(resp.message.ifEmpty { "" }, resp.errorCode)
             }
-            AiUsage.record(context, true)
             resp.data.verdicts
-        }.getOrElse {
-            AiUsage.record(context, false)
-            throw failed(it)
         }
     }
 
@@ -201,17 +206,13 @@ object AiClient {
         items: List<AiClassifyItem>,
         rules: List<String> = emptyList()
     ): List<AiClassifyRec> = withContext(Dispatchers.IO) {
-        runCatching {
+        tracked(context, "classify") {
             val resp = ApiFactory.ai(context)
                 .classifyBatch(bearer(context), AiClassifyReq(items, rules))
             if (resp.code != 0 || resp.data == null) {
                 throw AiCallException(resp.message.ifEmpty { "" }, resp.errorCode)
             }
-            AiUsage.record(context, true)
             resp.data.recs
-        }.getOrElse {
-            AiUsage.record(context, false)
-            throw failed(it)
         }
     }
 
@@ -226,17 +227,13 @@ object AiClient {
         nowYear: Int,
         nowMonth: Int
     ): AiSearchPlan = withContext(Dispatchers.IO) {
-        runCatching {
+        tracked(context, "search") {
             val resp = ApiFactory.ai(context)
                 .searchPlan(bearer(context), AiSearchPlanReq(query, nowYear, nowMonth))
             if (resp.code != 0 || resp.data == null) {
                 throw AiCallException(resp.message.ifEmpty { "" }, resp.errorCode)
             }
-            AiUsage.record(context, true)
             resp.data.plan
-        }.getOrElse {
-            AiUsage.record(context, false)
-            throw failed(it)
         }
     }
 }

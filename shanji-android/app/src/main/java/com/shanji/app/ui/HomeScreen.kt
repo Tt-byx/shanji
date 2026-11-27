@@ -74,6 +74,8 @@ import com.shanji.app.data.UndoEntry
 import com.shanji.app.data.UndoStore
 import com.shanji.app.data.fmtAmount
 import com.shanji.app.data.typeLabel
+import com.shanji.app.ui.common.ChipFlow
+import com.shanji.app.ui.common.PillChip
 import com.shanji.app.ui.theme.Amber
 import com.shanji.app.ui.theme.BorderSubtle
 import com.shanji.app.ui.theme.Bg
@@ -284,7 +286,9 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 // 底部留白给悬浮 FAB / 多选操作栏：原来塞一个 item { Spacer(96.dp) } 占位，
                 // 改成 contentPadding 后不再多占一个列表项（也是"FAB 遮住最后一行"的正式修法）
-                contentPadding = PaddingValues(bottom = if (selecting) 156.dp else 96.dp)
+                // v1.22：96dp 不够——滚到最底时最后一行金额仍会被 FAB 压住（FAB 56dp 高 + 边距 +
+                // 需要把内容抬到 FAB 顶边之上）。抬到 132dp，多选时 192dp 让开底部操作栏。
+                contentPadding = PaddingValues(bottom = if (selecting) 192.dp else 132.dp)
             ) {
                 items(count = blocks.size, key = { i -> blocks[i].key }) { i ->
                     when (val b = blocks[i]) {
@@ -544,9 +548,10 @@ private fun BulkCategoryDialog(
                         fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // v1.22：走共用 ChipFlow（裸 FlowRow 换行后行间距 0）
+                    ChipFlow {
                         Categories.forType("income").forEach { c ->
-                            CatChip(c.label, incomePick == c.key) { incomePick = c.key }
+                            PillChip(c.label, incomePick == c.key) { incomePick = c.key }
                         }
                     }
                     Spacer(Modifier.height(12.dp))
@@ -557,9 +562,9 @@ private fun BulkCategoryDialog(
                         fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChipFlow {
                         Categories.forType("expense").forEach { c ->
-                            CatChip(c.label, expensePick == c.key) { expensePick = c.key }
+                            PillChip(c.label, expensePick == c.key) { expensePick = c.key }
                         }
                     }
                 }
@@ -572,32 +577,6 @@ private fun BulkCategoryDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )
-}
-
-/** 分类选择小圆片：选中 = 主题色底白字（与 RecordSheet / 固定支出页同款视觉） */
-@Composable
-private fun CatChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .defaultMinSize(minHeight = 48.dp)   // #12：最小点击区
-            .background(
-                if (selected) Primary else MaterialTheme.colorScheme.surface,
-                RoundedCornerShape(999.dp)
-            )
-            .border(
-                1.dp,
-                if (selected) Primary else MaterialTheme.colorScheme.outline,
-                RoundedCornerShape(999.dp)
-            )
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            label, fontSize = 13.sp,
-            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
-        )
-    }
 }
 
 /** 批量改账户弹窗：只改付款/进账一侧（转账的转入账户不动，见 TxStore.setAccount） */

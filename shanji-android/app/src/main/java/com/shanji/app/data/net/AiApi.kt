@@ -34,7 +34,12 @@ data class AiParseReq(
     val rawText: String,
     val persona: String? = null,
     /** 用户本机学到的分类规则摘要（商户+金额+时段 → 分类），让 AI 越用越准 */
-    val rules: List<String>? = null
+    val rules: List<String>? = null,
+    /**
+     * 客户端本地的「今天」（yyyy-MM-dd）。服务端容器是 UTC，自己取 today 在跨零点
+     * 8 小时窗口里会和用户不是同一天，所以日期基准必须由客户端给。
+     */
+    val today: String? = null
 )
 
 @Serializable
@@ -43,7 +48,11 @@ data class AiParseData(
     val type: String = "expense",
     val merchant: String = "",
     val category: String = "other",
-    val note: String = ""
+    val note: String = "",
+    /** AI 解析出的日期 yyyy-MM-dd；空串 = 这句话没提日期（不是 null，不要拿今天去猜） */
+    val date: String = "",
+    /** AI 解析出的时刻 HH:mm；空串 = 这句话没提时间点 */
+    val time: String = ""
 )
 
 @Serializable

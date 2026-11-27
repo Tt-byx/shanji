@@ -1,0 +1,384 @@
+package com.shanji.app.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.shanji.app.data.AppStore
+import com.shanji.app.data.CatRule
+import com.shanji.app.data.Categories
+import com.shanji.app.data.CategoryLearner
+import com.shanji.app.data.SuggestionStore
+import com.shanji.app.data.db.AiSuggestionEntity
+import com.shanji.app.data.fmtAmount
+import com.shanji.app.ui.common.ChipFlow
+import com.shanji.app.ui.common.EmptyState
+import com.shanji.app.ui.common.PillChip
+import com.shanji.app.ui.theme.Amber
+import com.shanji.app.ui.theme.Green
+import com.shanji.app.ui.theme.Primary
+import com.shanji.app.ui.theme.Red
+import kotlin.math.roundToInt
+
+/**
+ * AI 记忆（T-3）：用户教过的分类规则，以及 AI 建议的采纳留痕（N3）。
+ *
+ * 两段内容其实是同一件事的两面：
+ * 1. 「我教过它什么」——规则库是用户说了算，改分类/暂停/删除都必须在这里可见可控，
+ *    否则"AI 会用你没同意的规则"这件事就无从发现；
+ * 2. 「AI 建议留痕」——每次保存记下 AI 猜的分类与用户最终选的分类，让"准不准"可验证。
+ *
+ * 数据全在本机（SharedPreferences + Room），本页不做任何网络请求。
+ */
+@Composable
+fun AiMemoryScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+
+    // 规则是 SharedPreferences 同步读、量也小（最多 300 条）；操作后手动 reload，
+    // 保证"改一次、删一条，下一次记账立刻生效"在界面上当场可见。
+    var rules by remember { mutableStateOf(CategoryLearner.list(context)) }
+    fun reload() {
+        rules = CategoryLearner.list(context)
+    }
+
+    // AI 建议留痕：本月 (总数, 采纳数) 与最近 20 条。读库在 IO 线程（SuggestionStore 内部切线程）。
+    var monthStat by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var recent by remember { mutableStateOf<List<AiSuggestionEntity>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        monthStat = SuggestionStore.monthStats(context)
+        recent = SuggestionStore.recent(context, 20)
+    }
+
+    // 弹窗目标用"整条规则"占位：规则没有独立 id，CategoryLearner 的 API 就是按条件全等定位。
+    var reclassifyTarget by remember { mutableStateOf<CatRule?>(null) }
+    var deleteTarget by remember { mutableStateOf<CatRule?>(null) }
+
+    LazyColumn(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = 20.dp)
+    ) {
+        item {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack, "返回",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Text("AI 记忆", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        item {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
+            ) {
+                Text(
+                    "这是你教过 AI 的分类规则。改一次、删一条，下一次记账立刻生效；" +
+                        "AI 不会偷偷用你没同意的规则。",
+                    fontSize = 13.sp, lineHeight = 20.sp,
+                    modifier = Modifier.padding(14.dp)
+                )
+            }
+        }
+
+        item { SectionTitle("我教过它什么") }
+
+        if (rules.isEmpty()) {
+            item {
+                EmptyState(
+                    title = "还没教过它任何规则",
+                    hint = "下次记账改一次分类就会记住"
+                )
+            }
+        } else {
+            items(rules) { rule ->
+                RuleCard(
+                    rule = rule,
+                    onReclassify = { reclassifyTarget = rule },
+                    onTogglePause = {
+                        // 暂停只是"这次别用它"，规则本身保留，随时可恢复
+                        CategoryLearner.setPaused(context, rule, !rule.paused)
+                        reload()
+                    },
+                    onDelete = { deleteTarget = rule }
+                )
+            }
+        }
+
+        item { SectionTitle("AI 建议留痕") }
+
+        item {
+            val stat = monthStat
+            when {
+                stat == null -> Unit   // 首次读库中：不闪"本月还没有"的假空态
+                stat.first == 0 -> Text(
+                    "本月还没有 AI 建议记录",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                else -> {
+                    val (total, accepted) = stat
+                    val pct = (accepted * 100.0 / total).roundToInt()
+                    Text(
+                        "本月 AI 建议 $total 条 · 采纳 $accepted 条（$pct%）",
+                        fontSize = 13.sp, fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+
+        if (recent.isNotEmpty()) {
+            item {
+                Text(
+                    "最近记录",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 10.dp, bottom = 6.dp)
+                )
+            }
+            items(recent) { s -> SuggestionRow(s) }
+        }
+
+        item {
+            Text(
+                "这条记录只在本机，用来让你看见 AI 到底猜得准不准；不上传云端。",
+                fontSize = 11.sp, lineHeight = 16.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 10.dp, bottom = 60.dp)
+            )
+        }
+    }
+
+    // ---------------- 改分类弹窗（按需求只列支出分类集 Categories.forType("expense")） ----------------
+    reclassifyTarget?.let { rule ->
+        var picked by remember(rule) { mutableStateOf(rule.c) }
+        AlertDialog(
+            onDismissRequest = { reclassifyTarget = null },
+            title = { Text("改分类") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        "${rule.m} → 现在记作「${catLabel(rule.c)}」",
+                        fontSize = 12.sp, lineHeight = 18.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    ChipFlow {
+                        Categories.forType("expense").forEach { c ->
+                            PillChip(c.label, picked == c.key) { picked = c.key }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    CategoryLearner.reclassify(context, rule, picked)
+                    reclassifyTarget = null
+                    reload()
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { reclassifyTarget = null }) { Text("取消") }
+            }
+        )
+    }
+
+    // ---------------- 删除二次确认 ----------------
+    deleteTarget?.let { rule ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("删除这条规则") },
+            text = {
+                Text(
+                    "「${rule.m} → ${catLabel(rule.c)}」删除后，下次记账不再自动套用这个分类；" +
+                        "已经记进账本的账单不受影响。",
+                    fontSize = 14.sp, lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    CategoryLearner.delete(context, rule)
+                    deleteTarget = null
+                    reload()
+                }) { Text("删除", color = Red) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("取消") }
+            }
+        )
+    }
+}
+
+/** 区块标题：统一上间距，避免每个 item 各写一套 padding。 */
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(top = 18.dp, bottom = 8.dp)
+    )
+}
+
+/**
+ * 一条学到的规则：商户 + 分类、条件、命中次数、三个动作。
+ * 条件只展示"真正收窄过"的维度——全宽金额区间（999999）等于没条件，写出来只会误导用户。
+ */
+@Composable
+private fun RuleCard(
+    rule: CatRule,
+    onReclassify: () -> Unit,
+    onTogglePause: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val conditions = buildList {
+        if (rule.aHi < 999999.0) {
+            add("¥${fmtAmount(rule.aLo)}-${fmtAmount(rule.aHi)}")
+        }
+        if (rule.hHi - rule.hLo <= 8) {
+            add("${rule.hLo}-${rule.hHi}点")
+        }
+        if (rule.acc.isNotEmpty()) {
+            AppStore.accounts.list.find { it.id == rule.acc }?.name?.let { add(it) }
+        }
+        add("命中 ${rule.n} 次")
+    }
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        // 已暂停的规则整行压暗：一眼能看出"这条现在不参与预测"
+        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+            .alpha(if (rule.paused) 0.55f else 1f)
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 4.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${rule.m} → ${catLabel(rule.c)}",
+                    fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
+                )
+                if (rule.paused) {
+                    Text("已暂停", fontSize = 11.sp, color = Amber)
+                }
+            }
+            Spacer(Modifier.height(5.dp))
+            Text(
+                conditions.joinToString(" · "),
+                fontSize = 12.sp, lineHeight = 17.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RuleAction("改分类", Primary, onReclassify)
+                RuleAction(
+                    if (rule.paused) "恢复" else "暂停",
+                    MaterialTheme.colorScheme.onSurfaceVariant,
+                    onTogglePause
+                )
+                RuleAction("删除", Red, onDelete)
+            }
+        }
+    }
+}
+
+/** 规则卡上的小动作：视觉是文字按钮，触控高度补到 48dp。 */
+@Composable
+private fun RuleAction(label: String, color: Color, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+    ) {
+        Text(label, fontSize = 13.sp, color = color)
+    }
+}
+
+/** AI 建议留痕的一行：时间 + 商户金额 + AI 猜的/用户最终选的 + 是否采纳。 */
+@Composable
+private fun SuggestionRow(s: AiSuggestionEntity) {
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text(
+                "${fmtSuggestionTime(s.at)} · ${s.merchant} ¥${fmtAmount(s.amount)}",
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(4.dp))
+            if (s.accepted) {
+                Text(
+                    "AI 说「${catLabel(s.suggested)}」· 已采纳",
+                    fontSize = 13.sp, lineHeight = 18.sp, color = Green
+                )
+            } else {
+                Text(
+                    "AI 说「${catLabel(s.suggested)}」→ 你改成「${catLabel(s.finalValue)}」· 未采纳",
+                    fontSize = 13.sp, lineHeight = 18.sp
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 分类 key → 展示名。
+ * Categories.of() 对未知 key 会兜底成「其他」（key=other），所以用它反查后要再对一次 key：
+ * 规则里可能存着已经下线的分类，这时诚实显示 key 本身，而不是伪装成「其他」。
+ */
+private fun catLabel(key: String): String {
+    val cat = Categories.of(key)
+    return if (cat.key == key) cat.label else key
+}
+
+/** 毫秒时间戳 → 本地「MM-dd HH:mm」（留痕只看最近，不需要年份）。 */
+private fun fmtSuggestionTime(ms: Long): String = java.time.Instant.ofEpochMilli(ms)
+    .atZone(java.time.ZoneId.systemDefault())
+    .format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm"))

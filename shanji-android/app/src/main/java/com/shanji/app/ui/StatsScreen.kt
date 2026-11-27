@@ -56,7 +56,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.shanji.app.data.AiCallException
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.CatShare
 import com.shanji.app.data.Categories
@@ -68,6 +67,7 @@ import com.shanji.app.data.Tx
 import com.shanji.app.data.fmtAmount
 import com.shanji.app.data.round2
 import com.shanji.app.data.toLocalDateTime
+import com.shanji.app.ui.common.AiBadge
 import com.shanji.app.ui.common.EmptyState
 import com.shanji.app.ui.common.SectionHeader
 import com.shanji.app.ui.common.SkeletonLines
@@ -135,16 +135,17 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
     // 骨架屏 → 淡入，不再规则文案整块跳变成 AI 文案
     var aiInsight by remember { mutableStateOf<String?>(null) }
     var aiLoading by remember { mutableStateOf(true) } // 首帧即骨架，避免规则文案闪现
-    // A-03：429（服务端信号量满/上游限流）降级成规则文案时要可见——
-    // 用户分不清"AI 忙"还是"AI 不行"，降级原因给一句话说明
-    var aiDegraded by remember { mutableStateOf(false) }
+    // T-5：失败原因统一收口——AI 忙/网络/服务异常都记一句人话，页面用统一失败横幅展示
+    var aiError by remember { mutableStateOf<String?>(null) }
     var insightTick by remember { mutableStateOf(0) }  // 「重新生成」自增打破缓存
     // F22：洞察数字可点开溯源明细；#CARD# 操作按钮与 AI 对话同一套协议
     var traceQuery by remember { mutableStateOf<Map<String, String>?>(null) }
     // U5：addTx 按钮先弹确认再入库（与对话页语义一致，防误触直落真账单）
     var pendingAdd by remember { mutableStateOf<Map<String, String>?>(null) }
-    val insightBody = remember(aiInsight) {
-        aiInsight?.let { it.substringBefore("\n#CARD#").substringBefore("#CARD#").trim() } ?: ""
+    // T-2：正文截取后客户端补链——模型没给的 shanji-trace，按金额反查本机账本补齐（唯一定位才挂）
+    val insightBody = remember(aiInsight, dataVersion, ym) {
+        val body = aiInsight?.let { it.substringBefore("\n#CARD#").substringBefore("#CARD#").trim() } ?: ""
+        com.shanji.app.data.TraceLinks.ensure(body, txs, ym)
     }
     val insightCard = remember(aiInsight) {
         aiInsight?.let { text ->
@@ -211,14 +212,24 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
             }
         }
     }
+    /** 溯源链接 shanji-trace:category=dining&month=2026-11 → 弹出对应账单明细（洞察卡/画像共用） */
+    fun onTraceUrl(url: String) {
+        val params = url.substringAfter("shanji-trace:", "")
+            .split("&").mapNotNull { kv ->
+                val i = kv.indexOf('=')
+                if (i > 0) kv.substring(0, i) to kv.substring(i + 1) else null
+            }.toMap()
+        if (params.isNotEmpty()) traceQuery = params
+    }
     val persona = remember {
         ctx.getSharedPreferences("shanji_prefs", android.content.Context.MODE_PRIVATE)
             .getString("ai_persona", null)
     }
 
     androidx.compose.runtime.LaunchedEffect(ym, dataVersion, insightTick) {
+        // T-5：每轮重新判定，上一轮的失败提示不残留
+        aiError = null
         if (insights.isEmpty() || isWeek) { aiLoading = false; return@LaunchedEffect }
-        aiDegraded = false // 每轮重新判定，上一轮的降级提示不残留
         // 缓存 key 必须是数据指纹：进程内 version 重启归零会撞上别的时期的旧缓存（同屏两个矛盾数字），
         // 而且每写一次库 version++ 会让缓存永远不命中、每次进页都白调 AI。
         // 指纹只算当月账单（改 9 月的账不该让 11 月缓存失效）；Long 位宽防 32 位碰撞（G7/G8）
@@ -243,10 +254,9 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
             MonthlyReportStore.put(ctx, cacheKey, it, clearPrefix = "insight2_")
         }
         if (r.isFailure) {
-            // A-03：限流判定结构化——AiCallException.isBusy 直接对应服务端 errorCode="AI_BUSY"（HTTP 429）。
-            // 原来靠 msg.contains("429"/"频繁"/"忙不过来") 猜中文文案，friendlyError 改一句话就失效（A-09 同款坑）。
-            // runCatching 拿到的是 Throwable，所以先判类型再取 isBusy；其它失败维持静默降级，不打扰用户。
-            aiDegraded = (r.exceptionOrNull() as? AiCallException)?.isBusy == true
+            // T-5：不论是否限流都记原因——降级不能无提示，页面要告诉用户为什么只剩规则版
+            // （aiErrorText 把 AI_BUSY 翻成「AI 正忙，稍后再试」，其余用异常 message 兜底）
+            aiError = com.shanji.app.ui.common.aiErrorText(r.exceptionOrNull())
         }
         aiLoading = false
     }
@@ -324,9 +334,8 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
                         // clearPrefix 只清 portrait_：洞察缓存 insight2_ 不能被画像连带清掉
                         MonthlyReportStore.put(ctx, portraitKey, it, clearPrefix = "portrait_")
                     }.onFailure { e ->
-                        // 失败态分两类：限流（AI_BUSY）让用户"等会儿再来"，其它是网络/服务异常
-                        portraitError = if ((e as? AiCallException)?.isBusy == true) "AI 正忙，稍后再试"
-                        else e.message ?: "画像生成失败，稍后再试"
+                        // T-5：失败文案统一走 aiErrorText（忙/不可用两种口径由共用件收口）
+                        portraitError = com.shanji.app.ui.common.aiErrorText(e)
                     }
                     portraitLoading = false
                 }
@@ -407,7 +416,7 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
 
         // 洞察卡：结论应在数据上面（原在分类占比下方）；标题「✨ 本月洞察」+ 重新生成；
         // 骨架屏加载 → AI 文案淡入，失败降级回规则文案
-        if (!isWeek && (insights.isNotEmpty() || aiLoading || aiDegraded)) {
+        if (!isWeek && (insights.isNotEmpty() || aiLoading || aiError != null)) {
             Card(
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -427,6 +436,8 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
+                    // T-1：AI 生成合规标识单独一行，显眼且不和「重新生成」抢宽度
+                    AiBadge()
                     Spacer(Modifier.height(10.dp))
                     val body = aiInsight
                     when {
@@ -440,14 +451,7 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
                                 MarkdownText(
                                     insightBody,
                                     modifier = Modifier.fillMaxWidth(),
-                                    onLink = { url ->
-                                        val params = url.substringAfter("shanji-trace:", "")
-                                            .split("&").mapNotNull { kv ->
-                                                val i = kv.indexOf('=')
-                                                if (i > 0) kv.substring(0, i) to kv.substring(i + 1) else null
-                                            }.toMap()
-                                        if (params.isNotEmpty()) traceQuery = params
-                                    }
+                                    onLink = { url -> onTraceUrl(url) }
                                 )
                                 // 操作卡片：标题/补充行/按钮（queryTx 查明细 · budget_set 设预算 · addTx 记一笔）
                                 insightCard?.let { card ->
@@ -479,15 +483,25 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
                             }
                         }
                         else -> {
-                            // A-03：降级成规则文案时给可见原因（文案沿用 v1.20）
-                            if (aiDegraded) {
-                                EmptyState(
-                                    title = "AI 正忙，先用规则版给你看",
-                                    hint = if (insights.isEmpty()) "这次规则版也没算出要点" else "下面是规则引擎算出的本月要点"
+                            // T-5：失败态统一成「原因横幅 + 重试」，下面照常展示规则文案；
+                            // 原 EmptyState 标题与横幅语义重复，这里不再重复一遍
+                            if (aiError != null) {
+                                com.shanji.app.ui.common.AiFailBanner(
+                                    message = aiError!!,
+                                    onRetry = { insightTick++ }
                                 )
+                                Spacer(Modifier.height(8.dp))
                             }
-                            insights.forEach {
-                                Text("· $it", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface, lineHeight = 20.sp)
+                            if (insights.isEmpty()) {
+                                // 没有规则要点时也要给一句收尾，不能只剩一条横幅
+                                Text(
+                                    "这次规则版也没算出要点", fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                insights.forEach {
+                                    Text("· $it", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface, lineHeight = 20.sp)
+                                }
                             }
                         }
                     }
@@ -513,23 +527,32 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
                             MiniAction("重新生成") { loadPortrait(true) }
                         }
                     }
+                    // T-1：画像同属 AI 生成内容，标识放标题下方一行，不挤占右侧「重新生成」
+                    AiBadge()
                     Spacer(Modifier.height(8.dp))
                     val text = portrait
                     val err = portraitError
                     when {
                         portraitLoading -> SkeletonLines(4)
-                        text != null -> Text(
-                            text, fontSize = 13.sp, lineHeight = 20.sp,
-                            color = MaterialTheme.colorScheme.onSurface
+                        text != null -> MarkdownText(
+                            // T-2：画像正文同样补链，数字可点开溯源明细
+                            com.shanji.app.data.TraceLinks.ensure(text, txs, ym),
+                            modifier = Modifier.fillMaxWidth(),
+                            onLink = { url -> onTraceUrl(url) }
                         )
-                        err != null -> EmptyState(
-                            title = "画像没生成出来",
-                            hint = err,
-                            action = { MiniAction("重试") { loadPortrait(true) } }
-                        )
+                        err != null -> {
+                            // T-5：失败态换成统一横幅（原因 + 重试），不再占一整块空态版面
+                            Text("画像没生成出来", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(6.dp))
+                            com.shanji.app.ui.common.AiFailBanner(
+                                message = err,
+                                onRetry = { loadPortrait(true) }
+                            )
+                        }
                         else -> EmptyState(
                             title = "还没有本月画像",
                             hint = "按本月支出结构、趋势和预算使用率生成，一次约 3 秒",
+                            glyph = false,
                             action = { MiniAction("生成本月画像") { loadPortrait(false) } }
                         )
                     }

@@ -71,6 +71,10 @@ import com.shanji.app.data.fmtAmount
 import com.shanji.app.data.net.AiSearchPlan
 import com.shanji.app.data.normalizeCatKey
 import com.shanji.app.data.round2
+import com.shanji.app.ui.common.AiFailBanner
+import com.shanji.app.ui.common.ChipFlow
+import com.shanji.app.ui.common.PillChip
+import com.shanji.app.ui.common.aiErrorText
 import com.shanji.app.ui.theme.Primary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -200,13 +204,10 @@ fun SearchScreen(onBack: () -> Unit, onEdit: (String) -> Unit = {}) {
                     throw ce // 页面退出导致协程取消：向上抛，别当成 AI 失败写进 UI
                 } catch (e: AiCallException) {
                     // AI 忙/失败只影响这条快捷路径：页面不锁、输入框照常能搜
-                    aiError = if (e.isBusy) {
-                        "AI 正忙，先用关键词搜"
-                    } else {
-                        e.message.orEmpty().ifBlank { "AI 理解失败，请稍后再试" }
-                    }
+                    // 失败文案统一交给 aiErrorText（忙/不可用两种口径由共用件收口）
+                    aiError = aiErrorText(e)
                 } catch (e: Exception) {
-                    aiError = e.message.orEmpty().ifBlank { "AI 理解失败，请稍后再试" }
+                    aiError = aiErrorText(e)
                 } finally {
                     // 任何分支都解除 loading：不能出现永远转圈的「理解中…」
                     aiLoading = false
@@ -282,18 +283,9 @@ fun SearchScreen(onBack: () -> Unit, onEdit: (String) -> Unit = {}) {
             }
         }
 
-        // AI 失败提示：只占一行、可点掉、不挡输入框（失败后照样能关键词搜）
+        // AI 失败提示：统一使用失败横幅（原因 + 重试胶囊），不挡输入框（失败后照样能关键词搜）
         if (aiError.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    aiError, fontSize = 12.sp, color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.weight(1f)
-                )
-                Box(
-                    Modifier.heightIn(min = 48.dp).clickable { aiError = "" }.padding(horizontal = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) { Text("知道了", fontSize = 12.sp, color = Primary) }
-            }
+            AiFailBanner(message = aiError, onRetry = onAiUnderstand)
         }
 
         LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
@@ -341,10 +333,7 @@ fun SearchScreen(onBack: () -> Unit, onEdit: (String) -> Unit = {}) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(bottom = 2.dp)
                         )
-                        FlowRow(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                        ChipFlow {
                             AI_SAMPLES.forEach { s ->
                                 // 只填进输入框，不自动发请求：一次 AI 调用应该由用户明确触发
                                 FilterChip2("「$s」", false) { f.query = s }
@@ -519,22 +508,10 @@ private fun PillButton(
     }
 }
 
-/** 胶囊 chip：视觉 34dp、热区 48dp（M3 官方 chip 也是「看着小、点得着」） */
+/** 筛选面板的胶囊：直接复用全站共用件（v1.22 收口，原来这里是一份独立实现） */
 @Composable
 private fun FilterChip2(label: String, selected: Boolean, onClick: () -> Unit) {
-    Box(Modifier.heightIn(min = 48.dp).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        Text(
-            label,
-            fontSize = 13.sp,
-            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier
-                .background(
-                    if (selected) Primary else MaterialTheme.colorScheme.surface,
-                    RoundedCornerShape(999.dp)
-                )
-                .padding(horizontal = 14.dp, vertical = 8.dp)
-        )
-    }
+    PillChip(label, selected, onClick = onClick)
 }
 
 /** 筛选面板里的一行：左侧 36dp 维度标签 + 右侧内容，5 个维度左边缘对齐 */
@@ -592,7 +569,7 @@ private fun FilterPanel(f: SearchFilters, accounts: List<Account>, onPickDate: (
     Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
         // 类型
         FilterSection("类型") {
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChipFlow {
                 FilterChip2("全部", f.type == "all") { setType(f, "all") }
                 FilterChip2("支出", f.type == "expense") { setType(f, "expense") }
                 FilterChip2("收入", f.type == "income") { setType(f, "income") }
@@ -602,7 +579,7 @@ private fun FilterPanel(f: SearchFilters, accounts: List<Account>, onPickDate: (
         // 分类：跟着类型走（收入是 in_ 前缀那套）。否则选了收入类型还摆着「餐饮」，
         // 点一下就必然 0 结果
         FilterSection("分类") {
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChipFlow {
                 FilterChip2("全部分类", f.category.isEmpty()) { f.category = "" }
                 categoryOptions(f).forEach { c ->
                     FilterChip2(c.label, f.category == c.key) {
@@ -614,7 +591,7 @@ private fun FilterPanel(f: SearchFilters, accounts: List<Account>, onPickDate: (
         // 账户：同时匹配 toAccountId，否则搜「转到银行卡」那笔只命中付款侧、看着像漏了
         if (accounts.isNotEmpty()) {
             FilterSection("账户") {
-                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChipFlow {
                     FilterChip2("全部账户", f.accountId.isEmpty()) { f.accountId = "" }
                     accounts.forEach { a ->
                         FilterChip2(a.name, f.accountId == a.id) {
@@ -626,7 +603,7 @@ private fun FilterPanel(f: SearchFilters, accounts: List<Account>, onPickDate: (
         }
         // 日期：一个入口选起止（弹两次 M3 日历）+ 4 个常用快捷区间
         FilterSection("日期") {
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChipFlow {
                 FilterChip2(if (hasDate) dateRangeText(f) else "选择日期", hasDate, onPickDate)
                 if (hasDate) FilterChip2("清除", false) { f.fromDate = ""; f.toDate = "" }
                 quick.forEach { (label, from, to) ->

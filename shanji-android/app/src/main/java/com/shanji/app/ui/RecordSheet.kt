@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -79,6 +80,9 @@ import com.shanji.app.data.fmtAmount
 import com.shanji.app.data.newTx
 import com.shanji.app.data.round2
 import com.shanji.app.data.toLocalDateTime
+import com.shanji.app.ui.common.ChipGrid
+import com.shanji.app.ui.common.ChipRow
+import com.shanji.app.ui.common.PillChip
 import com.shanji.app.ui.theme.ChipGray
 import com.shanji.app.ui.theme.Primary
 import com.shanji.app.ui.theme.Red
@@ -136,13 +140,24 @@ fun RecordSheet(
     val startType = editing?.type
         ?: presetFromTx?.type?.takeIf { it != "adjust" }
         ?: initialType
-    // 起手分类：编辑值 > 上一笔模板 > AI/截图预填（中文标签也转 key）> 兜底 other
+    // 是否带着 AI/截图预填进来的（区别于用户手点"记一笔"）
+    // 用来区分"A-01 兜底"与"手动默认值"两种场景，见下面的分类兜底
+    val hasAiPreset = presetFromTx == null && (presetAmount != null || presetMerchant.isNotBlank())
+    // 起手分类：编辑值 > 上一笔模板 > AI/截图预填（中文标签也转 key）> 兜底
     val startCategory = editing?.category
         ?: presetFromTx?.category
         // D8：预填不再「认不出就丢弃」——key/中文标签都转换（餐饮→dining），认不出才回退
         ?: com.shanji.app.data.normalizeCatKey(presetCategory)
-        // A-01：兜底从 dining 改 other——截图识别不出分类时不再把整本账钉死成"餐饮"
-        ?: "other"
+        // v1.22：兜底分两种，原来一刀切成 other 是过度修正——
+        // · AI/截图预填但没给出可用分类 → other（A-01：别把整本账钉成"餐饮"，且 catConfirmed
+        //   本来就是 false，不会写进规则库污染学习）；
+        // · 纯手动新记一笔（没有预填）→ dining。餐饮是最高频分类，原来也默认它；
+        //   改成 other 的副作用是"用户不点分类直接保存 → 账全进其他"，反而制造更多待归类。
+        ?: when {
+            hasAiPreset -> "other"
+            startType == "income" -> "in_salary"
+            else -> "dining"
+        }
 
     var type by remember { mutableStateOf(startType) }
     var amountText by remember {
@@ -168,6 +183,14 @@ fun RecordSheet(
         mutableStateOf(
             editing != null || presetFromTx != null ||
                 com.shanji.app.data.normalizeCatKey(presetCategory) != null
+        )
+    }
+    // N3 留痕：AI 这次给出的分类建议（用户最后可能改掉，所以必须单独留一份）。
+    // 来源只有两条路：AI/截图预填带进来的分类，或下方「一句话记账」解析出的分类；
+    // 本地规则兜底、重复上一笔、纯手动都不算 AI 建议 → 保持 null，保存时不记。
+    var aiSuggestedCategory by remember {
+        mutableStateOf<String?>(
+            if (hasAiPreset) com.shanji.app.data.normalizeCatKey(presetCategory) else null
         )
     }
     var note by remember { mutableStateOf(editing?.note?.removePrefix("备注：") ?: "") }
@@ -295,6 +318,11 @@ fun RecordSheet(
             runCatching { AiClient.parse(ctx, text, rules = rules) }
                 .onSuccess { p ->
                     amountText = fmtAmount(p.amount)
+                    // 时间回填（v1.21）：AI 说了日期/时刻才改。必须放在分类预测之前——
+                    // CategoryLearner 的时段规则读的是 dateTime.hour，先落时间才能按正确的时段猜分类。
+                    // 这句话没提时间时 p.date/p.time 都是空串，函数返回 null，用户原来的选择原样保留。
+                    val aiTime = resolveAiDateTime(p.date, p.time, dateTime)
+                    if (aiTime != null) dateTime = aiTime
                     if (p.merchant.isNotBlank()) merchant = p.merchant
                     // A19：先落类型——收入/支出分类集不同，类型是"这个分类合不合法"的判断依据
                     if (p.type == "income") type = "income"
@@ -308,6 +336,9 @@ fun RecordSheet(
                         ?.takeIf { Categories.isIncomeKey(it) == (type == "income") }
                     // 收入类型下不拿支出规则去压 AI 给的收入分类，否则「工资」会被 learned 挤成 in_other
                     val picked = if (type == "income") aiCat else (learned ?: aiCat)
+                    // N3 留痕：记 **AI 原始建议**（aiCat），不是被本地规则覆盖后的 picked——
+                    // 否则"AI 说餐饮、用户自己的规则把它改成购物"会被记成 AI 采纳，准确率虚高。
+                    aiSuggestedCategory = aiCat
                     // 无论走哪条路径落地都按类型对齐，避免收入账单挂着支出分类
                     category = alignCategoryToType(type, picked ?: category)
                     // AI/规则给了分类 = 可信来源，允许写规则库；纯兜底的 other 不写（A-01）
@@ -315,7 +346,28 @@ fun RecordSheet(
                     if (p.note.isNotBlank()) note = p.note
                     nlText = ""; nlParsing = false
                 }
-                .onFailure { nlError = it.message ?: "没听懂这句话，换个说法试试"; nlParsing = false }
+                .onFailure { e ->
+                    // T-5：AI 不可用（断网/额度超限/超时）时用本地规则兜底，至少把金额、类型、分类填上，
+                    // 别让用户对着"没听懂"再手打一遍。LocalParser 连金额都解析不出才真的认输。
+                    val local = com.shanji.app.data.LocalParser.parse(text)
+                    if (local != null) {
+                        amountText = fmtAmount(local.amount)
+                        // 没提时间时 date/time 都是 null → resolveAiDateTime 返回 null，用户原来的时间原样保留
+                        val aiTime = resolveAiDateTime(
+                            local.date?.toString() ?: "", local.time?.toString() ?: "", dateTime
+                        )
+                        if (aiTime != null) dateTime = aiTime
+                        if (local.merchant.isNotBlank()) merchant = local.merchant
+                        type = local.type
+                        category = com.shanji.app.data.alignCategoryToType(local.type, local.category)
+                        // 本地规则只是兜底：不写进学习库，避免"猜错一次→永久记住"
+                        catConfirmed = false
+                        nlError = "AI 不可用，已用本地规则填入，请核对金额和分类"
+                    } else {
+                        nlError = e.message ?: "没听懂这句话，换个说法试试"
+                    }
+                    nlParsing = false
+                }
         }
     }
 
@@ -389,25 +441,11 @@ fun RecordSheet(
                     placeholder = { Text("一句话记账，如：午饭 15 块") },
                     singleLine = true,
                     enabled = !nlParsing,
-                    leadingIcon = {
-                        IconButton(
-                            onClick = { doParse(nlText) },
-                            enabled = nlText.isNotBlank() && !nlParsing
-                        ) {
-                            if (nlParsing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = Primary
-                                )
-                            } else {
-                                Icon(Icons.AutoMirrored.Filled.Send, "AI 解析", tint = Primary)
-                            }
-                        }
-                    },
+                    // v1.22：麦克风在左、发送在右。原来发送在输入框左侧、麦克风在右侧，
+                    // 和「右边是动作」的通用预期相反（实测会误点右侧的麦克风）。
                     // 语音记账：点一下说话，识别出的句子自动走 AI 解析回填；
                     // 「识别中」期间点击无效（宽限期，防止丢掉已识别的结果）
-                    trailingIcon = {
+                    leadingIcon = {
                         IconButton(
                             onClick = {
                                 if (voiceProcessing) return@IconButton
@@ -436,8 +474,48 @@ fun RecordSheet(
                             )
                         }
                     },
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { doParse(nlText) },
+                            enabled = nlText.isNotBlank() && !nlParsing
+                        ) {
+                            if (nlParsing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Primary
+                                )
+                            } else {
+                                Icon(Icons.AutoMirrored.Filled.Send, "AI 解析", tint = Primary)
+                            }
+                        }
+                    },
                     isError = nlError != null,
-                    supportingText = nlError?.let { { Text(it, color = Red) } },
+                    // v1.22：失败文案右侧给「重试」——doParse 失败时不清空输入框（见其 onFailure），
+                    // 直接点重试重发同一句话即可，不用手动删字再打一遍。
+                    supportingText = nlError?.let { msg ->
+                        {
+                            // 48dp 触控高：错误文案常换行，heightIn 让行高跟着长，不裁字
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(msg, color = Red, modifier = Modifier.weight(1f))
+                                // 没有正文可重发（例如麦克风权限提示）时不摆一个点不动的"重试"
+                                if (nlText.isNotBlank()) {
+                                    Text(
+                                        "重试",
+                                        color = Primary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clickable(enabled = !nlParsing) { doParse(nlText) }
+                                            // 上下各 16dp + 一行 16dp = 48dp 触控区
+                                            .padding(horizontal = 12.dp, vertical = 16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    },
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Primary),
                     modifier = Modifier.fillMaxWidth()
@@ -494,17 +572,8 @@ fun RecordSheet(
                     "今天" to today
                 ).forEach { (label, date) ->
                     val selected = selDate == date
-                    Text(
-                        label, fontSize = 13.sp,
-                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .background(
-                                if (selected) Primary else MaterialTheme.colorScheme.surfaceVariant,
-                                RoundedCornerShape(999.dp)
-                            )
-                            .clickable { dateTime = date.atTime(dateTime.hour, dateTime.minute) }
-                            .padding(horizontal = 14.dp, vertical = 7.dp)
-                    )
+                    // v1.22：统一胶囊（原来手写 Text+background+padding，触控高约 27dp）
+                    PillChip(label, selected) { dateTime = date.atTime(dateTime.hour, dateTime.minute) }
                     Spacer(Modifier.width(8.dp))
                 }
                 Spacer(Modifier.weight(1f))
@@ -539,20 +608,15 @@ fun RecordSheet(
             if (type != "transfer") {
                 Text("分类", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(8.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // A19：按类型取分类集——收入渲染工资/奖金/兼职…（key 带 in_ 前缀），支出仍是原来 8 个
-                    Categories.forType(type).forEach { c ->
-                        val selected = c.key == category
-                        Text(
-                            c.label, fontSize = 13.sp,
-                            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .background(if (selected) Primary else MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(999.dp))
-                                .clickable { category = c.key; catTouched = true; catConfirmed = true }
-                                .padding(horizontal = 14.dp, vertical = 7.dp)
-                        )
-                    }
-                }
+                val cats = Categories.forType(type)
+                // v1.22：4 列等宽网格。原来用 FlowRow 会排成 6+2，第二行只两个、右侧空一片；
+                // 换成网格后 8 个分类刚好两行、两行都撑满、左右边缘对齐
+                ChipGrid(
+                    options = cats, columns = 4,
+                    selected = cats.firstOrNull { it.key == category },
+                    label = { it.label },
+                    onSelect = { category = it.key; catTouched = true; catConfirmed = true }
+                )
                 Spacer(Modifier.height(14.dp))
             }
 
@@ -678,6 +742,20 @@ fun RecordSheet(
                                     toAccountId = if (type == "transfer") toAccountId else "",
                                     fee = fee
                                 ).also { store.update(it) }
+                            }
+                            // N3 留痕：AI/截图给过分类建议的新增账单，保存后记一条（建议 → 最终）。
+                            // 必须落在保存之后：用户中途改过分类，记下的才是"AI 说 X、最终 Y"，
+                            // accepted 由 SuggestionStore 按 建议 == 最终 自动算。
+                            // 编辑已有账单不记（没有新建议可对照）；转账本来就没有分类建议。
+                            if (editing == null && type != "transfer" && !aiSuggestedCategory.isNullOrBlank()) {
+                                // 用应用级 scope：下一行就是 onDismiss()，弹层的 rememberCoroutineScope
+                                // 会随组合销毁被取消，留痕会丢（用 recordAsync 而不是 scope.launch）
+                                com.shanji.app.data.SuggestionStore.recordAsync(
+                                    ctx, finalMerchant, amount, aiSuggestedCategory!!, finalCat,
+                                    // source=share 是分享截图进来（走视觉识别），其余是 AI 一句话解析
+                                    source = if (source == "share") "vision" else "parse",
+                                    txId = savedTx.id
+                                )
                             }
                             // 刚越过预算 → Toast 提醒
                             val totalBudget = com.shanji.app.data.AppStore.budgets.total()
@@ -820,22 +898,56 @@ private fun AccountPicker(
 ) {
     Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Spacer(Modifier.height(8.dp))
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        accounts.forEach { acc ->
-            val selected = acc.id == selectedId
-            Text(
-                acc.name, fontSize = 13.sp,
-                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .background(
-                        if (selected) Primary else MaterialTheme.colorScheme.surfaceVariant,
-                        RoundedCornerShape(999.dp)
-                    )
-                    .clickable { onSelect(acc.id) }
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
-            )
-        }
+    // v1.22：走共用 ChipRow（原来手写 FlowRow，行间距 0、触控只有 ~27dp）
+    ChipRow(
+        options = accounts,
+        selected = accounts.firstOrNull { it.id == selectedId },
+        label = { it.name },
+        onSelect = { onSelect(it.id) }
+    )
+}
+
+/**
+ * 把 AI 解析出的 date/time 落到记账弹层的时间上（v1.21：AI 能识别时间）。
+ *
+ * 契约来自服务端 `ParseResult.date/time`，两个都是**空串表示"这句话没提"**，不是 null：
+ * - 都为空格 → 返回 null，调用方必须保留用户当前选择（**绝不改成"现在"**，那会把账记到错日子）
+ * - 只有 date → 用这个日期 + 沿用当前时分（用户没提几点，说明他不在意具体时刻）
+ * - 只有 time → 表示"今天那个点"，日期取今天
+ * - 都有 → 组合
+ *
+ * 服务端已经校验过一遍，这里再校验一次：客户端不能假设服务端永远是对的
+ * （老版本服务端、中间代理改写、字段被截断都可能让脏值进来）。
+ * date 非空但解析不出来或超出 [今天-2年, 明天] → 整条丢弃（连 time 一起丢），
+ * 因为"日期是错的、时刻是对的"这种半对状态比全错更难让用户发现。
+ */
+internal fun resolveAiDateTime(date: String, time: String, current: LocalDateTime): LocalDateTime? {
+    val d0 = date.trim()
+    val t0 = time.trim()
+    if (d0.isEmpty() && t0.isEmpty()) return null
+
+    val today = LocalDate.now()
+    val parsedDate: LocalDate?
+    if (d0.isEmpty()) {
+        parsedDate = null
+    } else {
+        parsedDate = runCatching { LocalDate.parse(d0) }.getOrNull()
+            // 未来放宽到 1 个月（预交下月房租/年费是正常记账），与服务端 normalizeParseDate 一致
+            ?.takeIf { !it.isBefore(today.minusDays(730)) && !it.isAfter(today.plusDays(31)) }
+        if (parsedDate == null) return null   // 日期脏 → 整条丢弃，不做"半对"的落库
     }
+
+    val parsedTime = Regex("^(\\d{1,2}):(\\d{2})$").find(t0)?.let { m ->
+        val h = m.groupValues[1].toIntOrNull()
+        val mi = m.groupValues[2].toIntOrNull()
+        if (h != null && mi != null && h <= 23 && mi <= 59) h to mi else null
+    }
+
+    // 只给了日期且日期合法：沿用当前时分；只给了时刻：用今天
+    val day = parsedDate ?: today
+    val hour = parsedTime?.first ?: current.hour
+    val minute = parsedTime?.second ?: current.minute
+    return day.atTime(hour, minute)
 }
 
 /**

@@ -79,10 +79,12 @@ class ShareCaptureActivity : ComponentActivity() {
         var aiState by remember { mutableStateOf(AiState.OFF) }
         var aiResult by remember { mutableStateOf<AiResult?>(null) }
         var manualOverride by remember { mutableStateOf(false) }
+        // T-5：识别失败不能只给一句 Toast——用户可能只是网络抖了一下，给一次「重试」的机会
+        var aiRetryTick by remember { mutableStateOf(0) }
 
         // 带截图 → 走服务器 /api/ai/vision 识别（key 在服务端，端上零配置）
         val useAi = savedShot != null && !manualOverride
-        LaunchedEffect(savedShot, manualOverride) {
+        LaunchedEffect(savedShot, manualOverride, aiRetryTick) {
             if (!useAi || aiState == AiState.DONE || aiState == AiState.LOADING) return@LaunchedEffect
             aiState = AiState.LOADING
             aiResult = runCatching {
@@ -160,9 +162,9 @@ class ShareCaptureActivity : ComponentActivity() {
                 }
                 else -> {
                     if (aiState == AiState.FAILED) {
-                        Text(
-                            "AI 识别失败，已切换为手动填写",
-                            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        com.shanji.app.ui.common.AiFailBanner(
+                            message = "AI 识别失败，已切换为手动填写",
+                            onRetry = { aiRetryTick++ },
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                         )
                     }

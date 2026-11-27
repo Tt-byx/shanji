@@ -38,6 +38,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,7 +55,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.shanji.app.data.AppStore
 import com.shanji.app.ui.AccountsScreen
+import com.shanji.app.ui.AiMemoryScreen
 import com.shanji.app.ui.AppSnack
+import com.shanji.app.ui.AiTxDraft
 import com.shanji.app.ui.BulkClassifyScreen
 import com.shanji.app.ui.CalendarScreen
 import com.shanji.app.ui.ChatScreen
@@ -66,6 +69,7 @@ import com.shanji.app.ui.RecordSheet
 import com.shanji.app.ui.RecurringScreen
 import com.shanji.app.ui.SearchScreen
 import com.shanji.app.ui.StatsScreen
+import com.shanji.app.ui.nav.AiMemoryRoute
 import com.shanji.app.ui.nav.BulkClassifyRoute
 import com.shanji.app.ui.nav.CalendarRoute
 import com.shanji.app.ui.nav.DuplicateRoute
@@ -77,6 +81,8 @@ import com.shanji.app.ui.nav.TabRoute
 import com.shanji.app.ui.nav.navigateToTab
 import com.shanji.app.ui.nav.tabRouteOrNull
 import com.shanji.app.ui.theme.Primary
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.shanji.app.ui.theme.ShanJiTheme
 
 /** 通知深链请求：id 每次自增，即使目标页相同也能触发 Compose 侧跳转 */
@@ -161,6 +167,8 @@ fun MainApp(nav: State<NavReq>) {
     val navController = rememberNavController()
     // 自动同步 / 撤销恢复都要 Context（前者要登录态与网络，后者要读 SharedPreferences 快照）
     val ctx = androidx.compose.ui.platform.LocalContext.current
+    // C-1 队列续开用：ModalBottomSheet 的关闭动画需要一帧以上，同一帧里 false→true 会把弹层卡死
+    val uiScope = rememberCoroutineScope()
 
     // ---- 全局弹层（RecordSheet）的驱动 state：v1.20 的机制原样保留 ----
     // 为什么不改成路由：弹层要能盖在任意页面（首页/搜索结果/AI 溯源/账户转账）上，
@@ -174,6 +182,9 @@ fun MainApp(nav: State<NavReq>) {
     var chatPresetCategory by remember { mutableStateOf("") }
     // 首页「记一笔」继承浏览月份的时间预填（当前月 = null → 用现在）
     var chatPresetDateTime by remember { mutableStateOf<java.time.LocalDateTime?>(null) }
+    // C-1：AI 一次说「记两笔」时，弹层一次只能填一笔——其余排进队列，
+    // 用户保存/关掉当前这笔后自动弹下一笔。原来只执行第一笔，第二笔被静默丢弃。
+    var chatPresetQueue by remember { mutableStateOf<List<AiTxDraft>>(emptyList()) }
 
     // 首页浏览月份（H6）：仍然挂在 NavHost 外层（MainApp 作用域）。
     // NavHost 的 saveState 确实能把 Home 目的地内部的 rememberSaveable 存回去，但这个值在 v1.20
@@ -353,18 +364,24 @@ fun MainApp(nav: State<NavReq>) {
                 }
                 composable<TabRoute.Chat> {
                     ChatScreen(
-                        onAddTx = { amount, merchant, cat, type ->
-                            // 对话里说「记一笔」→ 打开记账弹层预填
-                            chatPresetAmount = amount
-                            chatPresetMerchant = merchant
-                            chatPresetCategory = cat
-                            chatPresetDateTime = null // AI 记账按「现在」，不继承浏览月份
-                            editingId = null
-                            recordType = type
-                            showRecord = true
-                            // v1.20 这里额外做过 screen = "home"（记完回首屏看明细），
-                            // 换成导航后同一件事走底栏同一套切 Tab 逻辑
-                            navController.navigateToTab(TabRoute.Home)
+                        viewYm = viewYm,
+                        onAddTx = { drafts ->
+                            // 对话里说「记一笔」→ 打开记账弹层逐笔确认；
+                            // C-1：多笔时第一笔先进弹层，其余排队（见 chatPresetQueue）
+                            val first = drafts.firstOrNull()
+                            if (first != null) {
+                                chatPresetAmount = first.amount
+                                chatPresetMerchant = first.merchant
+                                chatPresetCategory = first.category
+                                chatPresetDateTime = null // AI 记账按「现在」，不继承浏览月份
+                                chatPresetQueue = drafts.drop(1)
+                                editingId = null
+                                recordType = first.type
+                                showRecord = true
+                                // v1.20 这里额外做过 screen = "home"（记完回首屏看明细），
+                                // 换成导航后同一件事走底栏同一套切 Tab 逻辑
+                                navController.navigateToTab(TabRoute.Home)
+                            }
                         },
                         // 溯源明细点一笔 → 直接进编辑弹层
                         onEditTx = { id -> editingId = id; showRecord = true }
@@ -378,7 +395,9 @@ fun MainApp(nav: State<NavReq>) {
                 composable<TabRoute.Profile> {
                     ProfileScreen(
                         onRecurring = { navController.navigate(RecurringRoute) },
-                        onLogin = { navController.navigate(LoginRoute) }
+                        onLogin = { navController.navigate(LoginRoute) },
+                        // v1.22 T-3：我的 → AI 助手 →「我教过它什么」
+                        onAiMemory = { navController.navigate(AiMemoryRoute) }
                     )
                 }
 
@@ -404,6 +423,10 @@ fun MainApp(nav: State<NavReq>) {
                         // 登录成功回「我的」= 栈里下面那个父页面，popBackStack 就是统一语义
                         onLoggedIn = { navController.popBackStack() }
                     )
+                }
+                // v1.22 T-3：AI 记忆管理页（子页面，返回回「我的」）
+                composable<AiMemoryRoute> {
+                    AiMemoryScreen(onBack = { navController.popBackStack() })
                 }
 
                 // ---------------- v1.21 新功能页 ----------------
@@ -436,6 +459,23 @@ fun MainApp(nav: State<NavReq>) {
                 showRecord = false; editingId = null; recordType = "expense"
                 chatPresetAmount = null; chatPresetMerchant = ""; chatPresetCategory = ""
                 chatPresetDateTime = null
+                // C-1：还有排队的 AI 账单就接着弹下一笔。
+                // 必须等当前弹层的关闭动画走完（≈300ms）再置 true——同一帧先 false 再 true，
+                // ModalBottomSheet 会停在"要关又被要求开"的中间态，实测直接把主线程卡住。
+                val next = chatPresetQueue.firstOrNull()
+                if (next != null) {
+                    chatPresetQueue = chatPresetQueue.drop(1)
+                    uiScope.launch {
+                        delay(400)
+                        chatPresetAmount = next.amount
+                        chatPresetMerchant = next.merchant
+                        chatPresetCategory = next.category
+                        chatPresetDateTime = null
+                        recordType = next.type
+                        editingId = null
+                        showRecord = true
+                    }
+                }
             }
         )
     }

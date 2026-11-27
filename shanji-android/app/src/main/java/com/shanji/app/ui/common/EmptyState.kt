@@ -56,15 +56,24 @@ import androidx.compose.ui.unit.sp
 fun EmptyState(
     title: String,
     hint: String? = null,
+    /**
+     * 是否画顶部那个"空盒子"图标。
+     * v1.22：卡片内空态（例如统计页「本月画像」）关掉它——卡片本身已经有标题栏和 14dp 内边距，
+     * 再叠一个 36dp 的淡灰空盒子，整块会显得空落落的、留白比内容还多。
+     * 整页空态（没有账单、没有搜索结果）保留，那时它起的是"占位说明"的作用。
+     */
+    glyph: Boolean = true,
     action: (@Composable () -> Unit)? = null
 ) {
     Column(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        EmptyGlyph()
-        Spacer(Modifier.height(10.dp))
+        if (glyph) {
+            EmptyGlyph()
+            Spacer(Modifier.height(8.dp))
+        }
         Text(
             title,
             fontSize = 14.sp,
@@ -83,7 +92,7 @@ fun EmptyState(
             )
         }
         if (action != null) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             action()
         }
     }

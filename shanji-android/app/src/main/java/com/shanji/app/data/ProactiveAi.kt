@@ -161,7 +161,8 @@ object ProactiveAi {
         val ok = notify(
             context, ID_WEEKLY, "上周账单周报",
             (ai ?: fallbackWeekly(cur, prev, diff, top)).trim(),
-            nav = "chat"
+            nav = "chat",
+            aiGenerated = ai != null
         )
         if (ok) p.edit().putString("lastWeekly", today).apply()
     }
@@ -223,7 +224,8 @@ object ProactiveAi {
                 val ok = notify(
                     context, ID_OVER_TOTAL, "⚠ 本月总预算已超 ¥${fmtAmount(over)}",
                     (ai ?: "已花 ¥${fmtAmount(monthSpent)} / 预算 ¥${fmtAmount(totalBudget)}，先停一停非必要支出。").trim(),
-                    nav = "stats"   // 档零#11：超支通知点开直达统计页明细
+                    nav = "stats",   // 档零#11：超支通知点开直达统计页明细
+                    aiGenerated = ai != null
                 )
                 if (ok) p.edit().putString("over_total", ymKey).apply()
             }
@@ -236,7 +238,8 @@ object ProactiveAi {
                 val ok = notify(
                     context, ID_CAT_BASE + catIdx, "⚠ ${label}超支 ¥${fmtAmount(catOver)}",
                     (ai ?: "已花 ¥${fmtAmount(spent)} / 预算 ¥${fmtAmount(b.amount)}，${label}这月得收着点。").trim(),
-                    nav = "stats"   // 档零#11：直达统计页
+                    nav = "stats",   // 档零#11：直达统计页
+                    aiGenerated = ai != null
                 )
                 if (ok) p.edit().putString("over_${b.category}", ymKey).apply()
             }
@@ -310,7 +313,14 @@ object ProactiveAi {
     /* ---------------- 通知 ---------------- */
 
     /** @return true=通知真的发出去了（调用方据此决定要不要写 marker） */
-    private fun notify(context: Context, id: Int, title: String, text: String, nav: String? = null): Boolean {
+    private fun notify(
+        context: Context,
+        id: Int,
+        title: String,
+        text: String,
+        nav: String? = null,
+        aiGenerated: Boolean = false
+    ): Boolean {
         if (!enabled(context)) return false
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -333,9 +343,14 @@ object ProactiveAi {
         )
         val n = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_shanji)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            // T-1：AI 生成内容必须可识别——标题前缀 + 正文脚注同时给，锁屏只看到标题时也能分辨
+            .setContentTitle(if (aiGenerated) "AI 生成｜$title" else title)
+            .setContentText(if (aiGenerated) "$text · AI 生成" else text)
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(
+                    if (aiGenerated) "$text\n\n（AI 生成 · 依据本地账本）" else text
+                )
+            )
             .setContentIntent(pi)
             .setAutoCancel(true)
             .build()

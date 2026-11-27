@@ -57,6 +57,7 @@ import com.shanji.app.data.net.AiDupCand
 import com.shanji.app.data.net.AiDupVerdict
 import com.shanji.app.data.round2
 import com.shanji.app.data.toLocalDateTime
+import com.shanji.app.ui.common.AiFailBanner
 import com.shanji.app.ui.theme.Amber
 import com.shanji.app.ui.theme.Primary
 import com.shanji.app.ui.theme.Red
@@ -240,10 +241,9 @@ fun DuplicateScreen(onBack: () -> Unit, onEdit: (String) -> Unit) {
 
             // ---- AI 复核结果/失败提示（一行，不占版面也不阻塞）----
             when (aiState) {
-                AiReviewState.Failed -> Text(
-                    "AI 复核失败（网络或服务不可用），以上是本地规则结果。",
-                    fontSize = 12.sp, color = Amber,
-                    modifier = Modifier.padding(top = 6.dp)
+                AiReviewState.Failed -> AiFailBanner(
+                    message = "AI 复核失败，以上是本地规则结果",
+                    onRetry = { runAiReview() }
                 )
                 AiReviewState.Done -> {
                     val degradedHint =
