@@ -709,7 +709,7 @@ private fun MiniAction(text: String, onClick: () -> Unit) {
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text, fontSize = 12.sp, color = Primary,
+            text, fontSize = 12.sp, color = Primary, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             modifier = Modifier
                 .background(PrimarySoft, RoundedCornerShape(999.dp))
                 .padding(horizontal = 14.dp, vertical = 7.dp)

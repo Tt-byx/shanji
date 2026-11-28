@@ -46,6 +46,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.SyncManager
+import com.shanji.app.ui.common.ButtonLabel
 import com.shanji.app.ui.theme.Primary
 import com.shanji.app.ui.theme.Red
 import kotlinx.coroutines.launch
@@ -194,7 +195,7 @@ fun LoginScreen(onBack: () -> Unit, onLoggedIn: () -> Unit) {
             colors = ButtonDefaults.buttonColors(containerColor = Primary),
             modifier = Modifier.fillMaxWidth().height(52.dp)
         ) {
-            Text(if (busy) "请稍候…" else if (mode == "login") "登录" else "注册并登录", fontSize = 16.sp)
+            ButtonLabel(if (busy) "请稍候…" else if (mode == "login") "登录" else "注册并登录")
         }
     }
 }

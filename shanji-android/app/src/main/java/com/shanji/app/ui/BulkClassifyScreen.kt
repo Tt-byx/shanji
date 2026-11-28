@@ -71,6 +71,7 @@ import com.shanji.app.data.fmtAmount
 import com.shanji.app.data.net.AiClassifyItem
 import com.shanji.app.data.normalizeCatKey
 import com.shanji.app.ui.theme.Amber
+import com.shanji.app.ui.common.ButtonLabel
 import com.shanji.app.ui.theme.Primary
 import com.shanji.app.ui.theme.Red
 import kotlinx.coroutines.CancellationException
@@ -557,10 +558,7 @@ fun BulkClassifyScreen(onBack: () -> Unit, onApplied: (Int) -> Unit) {
                 ),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
             ) {
-                Text(
-                    if (kept.isEmpty()) "没有可应用的（都关了采纳）" else "应用 ${kept.size} 笔",
-                    fontSize = 16.sp, fontWeight = FontWeight.Medium
-                )
+                ButtonLabel(if (kept.isEmpty()) "没有可应用的（都关了采纳）" else "应用 ${kept.size} 笔")
             }
         } else {
             // 没勾任何账单时按钮置灰，但不能让用户猜「为什么点不动」→ 在按钮上方给一句原因

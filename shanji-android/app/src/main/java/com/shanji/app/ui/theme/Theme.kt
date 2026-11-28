@@ -2,11 +2,15 @@ package com.shanji.app.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 
 // Apple HIG 语义色板：灰阶分层（grouped background + separator）+ iOS 强调蓝，
 // 语义色用系统色（systemRed/Green/Orange），分类色见 Model.kt Categories
@@ -57,8 +61,39 @@ private val DarkScheme = darkColorScheme(
     error = Color(0xFFFF453A)
 )
 
-/** 外观三态：跟随系统 / 浅色 / 深色，存 SharedPreferences（Snapshot state 驱动重组） */
-object ThemeMode {
+/**
+ * 全站字体度量（v1.22.2 UI 收口）。
+ *
+ * Compose Text 默认 `includeFontPadding = true`，会按西文字体的 ascent/descent 在文字上下
+ * 各留一块不等高的空白；中文/数字混排时视觉上就是"文字没有垂直居中"（按钮、chip 尤其明显）。
+ * 这里统一关掉，让每行文字的实际高度 = 字体本身，Material3 Button/TextButton/SegmentedButton
+ * 的 Row 居中才真正对得上。这是 Android 官方推荐做法（Compose 1.6+ 新项目默认也是 false）。
+ */
+@OptIn(ExperimentalTextApi::class)
+private fun TextStyle.tightVertical(): TextStyle =
+    copy(platformStyle = PlatformTextStyle(includeFontPadding = false))
+
+private val AppTypography: Typography = Typography().let { t ->
+    Typography(
+        displayLarge = t.displayLarge.tightVertical(),
+        displayMedium = t.displayMedium.tightVertical(),
+        displaySmall = t.displaySmall.tightVertical(),
+        headlineLarge = t.headlineLarge.tightVertical(),
+        headlineMedium = t.headlineMedium.tightVertical(),
+        headlineSmall = t.headlineSmall.tightVertical(),
+        titleLarge = t.titleLarge.tightVertical(),
+        titleMedium = t.titleMedium.tightVertical(),
+        titleSmall = t.titleSmall.tightVertical(),
+        bodyLarge = t.bodyLarge.tightVertical(),
+        bodyMedium = t.bodyMedium.tightVertical(),
+        bodySmall = t.bodySmall.tightVertical(),
+        labelLarge = t.labelLarge.tightVertical(),
+        labelMedium = t.labelMedium.tightVertical(),
+        labelSmall = t.labelSmall.tightVertical()
+    )
+}
+
+/** 外观三态：跟随系统 / 浅色 / 深色，存 SharedPreferences（Snapshot state 驱动重组） */object ThemeMode {
     const val PREFS = "shanji_theme"
     const val SYSTEM = "system"
     const val LIGHT = "light"
@@ -92,7 +127,7 @@ fun ShanJiTheme(content: @Composable () -> Unit) {
     }
     MaterialTheme(
         colorScheme = if (dark) DarkScheme else LightScheme,
-        typography = MaterialTheme.typography,
+        typography = AppTypography,
         content = content
     )
 }

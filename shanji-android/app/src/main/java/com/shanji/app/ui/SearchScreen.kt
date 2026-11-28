@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -506,7 +507,7 @@ private fun PillButton(
                 )
                 Spacer(Modifier.width(6.dp))
             }
-            Text(label, fontSize = 13.sp, color = fg, fontWeight = FontWeight.Medium)
+            Text(label, fontSize = 13.sp, color = fg, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
         }
     }
 }

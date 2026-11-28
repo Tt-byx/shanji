@@ -4,18 +4,25 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -37,13 +44,14 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
@@ -62,6 +71,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -80,6 +90,8 @@ import com.shanji.app.data.fmtAmount
 import com.shanji.app.data.newTx
 import com.shanji.app.data.round2
 import com.shanji.app.data.toLocalDateTime
+import com.shanji.app.ui.common.ButtonLabel
+import com.shanji.app.ui.common.ChipFlow
 import com.shanji.app.ui.common.ChipGrid
 import com.shanji.app.ui.common.ChipRow
 import com.shanji.app.ui.common.PillChip
@@ -91,6 +103,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
+import kotlin.math.abs
 
 /**
  * 记账表单（新增 + 编辑共用）。
@@ -798,52 +811,147 @@ fun RecordSheet(
                 colors = ButtonDefaults.buttonColors(containerColor = Primary),
                 modifier = Modifier.fillMaxWidth().height(52.dp)
             ) {
-                Text(if (editing == null) "保存这笔账单" else "保存修改", fontSize = 16.sp)
+                ButtonLabel(if (editing == null) "保存这笔账单" else "保存修改")
             }
         }
     }
 
-    // 时间单页选择：日历 + 时分同屏，一次确定（替代旧的 日期→下一步→时分 两连击）
+// ---------------- 选择时间（v1.22.2 重做） ----------------
+    // 旧版把 M3 的整张 Calendar + 整面钟盘塞进一个底部弹层，又高又丑、还得在日历和表盘之间来回看。
+    // 新版按「记账只需要改日期 + 时分」的真实场景做成：
+    //   大号预览 → 今天/昨天/前天快捷日期 → 双列时间轮 → 一个大确定按钮。
+    // 日历只在她点「其他日期」时才以 Dialog 打开，不再常驻占半屏。
     if (showTimeSheet) {
-        val dateState = rememberDatePickerState(
-            initialSelectedDateMillis = dateTime.toLocalDate()
-                .atStartOfDay(ZoneId.of("UTC")).toInstant().toEpochMilli()
+        val today = LocalDate.now()
+        var tempDate by remember { mutableStateOf(dateTime.toLocalDate()) }
+        var tempHour by remember { mutableIntStateOf(dateTime.hour) }
+        var tempMinute by remember { mutableIntStateOf(dateTime.minute) }
+        var showDatePicker by remember { mutableStateOf(false) }
+        val quickDates = listOf(
+            "今天" to today,
+            "昨天" to today.minusDays(1),
+            "前天" to today.minusDays(2)
         )
-        val timeState = rememberTimePickerState(
-            initialHour = dateTime.hour, initialMinute = dateTime.minute, is24Hour = true
-        )
+        val isQuickDate = quickDates.any { it.second == tempDate }
+        val weekCn = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")[
+            tempDate.dayOfWeek.value - 1
+        ]
+
         ModalBottomSheet(
             onDismissRequest = { showTimeSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
             Column(
-                Modifier.padding(horizontal = 16.dp).padding(bottom = 20.dp)
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally
+                Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp)
             ) {
-                Text(
-                    "选择时间", fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
-                )
-                DatePicker(state = dateState)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("选择时间", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { showTimeSheet = false }) {
+                        Icon(Icons.Filled.Close, "关闭", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
-                TimePicker(state = timeState)
-                Spacer(Modifier.height(16.dp))
+
+                // 大预览：用户在滚轮里改什么，这里立刻变，不用盯小字
                 Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
+                    Modifier.fillMaxWidth()
+                        .background(com.shanji.app.ui.theme.PrimarySoft, RoundedCornerShape(18.dp))
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = { showTimeSheet = false }) { Text("取消") }
-                    Spacer(Modifier.width(8.dp))
-                    TextButton(onClick = {
-                        val d = dateState.selectedDateMillis?.let {
-                            Instant.ofEpochMilli(it).atZone(ZoneId.of("UTC")).toLocalDate()
-                        } ?: dateTime.toLocalDate()
-                        dateTime = d.atTime(timeState.hour, timeState.minute)
-                        showTimeSheet = false
-                    }) { Text("确定", color = Primary, fontWeight = FontWeight.SemiBold) }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "${tempDate.monthValue}月${tempDate.dayOfMonth}日 · $weekCn",
+                            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            String.format("%02d:%02d", tempHour, tempMinute),
+                            fontSize = 34.sp, fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace, color = Primary
+                        )
+                    }
+                    Icon(Icons.Filled.Schedule, null, tint = Primary.copy(alpha = 0.45f), modifier = Modifier.size(34.dp))
                 }
+                Spacer(Modifier.height(16.dp))
+
+                Text("日期", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                ChipFlow {
+                    quickDates.forEach { (label, date) ->
+                        PillChip(label, tempDate == date) { tempDate = date }
+                    }
+                    // 其他日期：默认折叠成一颗 chip，点开才是完整日历
+                    PillChip(
+                        if (isQuickDate) "其他日期" else "${tempDate.monthValue}月${tempDate.dayOfMonth}日",
+                        !isQuickDate
+                    ) { showDatePicker = true }
+                }
+                Spacer(Modifier.height(16.dp))
+
+                Text("时间", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(18.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    WheelColumn(
+                        values = (0..23).map { String.format("%02d", it) },
+                        initialIndex = tempHour,
+                        onSelected = { tempHour = it },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        ":", fontSize = 26.sp, fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace, color = Primary,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                    WheelColumn(
+                        values = (0..59).map { String.format("%02d", it) },
+                        initialIndex = tempMinute,
+                        onSelected = { tempMinute = it },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(18.dp))
+
+                Button(
+                    onClick = {
+                        dateTime = tempDate.atTime(tempHour, tempMinute)
+                        showTimeSheet = false
+                    },
+                    shape = RoundedCornerShape(26.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Primary),
+                    modifier = Modifier.fillMaxWidth().height(52.dp)
+                ) {
+                    ButtonLabel("确定")
+                }
+            }
+        }
+
+        if (showDatePicker) {
+            val dpState = rememberDatePickerState(
+                initialSelectedDateMillis = tempDate.atStartOfDay(ZoneId.of("UTC"))
+                    .toInstant().toEpochMilli()
+            )
+            DatePickerDialog(
+                onDismissRequest = { showDatePicker = false },
+                confirmButton = {
+                    TextButton(onClick = {
+                        dpState.selectedDateMillis?.let {
+                            tempDate = Instant.ofEpochMilli(it).atZone(ZoneId.of("UTC")).toLocalDate()
+                        }
+                        showDatePicker = false
+                    }) { Text("确定", color = Primary, fontWeight = FontWeight.SemiBold) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDatePicker = false }) { Text("取消") }
+                }
+            ) {
+                DatePicker(state = dpState)
             }
         }
     }
@@ -971,5 +1079,74 @@ internal fun replayUndo(ctx: android.content.Context, store: TxStore, entry: Und
         "txAdd" -> store.remove(target.id)
         "txEdit" -> store.update(target)
         "txDelete" -> store.restore(target.id)
+    }
+}
+
+/**
+ * 单列时间滚轮（小时/分钟各一列）。
+ *
+ * 交互参考了 GitHub 上成熟的 Compose wheel picker 做法（WheelPickerCompose）：
+ * - LazyColumn + 官方 rememberSnapFlingBehavior：松手自动吸附到整项；
+ * - 上下各留 2 个 item 的 contentPadding，让选中项始终停在正中（不需要手算 scrollToItem）；
+ * - 只对可见项改字号/颜色/透明度，不做 3D 旋转——旋转在 220dp 高度里容易让中文字发虚。
+ *
+ * 为什么不用 M3 TimePicker：整面钟盘高度 ~300dp，塞进记账弹层后必须滚动才能看到「确定」；
+ * 双列滚轮 220dp 就能覆盖 24 小时 × 60 分，且和 iOS/微信记账的时间选择手感一致。
+ */
+@Composable
+private fun WheelColumn(
+    values: List<String>,
+    initialIndex: Int,
+    onSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val itemHeight = 44.dp
+    val state = rememberLazyListState(
+        initialFirstVisibleItemIndex = initialIndex.coerceIn(0, values.lastIndex)
+    )
+    val fling = rememberSnapFlingBehavior(lazyListState = state)
+    val selected by remember(values.size) {
+        derivedStateOf {
+            val info = state.layoutInfo
+            val center = (info.viewportStartOffset + info.viewportEndOffset) / 2f
+            val closest = info.visibleItemsInfo.minByOrNull { item ->
+                abs(item.offset + item.size / 2f - center)
+            }
+            (closest?.index ?: state.firstVisibleItemIndex).coerceIn(0, values.lastIndex)
+        }
+    }
+    LaunchedEffect(selected) { onSelected(selected) }
+
+    Box(modifier.height(itemHeight * 5f)) {
+        // 选中高亮条：告诉手指「停在这里就是它」
+        Box(
+            Modifier.align(Alignment.Center)
+                .fillMaxWidth()
+                .height(itemHeight)
+                .background(Primary.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+        )
+        LazyColumn(
+            state = state,
+            flingBehavior = fling,
+            contentPadding = PaddingValues(vertical = itemHeight * 2f),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            items(values.size) { i ->
+                val isSelected = i == selected
+                Text(
+                    text = values[i],
+                    fontSize = if (isSelected) 23.sp else 19.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    textAlign = TextAlign.Center,
+                    color = if (isSelected) Primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .height(itemHeight)
+                        .fillMaxWidth()
+                        .wrapContentHeight(Alignment.CenterVertically)
+                )
+            }
+        }
     }
 }

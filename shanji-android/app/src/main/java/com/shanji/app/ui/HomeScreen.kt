@@ -1,7 +1,7 @@
 package com.shanji.app.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -9,8 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,12 +50,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,7 +66,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -81,6 +80,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 import com.shanji.app.data.Account
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.Categories
@@ -811,97 +811,100 @@ internal fun TxRow(
 }
 
 /**
- * 可拖拽的「记一笔」悬浮球。
+ * 可拖拽的「记一笔」悬浮球（v1.22.2 重做）。
  *
- * 交互契约：
- * - 单击 = 记一笔（继承当前浏览月份）；
- * - 拖动 = 跟手移动，松手后 220ms 动画吸附到最近的左/右边缘，纵向位置按比例保留；
- * - 只吸附左右、不吸顶/底：记账是高频动作，球应当一直在拇指能扫到的区域内。
- *
- * 为什么不用 FloatingActionButton + Modifier.offset：FAB 在 Scaffold 里只能贴固定角落，
- * 而「平面移动 + 松手靠边」需要自己处理拖拽与吸附动画，且拖动时必须临时压过吸附目标。
+ * 这版按 GitHub 上成熟实现（MeFab_Compose 等）的标准组合重写，不再自己手写 awaitEachGesture：
+ * - 拖动用官方 `detectDragGestures`：只有移动超过 touchSlop 才进入拖拽，拖动中逐帧 consume，
+ *   跟手更新 offset（不再经过 animateOffsetAsState，避免真机上"拖不动/追手"）；
+ * - 点击用普通 `clickable`：没有发生拖动时它才会触发；拖动一旦 consume，clickable 自动取消，
+ *   从根上解决「想拖却误开记一笔」；
+ * - 松手后 220ms 动画吸附到最近的左/右边缘，纵向比例用 rememberSaveable 保存；
+ * - 尺寸 64dp（原 56dp）：真机上更好按住，也更容易和列表行区分。
  */
 @Composable
 private fun DraggableAddBall(containerSize: IntSize, onClick: () -> Unit) {
     if (containerSize.width <= 0 || containerSize.height <= 0) return
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
-    val ballPx = with(density) { 56.dp.toPx() }
-    val marginPx = with(density) { 20.dp.toPx() }
-    // 左右侧（0 左 / 1 右）与纵向比例用 rememberSaveable：转屏、Tab 切走再回来都不跳位
-    var side by rememberSaveable { mutableIntStateOf(1) }
-    var yRatio by rememberSaveable { mutableFloatStateOf(0.82f) }
-    var dragPos by remember { mutableStateOf<Offset?>(null) }
-    var dragging by remember { mutableStateOf(false) }
-
+    val scope = rememberCoroutineScope()
+    val ballPx = with(density) { 64.dp.toPx() }
+    val marginPx = with(density) { 16.dp.toPx() }
     val minX = marginPx
     val maxX = (containerSize.width - ballPx - marginPx).coerceAtLeast(minX)
     val minY = marginPx
     val maxY = (containerSize.height - ballPx - marginPx).coerceAtLeast(minY)
-    fun clamp(p: Offset) = Offset(p.x.coerceIn(minX, maxX), p.y.coerceIn(minY, maxY))
 
-    val snapped = Offset(
-        x = if (side == 1) maxX else minX,
-        y = minY + yRatio * (maxY - minY)
-    )
-    // 拖动时直接跟手（0ms），松手后回到吸附位（220ms；与全站转场时长一致）
-    val displayed by animateOffsetAsState(
-        targetValue = dragPos ?: snapped,
-        animationSpec = tween(if (dragging) 0 else 220),
-        label = "add-ball"
-    )
-    val latest by rememberUpdatedState(displayed)
+    var side by rememberSaveable { mutableIntStateOf(1) }   // 0 左 / 1 右
+    var yRatio by rememberSaveable { mutableFloatStateOf(0.82f) }
+    var offset by remember { mutableStateOf(Offset(if (side == 1) maxX else minX, minY + yRatio * (maxY - minY))) }
+    var dragging by remember { mutableStateOf(false) }
+    var snapJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    // 画布尺寸变化（首次布局/转屏）：把球校正在合法范围内，不改变用户选定的边与纵向比例
+    LaunchedEffect(containerSize) {
+        if (!dragging) {
+            offset = Offset(
+                if (side == 1) maxX else minX,
+                minY + yRatio * (maxY - minY)
+            )
+        }
+    }
+
+    fun snapToEdge() {
+        val current = offset
+        val targetSide = if (current.x + ballPx / 2f < containerSize.width / 2f) 0 else 1
+        side = targetSide
+        yRatio = ((current.y - minY) / (maxY - minY)).coerceIn(0f, 1f)
+        val target = Offset(
+            if (targetSide == 1) maxX else minX,
+            minY + yRatio * (maxY - minY)
+        )
+        snapJob?.cancel()
+        snapJob = scope.launch {
+            androidx.compose.animation.core.animate(
+                initialValue = current,
+                targetValue = target,
+                typeConverter = Offset.VectorConverter,
+                animationSpec = tween(220)
+            ) { value, _ -> offset = value }
+        }
+    }
 
     Box(
         modifier = Modifier
-            .offset { IntOffset(displayed.x.roundToInt(), displayed.y.roundToInt()) }
-            .size(56.dp)
-            .shadow(10.dp, CircleShape)
+            .offset { IntOffset(offset.x.roundToInt(), offset.y.roundToInt()) }
+            .size(64.dp)
+            .shadow(12.dp, CircleShape)
             .background(Primary, CircleShape)
-            .semantics { contentDescription = "记一笔" }
             .pointerInput(containerSize) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    // 显式消费按下：球是覆盖在列表上的悬浮层，不消费的话同一次点击会穿透到
-                    // 下面的账单行（实测：点球弹出的是"编辑账单"而不是"记一笔"）。
-                    down.consume()
-                    var moved = 0f
-                    var started = false
-                    var current = latest
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) break
-                        // 未进入拖拽时也消费：否则抬手事件会落到下层列表行，触发它的点击
+                detectDragGestures(
+                    onDragStart = {
+                        snapJob?.cancel()
+                        dragging = true
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    },
+                    onDrag = { change, dragAmount ->
                         change.consume()
-                        val delta = change.positionChange()
-                        moved += delta.getDistance()
-                        if (!started && moved > viewConfiguration.touchSlop) {
-                            started = true
-                            dragging = true
-                            current = dragPos ?: latest
-                            // 长按式触觉：进入拖拽要有「拿起来」的手感
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        }
-                        if (started) {
-                            current = clamp(current + delta)
-                            dragPos = current
-                            change.consume()
-                        }
-                    }
-                    if (!started) {
-                        onClick()
-                    } else {
-                        // 松手：按球心在屏幕哪一侧决定吸附方向；纵向比例保留
-                        side = if (current.x + ballPx / 2 < containerSize.width / 2f) 0 else 1
-                        yRatio = ((current.y - minY) / (maxY - minY)).coerceIn(0f, 1f)
-                        dragPos = null
+                        offset = Offset(
+                            (offset.x + dragAmount.x).coerceIn(minX, maxX),
+                            (offset.y + dragAmount.y).coerceIn(minY, maxY)
+                        )
+                    },
+                    onDragEnd = {
                         dragging = false
+                        snapToEdge()
+                    },
+                    onDragCancel = {
+                        dragging = false
+                        snapToEdge()
                     }
-                }
-            },
+                )
+            }
+            // clickable 必须在 pointerInput 之后：拖动消费了事件，它就不会再触发点击
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = "记一笔" },
         contentAlignment = Alignment.Center
     ) {
-        Icon(Icons.Filled.Add, "记一笔", tint = Color.White, modifier = Modifier.size(26.dp))
+        Icon(Icons.Filled.Add, "记一笔", tint = Color.White, modifier = Modifier.size(30.dp))
     }
 }
