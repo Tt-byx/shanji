@@ -467,6 +467,10 @@ fun ChatScreen(
         it.conversationId == convId && it.status == ChatStreamManager.Status.STREAMING &&
             it.messageId !in stoppedIds
     }
+    // v1.22.1：只有「真的有回复在流」时才需要 100ms 贴底跟随。原来轮询常开，
+    // 键盘弹出/收起时仍在每 100ms 读一次 LazyList 的 layoutInfo，会和输入法动画抢主线程
+    // （真机表现为键盘一动就一顿一顿）。空闲时直接退出，发消息时随 hasStreaming 自动重启。
+    val hasStreaming = snapshots.values.any { it.status == ChatStreamManager.Status.STREAMING }
 
     /**
      * UI#13：停止当前会话正在生成的回复。
@@ -509,7 +513,9 @@ fun ChatScreen(
 
     // 规则2/3/6：贴底跟随轮询（100ms 节流，不逐帧强制 layout；贴底才跟随，
     // 用户上翻后 isAtBottom=false 即停，手势/动画进行中绝不打断）
-    LaunchedEffect(listState) {
+    LaunchedEffect(listState, hasStreaming) {
+        // 空闲（没有流式回复）时不需要跟随：键盘开合、滚动历史都不该触发强制贴底
+        if (!hasStreaming) return@LaunchedEffect
         while (true) {
             delay(100)
             if (!isAtBottom || items.isEmpty()) continue

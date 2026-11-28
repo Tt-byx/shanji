@@ -1,11 +1,14 @@
 package com.shanji.app.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,6 +33,7 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,7 +73,6 @@ import com.shanji.app.data.round2
 import com.shanji.app.data.toLocalDateTime
 import com.shanji.app.ui.common.AiBadge
 import com.shanji.app.ui.common.EmptyState
-import com.shanji.app.ui.common.SectionHeader
 import com.shanji.app.ui.common.SkeletonLines
 import com.shanji.app.ui.theme.Amber
 import com.shanji.app.ui.theme.Green
@@ -266,6 +269,8 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
     // 其中"趋势"维度只有在 [统计] 里给了对比月份时才允许写，所以 stats 必须同时带**上月**数据。
     // 按需生成（进页不自动烧一次 AI 调用），生成过就按月+账单指纹缓存在本机。
     var portrait by remember { mutableStateOf<String?>(null) }
+    // 合并后画像默认收起：用户先看结论与行动，想看「结构/趋势/异常」再展开。
+    var showPortrait by remember { mutableStateOf(false) }
     var portraitLoading by remember { mutableStateOf(false) }
     var portraitError by remember { mutableStateOf<String?>(null) }
     // 指纹覆盖「本月 + 上月」：画像的趋势维度和环比结论都依赖上月数据，只算本月的指纹会漏掉上月改账
@@ -343,6 +348,11 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
         }
     }
 
+    // 展开画像时才真正生成（默认收起 = 不多烧一次 AI）；已有内容/正在生成则不重复触发。
+    androidx.compose.runtime.LaunchedEffect(showPortrait) {
+        if (showPortrait && portrait == null && !portraitLoading) loadPortrait(false)
+    }
+
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
@@ -414,9 +424,12 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
 
         Spacer(Modifier.height(14.dp))
 
-        // 洞察卡：结论应在数据上面（原在分类占比下方）；标题「✨ 本月洞察」+ 重新生成；
-        // 骨架屏加载 → AI 文案淡入，失败降级回规则文案
-        if (!isWeek && (insights.isNotEmpty() || aiLoading || aiError != null)) {
+        // 洞察卡（v1.22.1 合并「本月洞察」+「本月画像」）：
+        // 原来两张卡各调一次 AI、内容都在讲本月消费，用户看到的是两份重复结论。
+        // 现在只保留一张卡：主视图是可点的洞察（要点 + 行动按钮），
+        // 「完整消费画像」（结构/趋势/异常）降级为卡内可展开的一段，默认收起。
+        // 画像能力没丢，但不会和洞察同时糊在屏幕上。
+        if (!isWeek) {
             Card(
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -505,56 +518,54 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
                             }
                         }
                     }
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-        }
 
-        // 本月消费画像卡（N5）：放在洞察卡下方。原来是「上月总结 · 查看」弹窗，
-        // 借的还是通用洞察提示词（服务端已改：monthly_report 走专用画像提示词），
-        // 所以这里换成常驻卡片：能生成、能重新生成、失败可重试，比一个弹窗更经得起反复看。
-        if (!isWeek) {
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(Modifier.fillMaxWidth().padding(14.dp)) {
-                    SectionHeader("🧭 本月画像") {
-                        // 「重新生成」只在已有内容时出现：空态下主按钮在正文里，避免同一件事两个入口
-                        if (portrait != null && !portraitLoading) {
-                            MiniAction("重新生成") { loadPortrait(true) }
-                        }
+                    // ---- 完整消费画像（原「本月画像」卡合并到这里，默认收起）----
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 1.dp)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clickable(role = Role.Button) { showPortrait = !showPortrait },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("完整消费画像", fontSize = 13.sp, color = Primary, modifier = Modifier.weight(1f))
+                        Text(if (showPortrait) "收起 ▴" else "展开 ▾", fontSize = 12.sp, color = Primary)
                     }
-                    // T-1：画像同属 AI 生成内容，标识放标题下方一行，不挤占右侧「重新生成」
-                    AiBadge()
-                    Spacer(Modifier.height(8.dp))
-                    val text = portrait
-                    val err = portraitError
-                    when {
-                        portraitLoading -> SkeletonLines(4)
-                        text != null -> MarkdownText(
-                            // T-2：画像正文同样补链，数字可点开溯源明细
-                            com.shanji.app.data.TraceLinks.ensure(text, txs, ym),
-                            modifier = Modifier.fillMaxWidth(),
-                            onLink = { url -> onTraceUrl(url) }
-                        )
-                        err != null -> {
-                            // T-5：失败态换成统一横幅（原因 + 重试），不再占一整块空态版面
-                            Text("画像没生成出来", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.height(6.dp))
-                            com.shanji.app.ui.common.AiFailBanner(
-                                message = err,
-                                onRetry = { loadPortrait(true) }
-                            )
+                    AnimatedVisibility(
+                        visible = showPortrait,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                            val text = portrait
+                            val err = portraitError
+                            when {
+                                portraitLoading -> SkeletonLines(4)
+                                text != null -> {
+                                    MarkdownText(
+                                        // T-2：画像正文同样补链，数字可点开溯源明细
+                                        com.shanji.app.data.TraceLinks.ensure(text, txs, ym),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onLink = { url -> onTraceUrl(url) }
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                        MiniAction("重新生成") { loadPortrait(true) }
+                                    }
+                                }
+                                err != null -> com.shanji.app.ui.common.AiFailBanner(
+                                    message = err,
+                                    onRetry = { loadPortrait(true) }
+                                )
+                                else -> EmptyState(
+                                    title = "还没有完整画像",
+                                    hint = "按本月支出结构、趋势和预算使用率生成，一次约 3 秒",
+                                    glyph = false,
+                                    action = { MiniAction("生成完整画像") { loadPortrait(false) } }
+                                )
+                            }
                         }
-                        else -> EmptyState(
-                            title = "还没有本月画像",
-                            hint = "按本月支出结构、趋势和预算使用率生成，一次约 3 秒",
-                            glyph = false,
-                            action = { MiniAction("生成本月画像") { loadPortrait(false) } }
-                        )
                     }
                 }
             }

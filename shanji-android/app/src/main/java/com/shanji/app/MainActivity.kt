@@ -6,14 +6,18 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material.icons.Icons
@@ -45,7 +49,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
@@ -161,6 +164,7 @@ private fun parentTabOf(route: Route): TabRoute? = when (route) {
 /** 底部 Tab：路由 + 文案 + 图标（v1.20 这里是 key 字符串，v1.21 换成类型化路由对象） */
 private data class TabItem(val route: TabRoute, val label: String, val icon: ImageVector)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MainApp(nav: State<NavReq>) {
     // NavHost 宿主：返回栈、Tab 的 saveState/restoreState、进程重建后的恢复全由它负责
@@ -287,35 +291,46 @@ fun MainApp(nav: State<NavReq>) {
     // 只有 WindowInsets.ime 变化。此时若底部导航栏和 contentWindowInsets 的底部
     // 空间还留着，会在输入框和键盘之间顶出一大段空隙（真机掉帧外的另一真机问题）。
     // 处理：键盘弹出 → 收起底部导航栏、清掉内容区底部预留，让子页面的 imePadding 精确贴键盘。
-    val density = LocalDensity.current
-    val imeOpen = WindowInsets.ime.getBottom(density) > 0
+    //
+    // 注意这里必须读 isImeVisible 这个布尔值，不能读 WindowInsets.ime.getBottom(density) 的像素高度：
+    // 键盘动画期间像素值每帧都在变，会让整个 Scaffold/NavHost 每帧重组一次——实测就是键盘
+    // 弹出/收起时「一帧一帧」的卡顿来源。布尔值只在「可见 → 不可见」翻转时变化一次。
+    val imeVisible = WindowInsets.isImeVisible
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         // 全局反馈（记账成功 · 撤销）挂在宿主上：弹层关闭后仍可见
         snackbarHost = { SnackbarHost(AppSnack.host) },
         bottomBar = {
-            if (!imeOpen) NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
-                tabs.forEach { tab ->
-                    NavigationBarItem(
-                        // 子页面不命中任何 Tab 根 → 5 个 Tab 都不点亮，与 v1.20 视觉一致
-                        selected = currentTabRoot == tab.route,
-                        onClick = { navController.navigateToTab(tab.route) },
-                        icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = Color.White,
-                            selectedTextColor = Primary,
-                            indicatorColor = Primary,
-                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+            // 键盘开合时不要「啪」地抽掉/塞回底栏：高度用 180ms 展开收起，
+            // 内容区的 innerPadding 跟着平滑变化，避免底栏出现瞬间把内容顶一下。
+            AnimatedVisibility(
+                visible = !imeVisible,
+                enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(tween(180)),
+                exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut(tween(180))
+            ) {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
+                    tabs.forEach { tab ->
+                        NavigationBarItem(
+                            // 子页面不命中任何 Tab 根 → 5 个 Tab 都不点亮，与 v1.20 视觉一致
+                            selected = currentTabRoot == tab.route,
+                            onClick = { navController.navigateToTab(tab.route) },
+                            icon = { Icon(tab.icon, contentDescription = tab.label) },
+                            label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Color.White,
+                                selectedTextColor = Primary,
+                                indicatorColor = Primary,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         )
-                    )
+                    }
                 }
             }
         },
         // 键盘弹出时只清底部（顶栏状态栏 inset 保留）
-        contentWindowInsets = if (imeOpen) {
+        contentWindowInsets = if (imeVisible) {
             WindowInsets(0.dp, WindowInsets.statusBars.asPaddingValues().calculateTopPadding(), 0.dp, 0.dp)
         } else {
             ScaffoldDefaults.contentWindowInsets

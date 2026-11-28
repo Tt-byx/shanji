@@ -52,6 +52,7 @@ import com.shanji.app.data.AiClient
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.DuplicateDetector
 import com.shanji.app.data.DuplicateGroup
+import com.shanji.app.data.DuplicateIgnoreStore
 import com.shanji.app.data.fmtAmount
 import com.shanji.app.data.net.AiDupCand
 import com.shanji.app.data.net.AiDupVerdict
@@ -88,10 +89,17 @@ fun DuplicateScreen(onBack: () -> Unit, onEdit: (String) -> Unit) {
     val txs = AppStore.store.txs
     val dataVersion = AppStore.version.value
 
-    // 第一层：本地规则结果。remember(dataVersion) 必须包住——勾选复选框、AI 状态变化、滚动
-    // 都会触发重组，不缓存的话每重组一次就是一次全表分桶（O(n)），上千笔账单勾一下卡一下。
+    // 被用户明确判过「不是重复」的组：持久忽略，不再出现在列表与首页入口计数里。
+    // 忽略的是这一组账单的组合（id key），不是商户规则——以后新的同商户同金额账单仍会正常检测。
+    var ignoredKeys by remember { mutableStateOf(DuplicateIgnoreStore.load(context)) }
+    // 第一层：本地规则结果。remember(dataVersion, ignoredKeys) 必须包住——勾选复选框、AI 状态变化、
+    // 滚动都会触发重组，不缓存的话每重组一次就是一次全表分桶（O(n)），上千笔账单勾一下卡一下。
     // dataVersion 是 AppStore 每次 Room 回流后自增的版本号，改一笔/删一笔都会变。
-    val localGroups = remember(dataVersion) { DuplicateDetector.findDuplicates(txs) }
+    val localGroups = remember(dataVersion, ignoredKeys) {
+        DuplicateDetector.findDuplicates(txs).filterNot {
+            DuplicateIgnoreStore.groupKey(it.ids) in ignoredKeys
+        }
+    }
     // 候选过多时只渲染前 MAX_GROUPS 组：一屏几百组既滚不完也失去"逐条确认"的意义（#15 同类问题）
     val groups = remember(localGroups) { localGroups.take(MAX_GROUPS) }
 
@@ -193,6 +201,20 @@ fun DuplicateScreen(onBack: () -> Unit, onEdit: (String) -> Unit) {
         deleteTxsWithUndo(context, ids, "已删除 ${ids.size} 笔疑似重复账单")
     }
 
+    /**
+     * 标记若干组为「不是重复」：持久忽略 + 立即从列表移除，**一笔账单都不动**。
+     * 这是用户判完「这确实是两次真实消费」后的正式出口——原来只能清空勾选，
+     * 下次进来同样的组又出现，看起来像处理没生效。
+     */
+    fun ignoreGroups(targets: List<DuplicateGroup>) {
+        if (targets.isEmpty()) return
+        val keys = targets.map { DuplicateIgnoreStore.groupKey(it.ids) }
+        DuplicateIgnoreStore.add(context, keys)
+        ignoredKeys = ignoredKeys + keys
+        selected = emptySet()
+        AppSnack.show(context, "已标记 ${targets.size} 组为不是重复，以后不再提示")
+    }
+
     // 分组：AI 复核过的组按结论拆成"仍可疑"和"已降级"两段。
     // 匹配口径必须严：结论里的 id 全部落在本组内才算命中（AI 只能降级不能新增）。
     val sections = remember(groups, verdicts) {
@@ -237,6 +259,13 @@ fun DuplicateScreen(onBack: () -> Unit, onEdit: (String) -> Unit) {
             Text(
                 "只列出可疑组，不会自动合并；勾选后由你决定删哪几笔。",
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 17.sp
+            )
+            // 用户最容易走错的一条路径：打开每笔点「保存修改」并不会让这一组消失
+            // （金额/商户/日期没变，判据仍成立）。明确告诉他确认不是重复的正确出口。
+            Text(
+                "确认是两次真实消费 → 点组右上角「不是重复」，以后不再提示；只改分类/备注不会让本组消失。",
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.outline, lineHeight = 16.sp,
+                modifier = Modifier.padding(top = 4.dp)
             )
 
             // ---- AI 复核结果/失败提示（一行，不占版面也不阻塞）----
@@ -313,7 +342,8 @@ fun DuplicateScreen(onBack: () -> Unit, onEdit: (String) -> Unit) {
                                     if (on != (tx.id in checkedIds)) toggle(tx.id)
                                 }
                             },
-                            onEdit = onEdit
+                            onEdit = onEdit,
+                            onIgnore = { ignoreGroups(listOf(activeSections[i].group)) }
                         )
                     }
 
@@ -355,7 +385,8 @@ fun DuplicateScreen(onBack: () -> Unit, onEdit: (String) -> Unit) {
                                             if (on != (tx.id in checkedIds)) toggle(tx.id)
                                         }
                                     },
-                                    onEdit = onEdit
+                                    onEdit = onEdit,
+                                    onIgnore = { ignoreGroups(listOf(degradedSections[i].group)) }
                                 )
                             }
                         }
@@ -390,17 +421,20 @@ fun DuplicateScreen(onBack: () -> Unit, onEdit: (String) -> Unit) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("已选 ${selected.size} 笔", fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    // 「保留全部」= 清空勾选、一笔都不删：用户判断这些不是重复时的出口
+                    // 「保留全部」= 把已勾选账单所在的组标记为「不是重复」并持久忽略：
+                    // 原来只清空勾选，用户下次进来同样的组又出现，以为处理没生效（v1.22 线上问题）。
                     Box(
                         Modifier
                             .defaultMinSize(minWidth = 76.dp, minHeight = 48.dp)
                             .clickable(role = Role.Button) {
-                                selected = emptySet()
-                                AppSnack.show(context, "已保留全部账单，未做改动")
+                                val targetGroups = localGroups.filter { g ->
+                                    g.txs.any { it.id in selected }
+                                }
+                                ignoreGroups(targetGroups)
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("保留全部", fontSize = 13.sp, color = Primary)
+                        Text("不是重复", fontSize = 13.sp, color = Primary)
                     }
                     Box(
                         Modifier
@@ -460,7 +494,8 @@ private fun DuplicateGroupCard(
     greyed: Boolean,
     onToggle: (String) -> Unit,
     onToggleAll: (Boolean) -> Unit,
-    onEdit: (String) -> Unit
+    onEdit: (String) -> Unit,
+    onIgnore: () -> Unit
 ) {
     val group = section.group
     val allChecked = group.txs.isNotEmpty() && group.txs.all { it.id in checkedIds }
@@ -487,6 +522,16 @@ private fun DuplicateGroupCard(
                         "${group.txs.size} 笔 · 合计 ¥${fmtAmount(sum)}",
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                // 「不是重复」：用户判定这组是两次真实消费时的出口。
+                // 必须持久化（只忽略这一组 id 组合、不删账），否则下次进来又出现＝处理没生效。
+                Box(
+                    Modifier
+                        .defaultMinSize(minWidth = 64.dp, minHeight = 48.dp)
+                        .clickable(role = Role.Button) { onIgnore() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("不是重复", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 // 一组一次勾完：重复对一眼就能认出"这两笔是同一笔"，逐笔点两下太慢
                 Box(

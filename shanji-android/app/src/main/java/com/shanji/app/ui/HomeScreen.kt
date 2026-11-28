@@ -1,12 +1,16 @@
 package com.shanji.app.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +24,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,7 +44,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,22 +52,35 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import com.shanji.app.data.Account
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.Categories
@@ -107,7 +124,15 @@ fun HomeScreen(
     // 页头「疑似重复」角标：算全表候选，**不按当前月过滤**——跨月的重复对
     // （月底记一笔、次月又记一遍）正好被月份切开，按当月算会漏。
     // 同样 remember(dataVersion)：勾选/滚动等重组不该重跑一遍全表分桶。
-    val dupGroupCount = remember(dataVersion) { DuplicateDetector.findDuplicates(txs).size }
+    // v1.22.1：用户在重复页标过「不是重复」的组不再计入——否则处理完回来角标还在。
+    val ignoreVersion = com.shanji.app.data.DuplicateIgnoreStore.version.intValue
+    val ignoredDupKeys = remember(dataVersion, ignoreVersion) {
+        com.shanji.app.data.DuplicateIgnoreStore.load(context)
+    }
+    val dupGroupCount = remember(dataVersion, ignoredDupKeys) {
+        DuplicateDetector.findDuplicates(txs)
+            .count { com.shanji.app.data.DuplicateIgnoreStore.groupKey(it.ids) !in ignoredDupKeys }
+    }
 
     /* ---------------- 列表多选模式（调研文档 UI 优化 #17）----------------
      * 为什么用"长按进入 + 单击切换选中"而不是先点一个「选择」按钮：
@@ -161,7 +186,14 @@ fun HomeScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    // 悬浮球要靠边吸附，必须知道可用画布尺寸（不含底部导航与状态栏：HomeScreen 已在 Scaffold 内）
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+
+    Box(
+        Modifier.fillMaxSize()
+            .onSizeChanged { boxSize = it }
+            .background(MaterialTheme.colorScheme.background)
+    ) {
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         // 页头：多选模式下整行换成「已选 N 笔 + 取消」
         Row(
@@ -337,20 +369,10 @@ fun HomeScreen(
         }
     }
 
-    // 悬浮「记一笔」FAB：列表滚动时入口不再消失，记账继承当前浏览月份。
-    // 多选模式下整只隐藏——底部操作栏已经在那个位置，FAB 骑在它上面既挡操作也容易误触
+    // 悬浮球「记一笔」：可拖拽、松手吸附到左右两侧，纵向位置保留。
+    // 多选模式下整只隐藏——底部操作栏已经在那个位置，球骑在它上面既挡操作也容易误触。
     if (!selecting) {
-        FloatingActionButton(
-            onClick = { onAdd(viewYm) },
-            shape = RoundedCornerShape(16.dp),
-            containerColor = com.shanji.app.ui.theme.Primary,
-            contentColor = Color.White,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 20.dp, bottom = 20.dp)
-        ) {
-            Icon(Icons.Filled.Add, "记一笔")
-        }
+        DraggableAddBall(containerSize = boxSize, onClick = { onAdd(viewYm) })
     }
 
     // 多选操作栏：有勾选才浮出（一个都没选时三个动作都是空操作，就不摆出来占屏）
@@ -785,5 +807,101 @@ internal fun TxRow(
                 }
             }
         )
+    }
+}
+
+/**
+ * 可拖拽的「记一笔」悬浮球。
+ *
+ * 交互契约：
+ * - 单击 = 记一笔（继承当前浏览月份）；
+ * - 拖动 = 跟手移动，松手后 220ms 动画吸附到最近的左/右边缘，纵向位置按比例保留；
+ * - 只吸附左右、不吸顶/底：记账是高频动作，球应当一直在拇指能扫到的区域内。
+ *
+ * 为什么不用 FloatingActionButton + Modifier.offset：FAB 在 Scaffold 里只能贴固定角落，
+ * 而「平面移动 + 松手靠边」需要自己处理拖拽与吸附动画，且拖动时必须临时压过吸附目标。
+ */
+@Composable
+private fun DraggableAddBall(containerSize: IntSize, onClick: () -> Unit) {
+    if (containerSize.width <= 0 || containerSize.height <= 0) return
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    val ballPx = with(density) { 56.dp.toPx() }
+    val marginPx = with(density) { 20.dp.toPx() }
+    // 左右侧（0 左 / 1 右）与纵向比例用 rememberSaveable：转屏、Tab 切走再回来都不跳位
+    var side by rememberSaveable { mutableIntStateOf(1) }
+    var yRatio by rememberSaveable { mutableFloatStateOf(0.82f) }
+    var dragPos by remember { mutableStateOf<Offset?>(null) }
+    var dragging by remember { mutableStateOf(false) }
+
+    val minX = marginPx
+    val maxX = (containerSize.width - ballPx - marginPx).coerceAtLeast(minX)
+    val minY = marginPx
+    val maxY = (containerSize.height - ballPx - marginPx).coerceAtLeast(minY)
+    fun clamp(p: Offset) = Offset(p.x.coerceIn(minX, maxX), p.y.coerceIn(minY, maxY))
+
+    val snapped = Offset(
+        x = if (side == 1) maxX else minX,
+        y = minY + yRatio * (maxY - minY)
+    )
+    // 拖动时直接跟手（0ms），松手后回到吸附位（220ms；与全站转场时长一致）
+    val displayed by animateOffsetAsState(
+        targetValue = dragPos ?: snapped,
+        animationSpec = tween(if (dragging) 0 else 220),
+        label = "add-ball"
+    )
+    val latest by rememberUpdatedState(displayed)
+
+    Box(
+        modifier = Modifier
+            .offset { IntOffset(displayed.x.roundToInt(), displayed.y.roundToInt()) }
+            .size(56.dp)
+            .shadow(10.dp, CircleShape)
+            .background(Primary, CircleShape)
+            .semantics { contentDescription = "记一笔" }
+            .pointerInput(containerSize) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    // 显式消费按下：球是覆盖在列表上的悬浮层，不消费的话同一次点击会穿透到
+                    // 下面的账单行（实测：点球弹出的是"编辑账单"而不是"记一笔"）。
+                    down.consume()
+                    var moved = 0f
+                    var started = false
+                    var current = latest
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        // 未进入拖拽时也消费：否则抬手事件会落到下层列表行，触发它的点击
+                        change.consume()
+                        val delta = change.positionChange()
+                        moved += delta.getDistance()
+                        if (!started && moved > viewConfiguration.touchSlop) {
+                            started = true
+                            dragging = true
+                            current = dragPos ?: latest
+                            // 长按式触觉：进入拖拽要有「拿起来」的手感
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                        if (started) {
+                            current = clamp(current + delta)
+                            dragPos = current
+                            change.consume()
+                        }
+                    }
+                    if (!started) {
+                        onClick()
+                    } else {
+                        // 松手：按球心在屏幕哪一侧决定吸附方向；纵向比例保留
+                        side = if (current.x + ballPx / 2 < containerSize.width / 2f) 0 else 1
+                        yRatio = ((current.y - minY) / (maxY - minY)).coerceIn(0f, 1f)
+                        dragPos = null
+                        dragging = false
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(Icons.Filled.Add, "记一笔", tint = Color.White, modifier = Modifier.size(26.dp))
     }
 }

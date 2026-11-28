@@ -288,6 +288,18 @@ fun SearchScreen(onBack: () -> Unit, onEdit: (String) -> Unit = {}) {
             AiFailBanner(message = aiError, onRetry = onAiUnderstand)
         }
 
+        // 筛选面板放在 LazyColumn **外面**（固定区，不随结果列表滚走）。
+        // 关键原因：AnimatedVisibility 的 expandVertically 需要有限的高度约束才能算出目标高度，
+        // 而 LazyColumn 的 item 在测量时高度是无界的（Infinity）——放在 item 里会量成 0 高，
+        // 真机表现就是「筛选按钮变蓝了，但面板怎么都不出现」（v1.22 线上问题）。
+        AnimatedVisibility(
+            visible = panelOpen,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            FilterPanel(f = f, accounts = accounts, onPickDate = { dateStep = 1 })
+        }
+
         LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
             // ① 条件摘要行：折叠状态下唯一的「已生效筛选项」出口。
             //    AI 计划也在这里复述（AI 理解「原句」），复述的是**条件**，不是 AI 给的数字
@@ -313,19 +325,10 @@ fun SearchScreen(onBack: () -> Unit, onEdit: (String) -> Unit = {}) {
                 }
             }
 
-            // ② 筛选面板：AnimatedVisibility 做展开/收起（本项目第一处动效，只在切换时跑）
-            item(key = "panel") {
-                AnimatedVisibility(
-                    visible = panelOpen,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut()
-                ) {
-                    FilterPanel(f = f, accounts = accounts, onPickDate = { dateStep = 1 })
-                }
-            }
+            // ② 筛选面板已移到 LazyColumn 外层（固定区），这里不再放 item——见上方注释。
 
-            // ③ 示例问法：只在「输入框空 + 没有任何条件」时出现，有内容了就别再挡路
-            if (!hasAny) {
+            // ③ 示例问法：只在「输入框空 + 没有任何条件 + 面板收起」时出现，有内容了就别再挡路
+            if (!hasAny && !panelOpen) {
                 item(key = "examples") {
                     Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
                         Text(
