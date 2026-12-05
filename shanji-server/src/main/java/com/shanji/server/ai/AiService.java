@@ -794,9 +794,115 @@ public class AiService {
         }
     }
 
+    private final AiToolRunner toolRunner;
+
+    public AiService(AiToolRunner toolRunner) {
+        this.toolRunner = toolRunner;
+    }
+
+    /** v1.28：服务端读类工具预跑的最大轮数（每轮一次非流式模型调用） */
+    private static final int SERVER_TOOL_ROUNDS = 2;
+
+    /** 一次非流式模型调用：正文 + tool_calls */
+    private record Turn(String content, List<AiDtos.ToolCall> toolCalls) {}
+
+    private Turn callWithTools(List<java.util.Map<String, Object>> messages, List<AiDtos.Tool> tools) {
+        if (!LIMIT_CHAT.tryAcquire()) {
+            throw new BizException(HttpStatus.TOO_MANY_REQUESTS, "AI 忙不过来，稍后再试");
+        }
+        try {
+            var body = new java.util.LinkedHashMap<String, Object>();
+            body.put("model", model);
+            body.put("temperature", 0.4);
+            body.put("max_tokens", 2000);
+            body.put("messages", messages);
+            body.put("tools", tools);
+            body.put("tool_choice", "auto");
+            String resp = client.post()
+                .uri("/chat/completions")
+                .header("Authorization", "Bearer " + apiKey)
+                .header("Content-Type", "application/json")
+                .body(body)
+                .retrieve()
+                .body(String.class);
+            JsonNode root = M.readTree(resp);
+            JsonNode msg = root.path("choices").path(0).path("message");
+            return new Turn(msg.path("content").asText(""), parseToolCalls(msg.path("tool_calls")));
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            throw glmError(e, "GLM tool call failed");
+        } finally {
+            LIMIT_CHAT.release();
+        }
+    }
+
+    private static List<java.util.Map<String, Object>> wireToolCalls(List<AiDtos.ToolCall> calls) {
+        List<java.util.Map<String, Object>> out = new java.util.ArrayList<>();
+        for (var c : calls) {
+            var fn = new java.util.LinkedHashMap<String, Object>();
+            fn.put("name", c.name());
+            try {
+                fn.put("arguments", M.writeValueAsString(c.arguments()));
+            } catch (Exception e) {
+                fn.put("arguments", "{}");
+            }
+            var one = new java.util.LinkedHashMap<String, Object>();
+            one.put("id", c.id());
+            one.put("type", "function");
+            one.put("function", fn);
+            out.add(one);
+        }
+        return out;
+    }
+
+    /**
+     * v1.28 读类工具预跑：只有「模型这一轮只调服务端能跑的读工具」才执行并回灌，
+     * 否则返回 null 交回常规路径（客户端执行写类工具、老客户端走 #ACT#）。
+     */
+    private List<java.util.Map<String, Object>> prepareReadToolMessages(AiDtos.ChatRequest req, Long userId) {
+        List<java.util.Map<String, Object>> msgs = new java.util.ArrayList<>();
+        msgs.add(Map.of("role", "system", "content", buildChatSystem(req.persona(), true)));
+        msgs.add(Map.of("role", "user", "content", buildChatUser(req)));
+        boolean executed = false;
+        for (int round = 0; round < SERVER_TOOL_ROUNDS; round++) {
+            Turn turn = callWithTools(msgs, req.tools());
+            if (turn.toolCalls().isEmpty()) return executed ? msgs : null;
+            boolean allRead = true;
+            for (var c : turn.toolCalls()) {
+                if (!toolRunner.canRun(c.name())) {
+                    allRead = false;
+                    break;
+                }
+            }
+            if (!allRead) return executed ? msgs : null;
+            msgs.add(Map.of("role", "assistant", "content", turn.content(),
+                "tool_calls", wireToolCalls(turn.toolCalls())));
+            for (var c : turn.toolCalls()) {
+                var toolMsg = new java.util.LinkedHashMap<String, Object>();
+                toolMsg.put("role", "tool");
+                toolMsg.put("tool_call_id", c.id());
+                toolMsg.put("content", toolRunner.run(userId, c.name(), c.arguments()));
+                msgs.add(toolMsg);
+            }
+            executed = true;
+        }
+        return msgs;
+    }
+
     /** 流式对话：正文逐段回调；需动作时模型首行输出 #ACT#JSON，服务端吞掉该行改走 onAct */
     public void chatStream(
         AiDtos.ChatRequest req,
+        java.util.function.Consumer<String> onDelta,
+        java.util.function.Consumer<String> onAct
+    ) {
+        chatStream(req, null, onDelta, onAct);
+    }
+
+    /** v1.28：带用户身份的流式对话（userId 非空时先做读类工具预跑，最终回答仍流式） */
+    public void chatStream(
+        AiDtos.ChatRequest req,
+        Long userId,
         java.util.function.Consumer<String> onDelta,
         java.util.function.Consumer<String> onAct
     ) {
@@ -816,11 +922,20 @@ public class AiService {
             body.put("stream", true);
             // v1.25：客户端声明工具集 → 流式 function calling
             boolean toolsMode = hasTools(req);
-            body.put("messages", List.of(
+            // v1.28：有用户身份时先做读类工具预跑（服务端自己查账回灌），再流式收尾
+            List<java.util.Map<String, Object>> prepared = null;
+            if (toolsMode && userId != null) {
+                try {
+                    prepared = prepareReadToolMessages(req, userId);
+                } catch (Exception e) {
+                    log.warn("ai read-tool pre-run failed: {}", e.toString());
+                }
+            }
+            body.put("messages", prepared != null ? prepared : List.of(
                 Map.of("role", "system", "content", buildChatSystem(req.persona(), toolsMode)),
                 Map.of("role", "user", "content", buildChatUser(req))
             ));
-            if (toolsMode) {
+            if (toolsMode && prepared == null) {
                 body.put("tools", req.tools());
                 body.put("tool_choice", "auto");
             }

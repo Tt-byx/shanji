@@ -52,14 +52,14 @@ public class AiTaskService {
     });
 
     /** 创建任务并立即返回 messageId（生成在后台执行，不依赖客户端在线） */
-    public String start(AiDtos.ChatRequest req) {
+    public String start(AiDtos.ChatRequest req, Long userId) {
         if (req.messages() == null || req.messages().isEmpty()) {
             throw new BizException(org.springframework.http.HttpStatus.BAD_REQUEST, "说点什么吧");
         }
         purge();
         StreamTask t = new StreamTask();
         tasks.put(t.id, t);
-        pool.submit(() -> run(t, req));
+        pool.submit(() -> run(t, req, userId));
         log.info("ai task started: {}", t.id);
         return t.id;
     }
@@ -69,10 +69,10 @@ public class AiTaskService {
         return tasks.get(id);
     }
 
-    private void run(StreamTask t, AiDtos.ChatRequest req) {
+    private void run(StreamTask t, AiDtos.ChatRequest req, Long userId) {
         try {
             aiService.chatStream(
-                req,
+                req, userId,
                 delta -> { synchronized (t) { t.content.append(normalize(delta)); t.notifyAll(); } },
                 act -> { synchronized (t) { t.act = normalize(act); t.notifyAll(); } }
             );

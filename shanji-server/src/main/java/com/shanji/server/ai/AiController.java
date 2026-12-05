@@ -65,7 +65,12 @@ public class AiController {
      */
     @PostMapping("/chat/task")
     public ApiResponse<String> startTask(@RequestBody AiDtos.ChatRequest req) {
-        return ApiResponse.ok(taskService.start(req));
+        // v1.28：带 token 时把用户身份带进后台任务（线程池里拿不到 SecurityContext，必须在这里取）
+        Long userId = null;
+        var auth = org.springframework.security.core.context.SecurityContextHolder
+            .getContext().getAuthentication();
+        if (auth != null && auth.getPrincipal() instanceof Long l) userId = l;
+        return ApiResponse.ok(taskService.start(req, userId));
     }
 
     /**
