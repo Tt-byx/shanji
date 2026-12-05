@@ -32,6 +32,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -47,8 +54,6 @@ import com.shanji.app.data.CategoryLearner
 import com.shanji.app.data.SuggestionStore
 import com.shanji.app.data.db.AiSuggestionEntity
 import com.shanji.app.data.db.ToolCallEntity
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import com.shanji.app.data.fmtAmount
 import com.shanji.app.ui.common.ChipFlow
 import com.shanji.app.ui.common.EmptyState
@@ -90,6 +95,70 @@ fun AiMemoryScreen(onBack: () -> Unit) {
         recent = SuggestionStore.recent(context, 20)
         toolLog = withContext(Dispatchers.IO) {
             runCatching { com.shanji.app.data.db.AppDatabase.getInstance(context).toolCallDao().recent(20) }.getOrDefault(emptyList())
+        }
+    }
+
+    // v1.22 Agent 待办：所有 userDecision = pending 的工具调用（跨会话，不再只是对话里的逐笔弹窗）
+    var todoList by remember { mutableStateOf<List<ToolCallEntity>>(emptyList()) }
+    val scope = rememberCoroutineScope()
+
+    fun reloadTodo() {
+        scope.launch(Dispatchers.IO) {
+            todoList = runCatching {
+                com.shanji.app.data.db.AppDatabase.getInstance(context).toolCallDao().recentPending(50)
+            }.getOrDefault(emptyList())
+            // v1.22：采纳/驳回后同一份记录也要刷新（否则工具调用记录段还停在旧的 pending）
+            toolLog = runCatching {
+                com.shanji.app.data.db.AppDatabase.getInstance(context).toolCallDao().recent(20)
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    LaunchedEffect(Unit) { reloadTodo() }
+
+    /** execArgs 是 JSON 文本，取一个字段（取不到给空串） */
+    fun argOf(raw: String, key: String): String = runCatching {
+        (Json.parseToJsonElement(raw) as JsonObject)[key]?.let { (it as? JsonPrimitive)?.content }
+    }.getOrNull().orEmpty()
+
+    /**
+     * 采纳一条待办：真正落库（改账 / 删账），再回填「用户决定」。
+     * add_tx 这类需要用户填表的动作不在这里执行 —— 留给记账页，避免静默写库。
+     */
+    fun accept(t: ToolCallEntity) {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                when (t.toolName) {
+                    "update_tx" -> {
+                        val id = argOf(t.execArgs, "id")
+                        val old = AppStore.store.txs.firstOrNull { it.id == id }
+                        if (old != null) {
+                            val cat = argOf(t.execArgs, "category")
+                            val amt = argOf(t.execArgs, "amount").toDoubleOrNull()
+                            val merch = argOf(t.execArgs, "merchant")
+                            AppStore.store.update(
+                                old.copy(
+                                    category = if (cat.isBlank()) old.category else cat,
+                                    amount = amt ?: old.amount,
+                                    merchant = if (merch.isBlank()) old.merchant else merch
+                                )
+                            )
+                        }
+                    }
+                    "delete_tx" -> AppStore.store.remove(argOf(t.execArgs, "id"))
+                }
+                com.shanji.app.data.db.AppDatabase.getInstance(context).toolCallDao().decide(t.id, "accepted")
+            }
+            reloadTodo()
+        }
+    }
+
+    fun reject(t: ToolCallEntity) {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                com.shanji.app.data.db.AppDatabase.getInstance(context).toolCallDao().decide(t.id, "rejected")
+            }
+            reloadTodo()
         }
     }
 
@@ -186,6 +255,18 @@ fun AiMemoryScreen(onBack: () -> Unit) {
                 )
             }
             items(recent) { s -> SuggestionRow(s) }
+        }
+
+        item { SectionTitle("Agent 待办") }
+        if (todoList.isEmpty()) {
+            item {
+                EmptyState(
+                    title = "没有待办",
+                    hint = "AI 起草的改账/删账会出现在这里"
+                )
+            }
+        } else {
+            items(todoList) { t -> TodoRow(t, onAccept = { accept(t) }, onReject = { reject(t) }) }
         }
 
         item { SectionTitle("工具调用记录") }
@@ -393,6 +474,34 @@ private fun SuggestionRow(s: AiSuggestionEntity) {
  * Categories.of() 对未知 key 会兜底成「其他」（key=other），所以用它反查后要再对一次 key：
  * 规则里可能存着已经下线的分类，这时诚实显示 key 本身，而不是伪装成「其他」。
  */
+/** v1.22 Agent 待办的一行：时间 + 工具名 + 变更摘要 + 驳回/采纳。 */
+@Composable
+private fun TodoRow(t: ToolCallEntity, onAccept: () -> Unit, onReject: () -> Unit) {
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+    ) {
+        Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 4.dp)) {
+            Text(
+                "${fmtSuggestionTime(t.at)} · ${t.toolName}",
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(t.resultSummary, fontSize = 13.sp, lineHeight = 18.sp)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onReject) { Text("驳回", fontSize = 13.sp, color = Red) }
+                TextButton(onClick = onAccept) { Text("采纳", fontSize = 13.sp, color = Green) }
+            }
+        }
+    }
+}
+
 /** v1.22 工具调用记录的一行：时间 + 工具名 + 结果摘要 + 用户决定。 */
 @Composable
 private fun ToolCallRow(t: ToolCallEntity) {
@@ -409,10 +518,10 @@ private fun ToolCallRow(t: ToolCallEntity) {
             )
             Spacer(Modifier.height(4.dp))
             Text(t.resultSummary, fontSize = 13.sp, lineHeight = 18.sp)
-            if (t.userDecision == "pending") {
-                Text("待确认", fontSize = 12.sp, color = Amber)
-            } else if (t.userDecision == "rejected") {
-                Text("已取消", fontSize = 12.sp, color = Red)
+            when (t.userDecision) {
+                "pending" -> Text("待确认", fontSize = 12.sp, color = Amber)
+                "rejected" -> Text("已取消", fontSize = 12.sp, color = Red)
+                "accepted" -> Text("已采纳", fontSize = 12.sp, color = Green)
             }
         }
     }

@@ -57,6 +57,10 @@ interface ToolCallDao {
     @Query("SELECT * FROM tool_calls ORDER BY at DESC LIMIT :limit")
     suspend fun recent(limit: Int): List<ToolCallEntity>
 
+    /** v1.22 Agent 待办：所有 userDecision=pending 的工具调用，按时间倒序 */
+    @Query("SELECT * FROM tool_calls WHERE userDecision = 'pending' ORDER BY at DESC LIMIT :limit")
+    suspend fun recentPending(limit: Int): List<ToolCallEntity>
+
     @Query("SELECT COUNT(*) FROM tool_calls WHERE ym = :ym")
     suspend fun countMonth(ym: String): Int
 
@@ -80,4 +84,8 @@ interface ToolCallDao {
             "WHERE id = (SELECT id FROM tool_calls WHERE userDecision = 'pending' ORDER BY at DESC LIMIT 1)"
     )
     suspend fun decideLatestPending(decision: String): Int
+
+    /** v1.22 Agent 待办：按 id 改「用户决定」（待办页采纳/驳回用） */
+    @Query("UPDATE tool_calls SET userDecision = :decision WHERE id = :id")
+    suspend fun decide(id: Long, decision: String): Int
 }
