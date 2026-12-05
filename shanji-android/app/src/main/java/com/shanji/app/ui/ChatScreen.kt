@@ -412,7 +412,10 @@ fun ChatScreen(
     // C-4：当前浏览月份（用户可能在看历史月）。只是上下文锚点，不决定「今天」是哪天
     viewYm: java.time.YearMonth,
     onAddTx: (List<AiTxDraft>) -> Unit,
-    onEditTx: (id: String) -> Unit = {}
+    onEditTx: (id: String) -> Unit = {},
+    // v1.22：Agent 待办入口（待办数 > 0 时页头显示「待办 N」）
+    todoCount: Int = 0,
+    onOpenTodo: () -> Unit = {}
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1308,6 +1311,17 @@ fun ChatScreen(
                 }
                 Spacer(Modifier.width(7.dp))
                 Text("问账本", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                // v1.22：有待办时页头给入口（点击进 AI 记忆页的 Agent 待办段）
+                if (todoCount > 0) {
+                    Text(
+                        "待办 $todoCount",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .padding(start = 6.dp)
+                            .clickable { onOpenTodo() }
+                    )
+                }
             }
             IconButton(
                 onClick = {

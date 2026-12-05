@@ -100,6 +100,8 @@ import com.shanji.app.ui.nav.navigateToTab
 import com.shanji.app.ui.nav.tabRouteOrNull
 import com.shanji.app.ui.theme.Primary
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import com.shanji.app.ui.theme.ShanJiTheme
 
@@ -189,6 +191,7 @@ private data class TabItem(val route: TabRoute, val label: String, val icon: Ima
 private fun IosTabBar(
     tabs: List<TabItem>,
     current: TabRoute?,
+    todoCount: Int,
     onSelect: (TabItem) -> Unit
 ) {
     Box(
@@ -347,6 +350,17 @@ fun MainApp(nav: State<NavReq>) {
     val currentDest = backEntry?.destination
     val currentTabRoot = currentDest.tabRouteOrNull()
 
+    // v1.22：Agent 待办角标——有 pending 时底栏 AI 上打红点；目的地一变就重算
+    // （从 AI 记忆页处理完回来，红点会立刻消失）
+    var todoCount by remember { mutableStateOf(0) }
+    LaunchedEffect(currentDest) {
+        todoCount = withContext(Dispatchers.IO) {
+            runCatching {
+                com.shanji.app.data.db.AppDatabase.getInstance(ctx).toolCallDao().recentPending(99).size
+            }.getOrDefault(0)
+        }
+    }
+
     // ---- 返回栈语义统一（调研文档 5.3 第 2 条）----
     // 统一成三条：
     // ① 子页面 → 父页面：交给 NavHost 自带的返回栈（NavigateUp 就是 popBackStack，父页面天然正确，
@@ -398,6 +412,7 @@ fun MainApp(nav: State<NavReq>) {
                 IosTabBar(
                     tabs = tabs,
                     current = currentTabRoot,
+                    todoCount = todoCount,
                     onSelect = { tab -> navController.navigateToTab(tab.route) }
                 )
             }
@@ -453,6 +468,9 @@ fun MainApp(nav: State<NavReq>) {
                 composable<TabRoute.Chat> {
                     ChatScreen(
                         viewYm = viewYm,
+                        // v1.22：Agent 待办入口（有待办时页头显示「待办 N」）
+                        todoCount = todoCount,
+                        onOpenTodo = { navController.navigate(AiMemoryRoute) },
                         onAddTx = { drafts ->
                             // 对话里说「记一笔」→ 打开记账弹层逐笔确认；
                             // C-1：多笔时第一笔先进弹层，其余排队（见 chatPresetQueue）
