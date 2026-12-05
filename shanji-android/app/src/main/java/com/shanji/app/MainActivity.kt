@@ -561,6 +561,8 @@ fun MainApp(nav: State<NavReq>) {
             presetMerchant = chatPresetMerchant,
             presetCategory = chatPresetCategory,
             presetDateTime = chatPresetDateTime,
+            // B-3：对话里 AI 预填的账单，留痕来源记为 chat（而不是 parse）
+            aiSource = if (chatPresetAmount != null) "chat" else null,
             onDismiss = {
                 showRecord = false; editingId = null; recordType = "expense"
                 chatPresetAmount = null; chatPresetMerchant = ""; chatPresetCategory = ""

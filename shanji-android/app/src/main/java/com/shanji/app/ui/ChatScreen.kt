@@ -1724,6 +1724,13 @@ fun ChatScreen(
                         merchant = p.merchant ?: p.tx.merchant
                     )
                     AppStore.store.update(patched)
+                    // B-3：对话里的「改分类」建议也要留痕（source=chat；用户已确认 → accepted）
+                    p.category?.let { newCat ->
+                        com.shanji.app.data.SuggestionStore.recordAsync(
+                            ctx, patched.merchant, patched.amount, newCat, patched.category,
+                            source = "chat", txId = patched.id
+                        )
+                    }
                     AppSnack.show(ctx, "已修改账单", "撤销") {
                         AppStore.store.update(p.tx) // 旧值原样写回（Tx 不可变，进待确认态时已留副本）
                     }

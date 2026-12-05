@@ -136,7 +136,9 @@ fun RecordSheet(
     presetCategory: String = "",
     initialType: String = "expense",
     // 追加在末尾：既有调用点（HomeScreen / MainActivity / 分享页）都不需要改，参数顺序不动
-    presetFromTx: Tx? = null
+    presetFromTx: Tx? = null,
+    /** B-3：AI 建议的来源（parse/vision/classify/chat）；null = 按老规则推断 */
+    aiSource: String? = null
 ) {
     val store = AppStore.store
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -482,7 +484,7 @@ fun RecordSheet(
                     com.shanji.app.data.SuggestionStore.recordAsync(
                         ctx, finalMerchant, amount, aiSuggestedCategory!!, finalCat,
                         // source=share 是分享截图进来（走视觉识别），其余是 AI 一句话解析
-                        source = if (source == "share") "vision" else "parse",
+                        source = aiSource ?: if (source == "share") "vision" else "parse",
                         txId = savedTx.id
                     )
                 }

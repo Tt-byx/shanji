@@ -289,7 +289,12 @@ object ChatStreamManager {
         org.json.JSONObject(data).optString("status", "ok").ifBlank { "ok" }
     }.getOrDefault("ok")
 
-    /** 从 #ACT# JSON 里取出 card 对象并紧凑序列化；没有 card 返回 null */
+    /**
+     * 从 #ACT# JSON 里取出 card 对象并紧凑序列化；没有 card 返回 null。
+     *
+     * B-2（调研 §七）：服务端提示词自 v1.22 起已明令「卡片只用 #CARD# 行，不要塞进 #ACT# 的 card 字段」，
+     * 新协议下这里恒为 null；保留解析只为**旧数据/旧服务端兼容**。协议以此为准：卡片走 #CARD# 行，act 只承载动作。
+     */
     private fun extractCard(act: String): String? = runCatching {
         val el = kotlinx.serialization.json.Json.parseToJsonElement(act)
         val card = (el as? kotlinx.serialization.json.JsonObject)?.get("card") ?: return null

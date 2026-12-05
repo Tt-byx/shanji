@@ -129,6 +129,20 @@ fun AiMemoryScreen(onBack: () -> Unit) {
         (Json.parseToJsonElement(raw) as JsonObject)[key]?.let { (it as? JsonPrimitive)?.content }
     }.getOrNull().orEmpty()
 
+    /** B-3：把一条「改分类」动作记成 source=chat 的建议留痕（对话产物，单条与批量都要记） */
+    fun recordChatSuggestion(t: ToolCallEntity) {
+        if (t.toolName != "update_tx") return
+        val newCat = argOf(t.execArgs, "category")
+        val txId = argOf(t.execArgs, "id")
+        if (newCat.isBlank()) return
+        val tx = AppStore.store.txs.firstOrNull { it.id == txId }
+        SuggestionStore.recordAsync(
+            context, tx?.merchant ?: "", tx?.amount ?: 0.0,
+            newCat, newCat, source = "chat", txId = txId // 采纳即「建议 == 最终」，accepted 由此自动为 true
+        )
+    }
+
+
     /**
      * 采纳一条待办：真正落库（改账 / 删账），再回填「用户决定」。
      * add_tx 这类需要用户填表的动作不在这里执行 —— 留给记账页，避免静默写库。
@@ -155,6 +169,7 @@ fun AiMemoryScreen(onBack: () -> Unit) {
                     }
                     "delete_tx" -> AppStore.store.remove(argOf(t.execArgs, "id"))
                 }
+                recordChatSuggestion(t)
                 com.shanji.app.data.db.AppDatabase.getInstance(context).toolCallDao().decide(t.id, "accepted")
             }
             reloadTodo()
@@ -200,6 +215,7 @@ fun AiMemoryScreen(onBack: () -> Unit) {
             items.forEach { t ->
                 runCatching {
                     applyTool(t)
+                    recordChatSuggestion(t)
                     com.shanji.app.data.db.AppDatabase.getInstance(context)
                         .toolCallDao().decide(t.id, "accepted")
                 }
