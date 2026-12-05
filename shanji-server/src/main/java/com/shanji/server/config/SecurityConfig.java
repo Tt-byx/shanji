@@ -36,6 +36,8 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login").permitAll()
                 // AI 中转：免登录可用（上下文全部来自请求体；只有云同步需要登录）
                 .requestMatchers("/api/ai/**").permitAll()
+                // v1.27 MCP Server：鉴权在 McpController 内用 sjm_ token 完成（与 JWT 分离）
+                .requestMatchers("/mcp").permitAll()
                 .anyRequest().authenticated()
             )
             .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class);
@@ -50,6 +52,7 @@ public class SecurityConfig {
         cfg.setAllowedHeaders(List.of("*"));
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/api/**", cfg);
+        source.registerCorsConfiguration("/mcp", cfg);
         return source;
     }
 
