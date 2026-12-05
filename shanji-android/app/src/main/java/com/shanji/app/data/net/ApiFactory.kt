@@ -22,6 +22,7 @@ object ApiFactory {
     private var cachedAuth: AuthApi? = null
     private var cachedSync: SyncApi? = null
     private var cachedAi: AiApi? = null
+    private var cachedMcp: McpApi? = null
 
     fun baseUrl(context: Context): String = DEFAULT_URL
 
@@ -45,6 +46,7 @@ object ApiFactory {
         cachedAuth = null
         cachedSync = null
         cachedAi = null
+        cachedMcp = null
         return Retrofit.Builder()
             .baseUrl(url)
             .client(client())
@@ -58,6 +60,10 @@ object ApiFactory {
 
     fun sync(context: Context): SyncApi =
         cachedSync ?: retrofit(context).create(SyncApi::class.java).also { cachedSync = it }
+
+    /** v1.27 MCP 接入管理（生成/吊销 token） */
+    fun mcp(context: Context): McpApi =
+        cachedMcp ?: retrofit(context).create(McpApi::class.java).also { cachedMcp = it }
 
     /**
      * AI 中转：读超时放宽。

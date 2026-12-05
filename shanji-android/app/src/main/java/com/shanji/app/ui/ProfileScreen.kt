@@ -72,7 +72,9 @@ fun ProfileScreen(
     onLogin: () -> Unit,
     onAiMemory: () -> Unit = {},
     // v1.26 目标实体
-    onGoals: () -> Unit = {}
+    onGoals: () -> Unit = {},
+    // v1.27 MCP 接入（外部 Agent）
+    onMcp: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -442,6 +444,9 @@ fun ProfileScreen(
                 MenuItem("AI 助手") { showAiSettings = true }
                 HorizontalDivider(color = MaterialTheme.colorScheme.background)
                 MenuItem("AI 主动提醒") { showNotify = true }
+                HorizontalDivider(color = MaterialTheme.colorScheme.background)
+                // v1.27：把账本接进 Claude Code / Cursor（MCP Server）
+                MenuItem("MCP 接入（外部 Agent）") { onMcp() }
                 HorizontalDivider(color = MaterialTheme.colorScheme.background)
                 // H7：10 个菜单一屏放不下，导出/导入/恢复/清空收进「数据」二级页
                 MenuItem("数据管理") { showData = true }

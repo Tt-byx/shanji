@@ -79,6 +79,9 @@ sealed interface TabRoute : Route {
 // v1.26 目标实体：目标金额 / 截止日 / 达成进度（我的 → 目标）
 @Serializable data object GoalRoute : Route
 
+// v1.27 MCP 接入：生成/吊销外部 Agent token + 配置片段（我的 → MCP 接入）
+@Serializable data object McpRoute : Route
+
 /**
  * 切 Tab 的标准写法（官方 bottom-navigation 模板）：
  * `popUpTo(起始页) { saveState = true }` 会把被弹掉的 Tab 状态存进 SaveableStateHolder，

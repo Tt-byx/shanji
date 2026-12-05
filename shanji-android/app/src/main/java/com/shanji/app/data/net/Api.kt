@@ -7,9 +7,11 @@ import com.shanji.app.data.db.TxEntity
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import retrofit2.http.Body
+import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.POST
+import retrofit2.http.Path
 import retrofit2.http.Query
 
 /* ---- 与后端 ApiResponse 包装对齐的 DTO ---- */
@@ -91,4 +93,58 @@ interface SyncApi {
 
     @GET("api/health")
     suspend fun health(): HealthData
+}
+
+
+/* ---- v1.27 MCP 接入 ---- */
+
+@Serializable
+data class McpTokenReq(val label: String = "")
+
+@Serializable
+data class McpSnippets(
+    val claudeCode: String = "",
+    val cursor: String = "",
+    val claudeDesktop: String = ""
+)
+
+@Serializable
+data class McpTokenCreated(
+    val token: String = "",
+    val id: String = "",
+    val label: String = "",
+    val createdAt: Long = 0,
+    val endpoint: String = "",
+    val snippets: McpSnippets = McpSnippets()
+)
+
+@Serializable
+data class McpTokenItem(
+    val id: String = "",
+    val label: String = "",
+    val createdAt: Long = 0,
+    val lastUsedAt: Long = 0,
+    val revoked: Boolean = false
+)
+
+@Serializable
+data class McpRevoked(val revoked: Boolean = false)
+
+interface McpApi {
+    @POST("api/mcp/tokens")
+    suspend fun createToken(
+        @Header("Authorization") bearer: String,
+        @Body req: McpTokenReq
+    ): ApiResponse<McpTokenCreated>
+
+    @GET("api/mcp/tokens")
+    suspend fun listTokens(
+        @Header("Authorization") bearer: String
+    ): ApiResponse<List<McpTokenItem>>
+
+    @DELETE("api/mcp/tokens/{id}")
+    suspend fun revokeToken(
+        @Header("Authorization") bearer: String,
+        @Path("id") id: String
+    ): ApiResponse<McpRevoked>
 }
