@@ -62,7 +62,12 @@ data class AiChatMsg(val role: String, val content: String)
 data class AiChatReq(
     val messages: List<AiChatMsg>,
     val context: String? = null,
-    val persona: String? = null
+    val persona: String? = null,
+    /**
+     * 工具 schema（OpenAI 兼容）：客户端声明"我会执行这些工具"，服务端据此走 function calling。
+     * 空 = 老路（#ACT# 文本协议，v1.24 之前的行为，全量保留）。
+     */
+    val tools: List<JsonElement>? = null
 )
 
 @Serializable

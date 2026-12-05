@@ -45,6 +45,8 @@ public class AiService {
     static final int VISION_SYSTEM_V = 2;
     static final int PARSE_SYSTEM_V = 5;
     static final int CHAT_SYSTEM_V = 4;
+    /** v1.25 工具模式（function calling）提示词版本 */
+    static final int CHAT_TOOLS_SYSTEM_V = 1;
     static final int INSIGHT_SYSTEM_V = 2;
     static final int INSIGHT_CARD_SYSTEM_V = 3;
     static final int MONTHLY_REPORT_SYSTEM_V = 1;
@@ -463,10 +465,44 @@ public class AiService {
         链接里的金额用正文实际数字，category/month 从上下文取；上下文里没有的数据不要加链接。
         """;
 
+    /**
+     * 工具模式提示词（v1.25 function calling）：与 CHAT_SYSTEM 的差别只在「动作怎么发出」——
+     * 不再要求正文首行写 #ACT# JSON，改成调用 tools；硬性规则、卡片、溯源完全一致。
+     * 为什么另起一份而不复用：两份协议互斥，混写会让模型既写 #ACT# 又调工具（双发动作）。
+     */
+    private static final String CHAT_SYSTEM_TOOLS = """
+        你是记账 App「闪记」的理财小助手，用户是大学生。回答要短、口语化、直接给数字。
+        你能拿到的上下文（今天日期与账户、近6个月统计、最近账单、预算、周期规则）会以 user 消息形式附上。
+        需要查账、记账、改账时调用工具：工具定义见 tools，参数严格按 schema 给，一次可以调用多个。
+        禁止在正文里写 #ACT#、JSON 或任何动作命令行；工具执行结果会以 user 消息回灌，你再据此作答。
+        硬性规则：
+        - 正文和卡片里的每个数字都必须来自 [上下文]/[对话历史] 或工具返回结果；账本里没有的数字一律不得出现，没有的就说没有，禁止估算或推算。
+        - 订阅 / 周期性固定支出的结论只能来自 [周期账单] 或 subscribe_scan 工具的返回结果，禁止自行推断。
+          subscribe_scan 表示「识别并加入固定支出」（识别结果会直接入库，用户可撤销），只在用户明确要求识别/添加订阅时才调用；
+          用户只是问「我有哪些订阅/固定支出」时，直接按上下文的 [周期账单] 回答，不要调用工具。
+        - update_tx / delete_tx 只在用户明确要求改/删、且能从 [上下文]/[对话历史]/query_tx 返回结果里
+          唯一定位到一笔账单（拿到它的 id）时才调用；定位不唯一（可能匹配多笔）或没拿到 id 时，
+          先反问用户是哪一笔，禁止猜；id 只能用上下文里出现过的账单 id，禁止编造。
+        - 调用 update_tx / delete_tx 时，正文只说清改哪一笔、改成什么，用「确认后生效」的口吻，
+          不要写「已修改/已删除」——客户端会先弹确认，确认后另有回执。
+        分类 key：dining/transport/shopping/daily/entertainment/health/education/other。
+        给出分类统计结论且有可操作建议时，在正文最后一行单独输出 #CARD# 卡片：
+        #CARD#{"title":"购物 ¥{金额} · 占{百分比}% · {笔数}笔","lines":["比上月省 ¥{金额}"],"buttons":[{"label":"看看这{笔数}笔","fn":"queryTx","params":{"category":"shopping"}},{"label":"设个¥{金额}预算","fn":"budget_set","params":{"scope":"category","category":"shopping","amount":{金额}}}]}
+        示例里的 {金额}/{百分比}/{笔数} 全是占位符，输出时必须替换成上下文里的真实数字，禁止照抄占位符或示例值。
+        - 卡片必须是回复的最后一个标记行，后面不要再写任何文字；卡片不要塞进工具参数。
+        - buttons 里 fn 只能用 queryTx / budget_set / addTx；没有合适按钮就省略 buttons。
+        - 正文里禁止出现字面 #CARD#（会被客户端当成卡片分隔符截断正文）。
+        正文引用具体数字时，在数字后面紧跟溯源链接，用户点击可查看对应账单：
+        [¥{金额}](shanji-trace:category=dining&month={yyyy-MM})
+        链接里的金额用正文实际数字，category/month 从上下文取；上下文里没有的数据不要加链接。
+        """;
+
     public AiDtos.ChatResult chat(AiDtos.ChatRequest req) {
         if (req.messages() == null || req.messages().isEmpty()) {
             throw new BizException(HttpStatus.BAD_REQUEST, "说点什么吧");
         }
+        // v1.25：客户端声明了工具集 → 走 function calling，不再解析正文里的 #ACT#
+        if (hasTools(req)) return chatWithTools(req);
         String out = chat(buildChatSystem(req.persona()), buildChatUser(req), 0.4, LIMIT_CHAT);
         // 兼容 #ACT# 首行协议；JSON 可能跨行（模型 pretty-print），按括号配平切（S5）
         String reply = out;
@@ -494,6 +530,105 @@ public class AiService {
             }
         }
         return new AiDtos.ChatResult(sanitizeCardBody(reply), actions);
+    }
+
+    /** v1.25：客户端是否声明了工具集（null/空 = 老客户端，继续走 #ACT# 文本协议） */
+    private boolean hasTools(AiDtos.ChatRequest req) {
+        return req.tools() != null && !req.tools().isEmpty();
+    }
+
+    /**
+     * 对话 function calling 分支（v1.25 地基 A）：下发 tools schema，解析模型回的 tool_calls。
+     *
+     * <p>服务端不执行工具——账本数据在客户端 Room（读写分离：读类工具将来服务端直跑，
+     * 写类工具必须回客户端）。这里只把 tool_calls 原样回传，由客户端执行后回灌。
+     */
+    private AiDtos.ChatResult chatWithTools(AiDtos.ChatRequest req) {
+        ensureConfigured();
+        if (!LIMIT_CHAT.tryAcquire()) {
+            throw new BizException(HttpStatus.TOO_MANY_REQUESTS, "AI 忙不过来，稍后再试");
+        }
+        try {
+            Map<String, Object> body = new java.util.LinkedHashMap<>();
+            body.put("model", model);
+            body.put("temperature", 0.4);
+            body.put("max_tokens", 2000);
+            body.put("messages", List.of(
+                Map.of("role", "system", "content", buildChatSystem(req.persona(), true)),
+                Map.of("role", "user", "content", buildChatUser(req))
+            ));
+            body.put("tools", req.tools());
+            body.put("tool_choice", "auto");
+            String resp = client.post()
+                .uri("/chat/completions")
+                .header("Authorization", "Bearer " + apiKey)
+                .header("Content-Type", "application/json")
+                .body(body)
+                .retrieve()
+                .body(String.class);
+            JsonNode root = M.readTree(resp);
+            JsonNode msg = root.path("choices").path(0).path("message");
+            if (msg.isMissingNode()) {
+                throw new BizException(HttpStatus.BAD_GATEWAY, "AI 没回话，稍后再试");
+            }
+            List<AiDtos.ToolCall> calls = parseToolCalls(msg.path("tool_calls"));
+            String content = msg.path("content").asText("").trim();
+            if (calls.isEmpty() && content.isEmpty()) {
+                throw new BizException(HttpStatus.BAD_GATEWAY, "AI 没回话，稍后再试");
+            }
+            return new AiDtos.ChatResult(sanitizeCardBody(content), List.of(), calls);
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            throw glmError(e, "GLM call failed");
+        } finally {
+            LIMIT_CHAT.release();
+        }
+    }
+
+    /** 解析模型回的 tool_calls 数组；arguments 是 JSON 字符串，容忍模型给非法 JSON */
+    private List<AiDtos.ToolCall> parseToolCalls(JsonNode arr) {
+        java.util.ArrayList<AiDtos.ToolCall> out = new java.util.ArrayList<>();
+        if (arr == null || !arr.isArray()) return out;
+        for (JsonNode tc : arr) {
+            String fn = tc.path("function").path("name").asText("");
+            if (fn.isBlank()) continue;
+            String id = tc.path("id").asText("");
+            Map<String, Object> args = new java.util.LinkedHashMap<>();
+            String raw = tc.path("function").path("arguments").asText("");
+            if (!raw.isBlank()) {
+                try {
+                    JsonNode a = M.readTree(raw);
+                    if (a != null && a.isObject()) {
+                        args = M.convertValue(a, M.getTypeFactory()
+                                .constructMapType(Map.class, String.class, Object.class));
+                    }
+                } catch (Exception ex) {
+                    log.warn("tool_call args not json: {}", cut(raw, 80));
+                }
+            }
+            out.add(new AiDtos.ToolCall(id, fn, args));
+        }
+        return out;
+    }
+
+    /**
+     * GLM 异常 → 人话。非流式两处共用（chat / chatWithTools），文案与 v1.24 前完全一致。
+     */
+    private BizException glmError(Exception e, String label) {
+        if (e instanceof org.springframework.web.client.RestClientResponseException r) {
+            int sc = r.getStatusCode().value();
+            if (sc == 401) {
+                return new BizException(HttpStatus.SERVICE_UNAVAILABLE, "AI 密钥不对，联系管理员");
+            }
+            if (sc == 429) {
+                return new BizException(HttpStatus.TOO_MANY_REQUESTS, "AI 用得太频繁了，歇一会儿");
+            }
+            log.warn("{}: {} {}", label, sc, r.getResponseBodyAsString());
+            return new BizException(HttpStatus.BAD_GATEWAY, "AI 服务开了小差，稍后再试");
+        }
+        log.warn("{}: {}", label, e.toString());
+        return new BizException(HttpStatus.BAD_GATEWAY, "连不上 AI 服务，稍后再试");
     }
 
     /**
@@ -623,6 +758,42 @@ public class AiService {
         }
     }
 
+    /** v1.25：流式 tool_calls 累积槽（OpenAI 兼容：按 index 聚合 id/name/arguments 分片） */
+    private static final class ToolAcc {
+        String id = "";
+        final StringBuilder name = new StringBuilder();
+        final StringBuilder args = new StringBuilder();
+    }
+
+    /** 流式 tool_calls 累积结果 → JSON；id 与 arguments 一一对应回灌客户端执行 */
+    private String toolsJson(java.util.TreeMap<Integer, ToolAcc> accs) {
+        java.util.ArrayList<AiDtos.ToolCall> calls = new java.util.ArrayList<>();
+        for (ToolAcc a : accs.values()) {
+            if (a.name.length() == 0) continue;
+            Map<String, Object> args = new java.util.LinkedHashMap<>();
+            String raw = a.args.toString();
+            if (!raw.isBlank()) {
+                try {
+                    JsonNode n = M.readTree(raw);
+                    if (n != null && n.isObject()) {
+                        args = M.convertValue(n, M.getTypeFactory()
+                                .constructMapType(Map.class, String.class, Object.class));
+                    }
+                } catch (Exception e) {
+                    log.warn("tool_call args not json: {}", cut(raw, 80));
+                }
+            }
+            calls.add(new AiDtos.ToolCall(a.id, a.name.toString(), args));
+        }
+        Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("toolCalls", calls);
+        try {
+            return M.writeValueAsString(m);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     /** 流式对话：正文逐段回调；需动作时模型首行输出 #ACT#JSON，服务端吞掉该行改走 onAct */
     public void chatStream(
         AiDtos.ChatRequest req,
@@ -638,18 +809,25 @@ public class AiService {
             throw new BizException(HttpStatus.TOO_MANY_REQUESTS, "AI 忙不过来，稍后再试");
         }
         try {
-            Map<String, Object> body = Map.of(
-                "model", model,
-                "temperature", 0.4,
-                "max_tokens", 2000,
-                "stream", true,
-                "messages", List.of(
-                    Map.of("role", "system", "content", buildChatSystem(req.persona())),
-                    Map.of("role", "user", "content", buildChatUser(req))
-                )
-            );
+            Map<String, Object> body = new java.util.LinkedHashMap<>();
+            body.put("model", model);
+            body.put("temperature", 0.4);
+            body.put("max_tokens", 2000);
+            body.put("stream", true);
+            // v1.25：客户端声明工具集 → 流式 function calling
+            boolean toolsMode = hasTools(req);
+            body.put("messages", List.of(
+                Map.of("role", "system", "content", buildChatSystem(req.persona(), toolsMode)),
+                Map.of("role", "user", "content", buildChatUser(req))
+            ));
+            if (toolsMode) {
+                body.put("tools", req.tools());
+                body.put("tool_choice", "auto");
+            }
             final StringBuilder actBuf = new StringBuilder();
             final boolean[] actDone = {false};
+            // v1.25：流式 tool_calls 按 index 累积（OpenAI 兼容：首片有 id/name，后续片只补 arguments）
+            final java.util.TreeMap<Integer, ToolAcc> toolAccs = new java.util.TreeMap<>();
             // A-17：正文里的字面 #CARD# 在流式下也要转义（真卡片行放行），增量下发不能回改
             final CardStream cardStream = new CardStream();
             client.post()
@@ -667,7 +845,22 @@ public class AiService {
                             if (data.isEmpty() || data.equals("[DONE]")) continue;
                             JsonNode n;
                             try { n = M.readTree(data); } catch (Exception e) { continue; }
-                            String delta = n.path("choices").path(0).path("delta").path("content").asText("");
+                            JsonNode deltaNode = n.path("choices").path(0).path("delta");
+                            // v1.25：先累积 tool_calls 片段（content 此时通常为空）
+                            JsonNode tcs = deltaNode.path("tool_calls");
+                            if (tcs.isArray()) {
+                                for (JsonNode tc : tcs) {
+                                    int idx = tc.path("index").asInt(0);
+                                    ToolAcc acc = toolAccs.computeIfAbsent(idx, k -> new ToolAcc());
+                                    String id = tc.path("id").asText("");
+                                    if (!id.isBlank()) acc.id = id;
+                                    String fn = tc.path("function").path("name").asText("");
+                                    if (!fn.isBlank()) acc.name.append(fn);
+                                    JsonNode argsNode = tc.path("function").path("arguments");
+                                    if (!argsNode.isMissingNode()) acc.args.append(argsNode.asText(""));
+                                }
+                            }
+                            String delta = deltaNode.path("content").asText("");
                             if (delta.isEmpty()) continue;
                             // DeepSeek 偶发把换行转成字面 HTML 实体
                             delta = delta.replace("&#10;", "\n").replace("&amp;", "&");
@@ -705,6 +898,10 @@ public class AiService {
                         // A-17：把攒住的尾巴（截断前缀/孤立标记）补下发，别把正文末尾丢了
                         String tail = cardStream.flush();
                         if (!tail.isEmpty()) onDelta.accept(tail);
+                        // v1.25：流式 tool_calls 收尾 → 原样回传客户端执行（服务端不执行工具）
+                        if (!toolAccs.isEmpty()) {
+                            onAct.accept(toolsJson(toolAccs));
+                        }
                     }
                     return null;
                 });
@@ -727,7 +924,16 @@ public class AiService {
     }
 
     private String buildChatSystem(String persona) {
-        String system = CHAT_SYSTEM;
+        return buildChatSystem(persona, CHAT_SYSTEM);
+    }
+
+    /** v1.25：toolsMode=true 时换成工具模式提示词（动作改走 tools，正文不再写 #ACT#） */
+    private String buildChatSystem(String persona, boolean toolsMode) {
+        return buildChatSystem(persona, toolsMode ? CHAT_SYSTEM_TOOLS : CHAT_SYSTEM);
+    }
+
+    private String buildChatSystem(String persona, String base) {
+        String system = base;
         if ("savage".equals(persona)) {
             system = "你说话毒舌但善意，会吐槽用户乱花钱，像 Cleo，最后还是给建议。\n" + system;
         } else if ("gentle".equals(persona)) {

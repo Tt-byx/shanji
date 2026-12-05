@@ -96,6 +96,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.shanji.app.data.AiTools
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.Categories
 import com.shanji.app.data.ChatStore
@@ -103,7 +104,6 @@ import com.shanji.app.data.ChatStreamManager
 import com.shanji.app.data.Ledger
 import com.shanji.app.data.fmtAmount
 import com.shanji.app.data.toLocalDateTime
-import com.shanji.app.data.net.AiAction
 import com.shanji.app.data.net.AiChatMsg
 import com.shanji.app.data.net.AiChatReq
 import com.shanji.app.ui.common.IosPageTitle
@@ -798,16 +798,9 @@ fun ChatScreen(
      * - budget_set 的撤销动作攒起来统一弹：多项合成一条「已设置 N 项预算」，单项沿用原文案。
      */
     fun handleAct(actJson: String, cid: String) {
-        val act = runCatching {
-            kotlinx.serialization.json.Json.parseToJsonElement(actJson)
-                .let { it as? kotlinx.serialization.json.JsonObject ?: return@runCatching null }
-        }.getOrNull() ?: return
-        val actions = (act["actions"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { el ->
-            val o = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
-            val fn = (o["fn"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return@mapNotNull null
-            val params = o["params"] as? kotlinx.serialization.json.JsonObject
-            AiAction(fn, params?.mapValues { it.value } ?: emptyMap())
-        } ?: emptyList()
+        // v1.25：act 可能是 tool_calls（工具模式）或 actions（老 #ACT#），统一解析成同一份动作
+        val actions = AiTools.parseAct(actJson)
+        if (actions.isEmpty()) return
 
         // 本轮动作结果（按执行顺序攒）。最后只拼一条消息 → 只发一轮
         val results = mutableListOf<String>()
@@ -1088,7 +1081,11 @@ fun ChatScreen(
                 ChatStore.buildMemory(ctx, cid)
             }
             android.util.Log.d("SHANJI", "send: memory 构建完成 msgs=${mem.size}")
-            val req = AiChatReq(capMemory(mem).map { AiChatMsg(it.first, it.second) }, monthContext(viewYm), persona)
+            // v1.25：首轮声明工具集 → 模型用 tool_calls 而不是正文 #ACT#（二轮不传，避免动作循环）
+            val req = AiChatReq(
+                capMemory(mem).map { AiChatMsg(it.first, it.second) },
+                monthContext(viewYm), persona, AiTools.requestTools()
+            )
             runCatching { ChatStreamManager.start(ctx, cid, req) }
                 .onSuccess { startPending = false } // 气泡与增量由快照同步负责
                 .onFailure {

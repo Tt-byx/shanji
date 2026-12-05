@@ -34,12 +34,39 @@ public class AiDtos {
         String time
     ) {}
 
-    /** 对话（查账/记账），多轮由客户端维护 */
-    public record ChatRequest(List<Message> messages, String context, String persona) {}
+    /**
+     * 对话（查账/记账），多轮由客户端维护。
+     *
+     * <p>tools 为 null/空 = 老客户端走 {@code #ACT#} 文本协议（v1.25 之前的行为，全量保留）；
+     * 非空 = 新客户端声明「我会执行这些工具」，服务端改走 OpenAI 兼容 function calling，
+     * 模型回 tool_calls 而不是在正文里手写 JSON。schema 由客户端给（工具的执行方在客户端）。
+     */
+    public record ChatRequest(List<Message> messages, String context, String persona, List<Tool> tools) {
+        /** 兼容旧客户端/旧 APK：不带 tools */
+        public ChatRequest(List<Message> messages, String context, String persona) {
+            this(messages, context, persona, null);
+        }
+    }
 
     public record Message(String role, String content) {}
 
-    public record ChatResult(String reply, List<Action> actions) {}
+    /**
+     * 工具 schema（OpenAI 兼容）：{@code {"type":"function","function":{...}}}。
+     * function 里是 name/description/parameters(JSON Schema)，服务端原样透传给模型。
+     */
+    public record Tool(String type, Map<String, Object> function) {}
+
+    /**
+     * 模型发起的工具调用：id 用于回灌 tool 结果（OpenAI 协议要求一一对应），
+     * arguments 已由服务端把 JSON 字符串解析成 Map（模型也可能给非法 JSON → 空 Map + raw 保留）。
+     */
+    public record ToolCall(String id, String name, Map<String, Object> arguments) {}
+
+    public record ChatResult(String reply, List<Action> actions, List<ToolCall> toolCalls) {
+        public ChatResult(String reply, List<Action> actions) {
+            this(reply, actions, List.of());
+        }
+    }
 
     /**
      * 客户端执行的动作：
