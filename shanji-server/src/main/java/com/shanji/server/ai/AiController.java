@@ -132,7 +132,7 @@ public class AiController {
                 if (done) {
                     // A-02：done 事件带 status（"ok"|"error"），客户端据此区分成功/失败终态；
                     // 旧客户端忽略 data 行，格式向后兼容
-                    writeData(out, "done", "{\"status\":\"" + status + "\"}");
+                    writeData(out, "done", "{\"status\":\"" + status + "\",\"promptTokens\":" + task.promptTokens + ",\"completionTokens\":" + task.completionTokens + "}");
                     out.flush();
                     return;
                 }

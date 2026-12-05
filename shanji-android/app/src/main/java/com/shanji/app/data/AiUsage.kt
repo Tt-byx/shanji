@@ -21,14 +21,18 @@ data class AiCallEntry(
     val err: String = ""
 )
 
-/** 分端点聚合（当月）：次数、失败、平均耗时 */
+/** 分端点聚合（当月）：次数、失败、平均耗时、token 用量（v1.25 补） */
 data class AiEndpointStat(
     val ep: String,
     val label: String,
     val total: Int,
     val fail: Int,
-    val avgMs: Long
-)
+    val avgMs: Long,
+    val promptTokens: Long = 0L,
+    val completionTokens: Long = 0L
+) {
+    val tokens: Long get() = promptTokens + completionTokens
+}
 
 /**
  * AI 使用统计（端侧口径）：按月 + 分端点记录调用次数、失败次数、耗时与失败原因。
@@ -64,6 +68,35 @@ object AiUsage {
     }
 
     private fun key(): String = java.time.YearMonth.now().toString()
+
+    /**
+     * v1.25 补：记一次调用的 token 用量（服务端通过 X-Ai-*-Tokens 头 / done 事件回传）。
+     * 与 [record] 分开记，避免调用点为了 token 改一堆签名。
+     */
+    fun recordTokens(context: Context, ep: String, prompt: Long, completion: Long) {
+        if (prompt <= 0 && completion <= 0) return
+        synchronized(lock) {
+            val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val k = key()
+            p.edit()
+                .putLong("${k}_pt", p.getLong("${k}_pt", 0L) + prompt)
+                .putLong("${k}_ct", p.getLong("${k}_ct", 0L) + completion)
+                .putLong("${k}_${ep}_pt", p.getLong("${k}_${ep}_pt", 0L) + prompt)
+                .putLong("${k}_${ep}_ct", p.getLong("${k}_${ep}_ct", 0L) + completion)
+                .apply()
+        }
+    }
+
+    /** 当月 token 合计（prompt, completion） */
+    fun monthlyTokens(context: Context): Pair<Long, Long> = synchronized(lock) {
+        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val k = key()
+        p.getLong("${k}_pt", 0L) to p.getLong("${k}_ct", 0L)
+    }
+
+    /** 粗略成本估算（元）：按 ¥2/百万输入 + ¥8/百万输出，仅给用户一个量级 */
+    fun estimateCost(prompt: Long, completion: Long): Double =
+        prompt / 1_000_000.0 * 2.0 + completion / 1_000_000.0 * 8.0
 
     /** 记一次调用结果。ep 用上面的端点 key；ms 为端到端耗时（毫秒）。 */
     fun record(
@@ -124,7 +157,9 @@ object AiUsage {
                     label = label(ep),
                     total = total,
                     fail = p.getInt("${k}_${ep}_fail", 0),
-                    avgMs = p.getLong("${k}_${ep}_ms", 0L) / total
+                    avgMs = p.getLong("${k}_${ep}_ms", 0L) / total,
+                    promptTokens = p.getLong("${k}_${ep}_pt", 0L),
+                    completionTokens = p.getLong("${k}_${ep}_ct", 0L)
                 )
             }
             .sortedByDescending { it.total }

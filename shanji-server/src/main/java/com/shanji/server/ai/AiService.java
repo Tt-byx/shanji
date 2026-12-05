@@ -118,6 +118,7 @@ public class AiService {
                 .retrieve()
                 .body(String.class);
             JsonNode root = M.readTree(resp);
+            AiUsageContext.from(root);
             JsonNode content = root.path("choices").path(0).path("message").path("content");
             if (content.isMissingNode() || content.asText().isBlank()) {
                 throw new BizException(HttpStatus.BAD_GATEWAY, "AI 没回话，稍后再试");
@@ -213,7 +214,9 @@ public class AiService {
                 .body(body)
                 .retrieve()
                 .body(String.class);
-            JsonNode content = M.readTree(resp).path("choices").path(0).path("message").path("content");
+            JsonNode root = M.readTree(resp);
+            AiUsageContext.from(root);
+            JsonNode content = root.path("choices").path(0).path("message").path("content");
             if (content.isMissingNode() || content.asText().isBlank()) {
                 throw new BizException(HttpStatus.BAD_GATEWAY, "AI 没回话，稍后再试");
             }
@@ -567,6 +570,7 @@ public class AiService {
                 .retrieve()
                 .body(String.class);
             JsonNode root = M.readTree(resp);
+            AiUsageContext.from(root);
             JsonNode msg = root.path("choices").path(0).path("message");
             if (msg.isMissingNode()) {
                 throw new BizException(HttpStatus.BAD_GATEWAY, "AI 没回话，稍后再试");
@@ -828,6 +832,7 @@ public class AiService {
                 .retrieve()
                 .body(String.class);
             JsonNode root = M.readTree(resp);
+            AiUsageContext.from(root);
             JsonNode msg = root.path("choices").path(0).path("message");
             return new Turn(msg.path("content").asText(""), parseToolCalls(msg.path("tool_calls")));
         } catch (BizException e) {
@@ -938,6 +943,8 @@ public class AiService {
             body.put("temperature", 0.4);
             body.put("max_tokens", 2000);
             body.put("stream", true);
+            // v1.25 补：流式也索要 usage（OpenAI 兼容 stream_options）
+            body.put("stream_options", Map.of("include_usage", true));
             // v1.25：客户端声明工具集 → 流式 function calling
             boolean toolsMode = hasTools(req);
             // v1.28：有用户身份时先做读类工具预跑（服务端自己查账回灌），再流式收尾
@@ -959,6 +966,7 @@ public class AiService {
             }
             final StringBuilder actBuf = new StringBuilder();
             final boolean[] actDone = {false};
+            final long[] streamUsage = {0L, 0L};   // v1.25 补：prompt/completion tokens
             // v1.25：流式 tool_calls 按 index 累积（OpenAI 兼容：首片有 id/name，后续片只补 arguments）
             final java.util.TreeMap<Integer, ToolAcc> toolAccs = new java.util.TreeMap<>();
             // A-17：正文里的字面 #CARD# 在流式下也要转义（真卡片行放行），增量下发不能回改
@@ -978,6 +986,12 @@ public class AiService {
                             if (data.isEmpty() || data.equals("[DONE]")) continue;
                             JsonNode n;
                             try { n = M.readTree(data); } catch (Exception e) { continue; }
+                            // v1.25 补：usage 通常在最后的独立 chunk（choices 为空）
+                            JsonNode u = n.path("usage");
+                            if (!u.isMissingNode() && !u.isNull()) {
+                                streamUsage[0] = u.path("prompt_tokens").asLong(0);
+                                streamUsage[1] = u.path("completion_tokens").asLong(0);
+                            }
                             JsonNode deltaNode = n.path("choices").path(0).path("delta");
                             // v1.25：先累积 tool_calls 片段（content 此时通常为空）
                             JsonNode tcs = deltaNode.path("tool_calls");
@@ -1038,6 +1052,7 @@ public class AiService {
                     }
                     return null;
                 });
+            AiUsageContext.set(streamUsage[0], streamUsage[1]);
         } catch (BizException e) {
             throw e;
         } catch (org.springframework.web.client.RestClientResponseException e) {

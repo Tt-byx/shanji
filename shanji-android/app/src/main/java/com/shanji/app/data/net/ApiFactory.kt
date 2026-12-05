@@ -13,6 +13,20 @@ import java.util.concurrent.TimeUnit
    登录页不再展示/允许修改服务器地址（私有配置 server-url.properties 不入库） */
 object ApiFactory {
 
+    /** AI 端点路径 → AiUsage 的端点 key（与 AiUsage.label 一一对应） */
+    private fun aiEndpoint(path: String): String = when {
+        path.contains("/parse") -> "parse"
+        path.contains("/vision") -> "vision"
+        path.contains("/chat") -> "chat"
+        path.contains("/insight") -> "insight"
+        path.contains("/subscribe-scan") -> "subscribe"
+        path.contains("/duplicate-scan") -> "duplicate"
+        path.contains("/classify-batch") -> "classify"
+        path.contains("/search-plan") -> "search"
+        else -> "other"
+    }
+
+
     val DEFAULT_URL: String = com.shanji.app.BuildConfig.SERVER_URL
 
     // encodeDefaults=true：accountId 等默认值字段必须上送，否则服务端收到 null 违反非空约束
@@ -76,6 +90,18 @@ object ApiFactory {
         val aiClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(90, TimeUnit.SECONDS)
+            // v1.25 补：读服务端回传的 token 用量（非流式端点走响应头）
+            .addInterceptor { chain ->
+                val resp = chain.proceed(chain.request())
+                val pt = resp.header("X-Ai-Prompt-Tokens")?.toLongOrNull()
+                val ct = resp.header("X-Ai-Completion-Tokens")?.toLongOrNull()
+                if (pt != null || ct != null) {
+                    com.shanji.app.data.AiUsage.recordTokens(
+                        context, aiEndpoint(chain.request().url.encodedPath), pt ?: 0L, ct ?: 0L
+                    )
+                }
+                resp
+            }
             .build()
         return Retrofit.Builder()
             .baseUrl(url)

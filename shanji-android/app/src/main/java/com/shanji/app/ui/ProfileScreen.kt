@@ -895,12 +895,22 @@ private fun AiSettingsDialog(onDismiss: () -> Unit, onOpenMemory: () -> Unit) {
                     "本月 AI 调用 $aiTotal 次 · 失败 $aiFail 次",
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                // v1.25 补：token / 成本维度（服务端 usage 回传，客户端按月累计）
+                val (pt, ct) = AiUsage.monthlyTokens(context)
+                if (pt + ct > 0) {
+                    Text(
+                        "token $pt 输入 + $ct 输出 · 估算成本 ¥" +
+                            String.format("%.4f", AiUsage.estimateCost(pt, ct)),
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 val eps = AiUsage.endpoints(context)
                 if (eps.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
                     eps.forEach { s ->
                         Text(
-                            "${s.label} · ${s.total} 次 · 失败 ${s.fail} · 均 ${fmtAiSeconds(s.avgMs)}s",
+                            "${s.label} · ${s.total} 次 · 失败 ${s.fail} · 均 ${fmtAiSeconds(s.avgMs)}s" +
+                                if (s.tokens > 0) " · ${s.tokens} tokens" else "",
                             fontSize = 11.sp, lineHeight = 16.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

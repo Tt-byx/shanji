@@ -212,7 +212,10 @@ object ChatStreamManager {
                             // A-02：done 的 data 行带 status（{"status":"ok"|"error"}），
                             // 旧服务端不发 data → 解析失败按 "ok" 处理，行为与旧版一致
                             val st = doneStatus(data.toString())
-                            finish(context, messageId, null, failed = st == "error")
+                            // v1.25 补：done 事件带 promptTokens/completionTokens
+                            val pt = doneLong(data.toString(), "promptTokens")
+                            val ct = doneLong(data.toString(), "completionTokens")
+                            finish(context, messageId, null, failed = st == "error", promptTokens = pt, completionTokens = ct)
                             return true
                         }
                         "expired" -> {
@@ -245,7 +248,14 @@ object ChatStreamManager {
      * - AiUsage 在此按终态计数（原来任务创建即记成功，失败次数系统性偏低）；
      * - 消息以 role="error" 落库：UI 照常显示，但 ChatStore.buildMemory 会过滤，错误文案不喂回模型。
      */
-    private suspend fun finish(context: Context, messageId: String, failureMsg: String?, failed: Boolean) {
+    private suspend fun finish(
+        context: Context,
+        messageId: String,
+        failureMsg: String?,
+        failed: Boolean,
+        promptTokens: Long = 0L,
+        completionTokens: Long = 0L
+    ) {
         val snap = _snapshots.value[messageId] ?: return
         if (snap.status != Status.STREAMING) return // 幂等：重复终态不再计数/落库（防 AiUsage 双记）
         var text = snap.text
@@ -269,6 +279,7 @@ object ChatStreamManager {
             context, "chat", status != Status.ERROR, elapsed,
             if (status == Status.ERROR) text else null
         )
+        AiUsage.recordTokens(context, "chat", promptTokens, completionTokens)
         // 结构化卡片（act JSON 的 card 字段）随正文持久化成 #CARD# 行：
         // 切走/重进会话仍能渲染，渲染时该行从 Markdown 正文中剥离
         val cardJson = if (status == Status.DONE) snap.act?.let { extractCard(it) } else null
@@ -285,6 +296,13 @@ object ChatStreamManager {
     }
 
     /** 解析 done 事件 data 行的 status（{"status":"ok"|"error"}）；空/解析不了按 "ok"（旧服务端不发 data） */
+    /** 从 done 的 data JSON 里取 long 字段（旧服务端没有该字段 → 0） */
+    private fun doneLong(raw: String, key: String): Long = runCatching {
+        kotlinx.serialization.json.Json.parseToJsonElement(raw)
+            .let { (it as kotlinx.serialization.json.JsonObject)[key] }
+            ?.let { (it as kotlinx.serialization.json.JsonPrimitive).content.toLongOrNull() } ?: 0L
+    }.getOrDefault(0L)
+
     private fun doneStatus(data: String): String = runCatching {
         org.json.JSONObject(data).optString("status", "ok").ifBlank { "ok" }
     }.getOrDefault("ok")

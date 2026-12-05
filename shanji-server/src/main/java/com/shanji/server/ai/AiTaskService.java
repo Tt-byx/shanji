@@ -41,6 +41,9 @@ public class AiTaskService {
         /** A-02：终态成功/失败区分（"ok"/"error"），随 done 事件下发；
          *  失败时正文仍是给人看的人话错误，但客户端据此不把它当模型输出喂回上下文 */
         public volatile String status = "ok";
+        /** v1.25 补：本次生成消耗的 token（done 事件回传客户端记账） */
+        public volatile long promptTokens;
+        public volatile long completionTokens;
         public final long createdAt = System.currentTimeMillis();
     }
 
@@ -137,6 +140,12 @@ public class AiTaskService {
             }
             log.warn("ai task {} failed: {}", t.id, e.toString());
         } finally {
+            var usage = AiUsageContext.get();
+            if (usage != null) {
+                t.promptTokens = usage[0];
+                t.completionTokens = usage[1];
+                AiUsageContext.clear();
+            }
             synchronized (t) { t.done = true; t.notifyAll(); }
             flush(t);
             log.info("ai task {} done, len={}", t.id, t.content.length());
