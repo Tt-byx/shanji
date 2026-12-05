@@ -192,6 +192,8 @@ class TxStore(context: Context) {
     /** 导出专用：默认值也写出来（见 exportJson 注释），读旧文件仍走上面的 json */
     private val backupJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val dao = AppDatabase.getInstance(context).txDao()
+    /** v1.26 账务底座：月结锁定（锁定月的账单不允许增删改） */
+    private val lockDao = AppDatabase.getInstance(context).monthLockDao()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val txs = mutableStateListOf<Tx>()
@@ -240,10 +242,44 @@ class TxStore(context: Context) {
     // notifyChanged 必须在写库完成之后调用（D2）：先通知会让小组件读到旧数据。
     // updatedAt 一律取 SyncClock.now()（A15）：它和云同步比较用的时基同源，
     // 未校准时等于本机时钟，所以这次替换对现网行为零影响。
-    fun add(tx: Tx) { scope.launch { dao.insert(tx.toEntity(updatedAt = SyncClock.now())); AppStore.notifyChanged() } }
-    fun update(tx: Tx) { scope.launch { dao.update(tx.toEntity(updatedAt = SyncClock.now())); AppStore.notifyChanged() } }
+    private fun ymOf(ts: Long): String =
+        java.time.Instant.ofEpochMilli(ts).atZone(java.time.ZoneId.systemDefault())
+            .toLocalDate().let { "%04d-%02d".format(it.year, it.monthValue) }
+
+    // 锁定 = 行存在且尚未解锁（unlockTrail 为空）。解锁不删行，留痕才不会丢。
+    private suspend fun isLocked(ym: String): Boolean =
+        lockDao.find(ym)?.let { it.unlockTrail.isBlank() } ?: false
+
+    fun add(tx: Tx) {
+        scope.launch {
+            // v1.26：月结锁定——锁定月的账单不允许增删改
+            if (isLocked(ymOf(tx.ts))) {
+                android.util.Log.w("SHANJI", "month locked, skip add " + ymOf(tx.ts))
+                return@launch
+            }
+            dao.insert(tx.toEntity(updatedAt = SyncClock.now()))
+            AppStore.notifyChanged()
+        }
+    }
+    fun update(tx: Tx) {
+        scope.launch {
+            // v1.26：月结锁定——锁定月的账单不允许增删改
+            if (isLocked(ymOf(tx.ts))) {
+                android.util.Log.w("SHANJI", "month locked, skip update " + ymOf(tx.ts))
+                return@launch
+            }
+            dao.update(tx.toEntity(updatedAt = SyncClock.now()))
+            AppStore.notifyChanged()
+        }
+    }
     fun remove(id: String) {
         scope.launch {
+            // v1.26：月结锁定——锁定月的账单不允许增删改
+            val tx = dao.get(id)?.toDomain()
+            if (tx != null && isLocked(ymOf(tx.ts))) {
+                android.util.Log.w("SHANJI", "month locked, skip remove " + ymOf(tx.ts))
+                return@launch
+            }
             dao.delete(id, SyncClock.now())
             AppStore.notifyChanged()
         }
@@ -259,7 +295,12 @@ class TxStore(context: Context) {
     fun removeMany(ids: List<String>) {
         if (ids.isEmpty()) return
         scope.launch {
-            dao.deleteMany(ids, SyncClock.now())
+            // v1.26：月结锁定——跳过已锁定月的账单，其余照旧删
+            val unlocked = ids.filter { id ->
+                dao.get(id)?.toDomain()?.let { !isLocked(ymOf(it.ts)) } ?: true
+            }
+            if (unlocked.isEmpty()) return@launch
+            dao.deleteMany(unlocked, SyncClock.now())
             AppStore.notifyChanged()
         }
     }
@@ -292,7 +333,12 @@ class TxStore(context: Context) {
     fun setCategory(ids: List<String>, category: String) {
         if (ids.isEmpty()) return
         scope.launch {
-            dao.setCategoryMany(ids, category, SyncClock.now())
+            // v1.26：月结锁定——跳过已锁定月的账单
+            val unlocked = ids.filter { id ->
+                dao.get(id)?.toDomain()?.let { !isLocked(ymOf(it.ts)) } ?: true
+            }
+            if (unlocked.isEmpty()) return@launch
+            dao.setCategoryMany(unlocked, category, SyncClock.now())
             AppStore.notifyChanged()
         }
     }
@@ -305,7 +351,12 @@ class TxStore(context: Context) {
     fun setAccount(ids: List<String>, accountId: String) {
         if (ids.isEmpty()) return
         scope.launch {
-            dao.setAccountMany(ids, accountId, SyncClock.now())
+            // v1.26：月结锁定——跳过已锁定月的账单
+            val unlocked = ids.filter { id ->
+                dao.get(id)?.toDomain()?.let { !isLocked(ymOf(it.ts)) } ?: true
+            }
+            if (unlocked.isEmpty()) return@launch
+            dao.setAccountMany(unlocked, accountId, SyncClock.now())
             AppStore.notifyChanged()
         }
     }

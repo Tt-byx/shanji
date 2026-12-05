@@ -136,6 +136,17 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
 /* DB 8 → 9：工具调用审计日志（v1.25 地基 D）
  * - tool_calls：模型在何时、用哪个工具、拿什么参数、动了什么、结果如何；
  * - 不做云同步：本机行为数据，丢了只影响「Agent 建议准确率」统计。 */
+/* DB 9 → 10：月结锁定（v1.26 账务底座） */
+val MIGRATION_9_10 = object : Migration(9, 10) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `month_lock` (" +
+                "`ym` TEXT NOT NULL, `lockedAt` INTEGER NOT NULL, " +
+                "`unlockTrail` TEXT NOT NULL, PRIMARY KEY(`ym`))"
+        )
+    }
+}
+
 val MIGRATION_8_9 = object : Migration(8, 9) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL(

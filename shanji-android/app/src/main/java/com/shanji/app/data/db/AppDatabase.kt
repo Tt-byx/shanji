@@ -8,8 +8,8 @@ import androidx.room.RoomDatabase
 @Database(
     entities = [TxEntity::class, AccountEntity::class, BudgetEntity::class, RecurringEntity::class,
         ConversationEntity::class, ChatMessageEntity::class, BudgetSnapshotEntity::class,
-        AiSuggestionEntity::class, ToolCallEntity::class],
-    version = 9, exportSchema = true
+        AiSuggestionEntity::class, ToolCallEntity::class, MonthLockEntity::class],
+    version = 10, exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
 
@@ -25,6 +25,9 @@ abstract class AppDatabase : RoomDatabase() {
     /** v1.25 工具调用审计（地基 D） */
     abstract fun toolCallDao(): ToolCallDao
 
+    /** v1.26 账务底座：月结锁定 */
+    abstract fun monthLockDao(): MonthLockDao
+
     companion object {
         @Volatile
         private var instance: AppDatabase? = null
@@ -36,7 +39,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "shanji.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                     .build().also { instance = it }
             }
     }

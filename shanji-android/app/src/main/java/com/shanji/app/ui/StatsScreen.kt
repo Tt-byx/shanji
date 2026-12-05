@@ -128,6 +128,17 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
 
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    // v1.26 账务底座：月结锁定（当前月）。锁定后该月账单不允许增删改
+    var monthLocked by remember { mutableStateOf(false) }
+    var showLockDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(ym) {
+        monthLocked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                com.shanji.app.data.db.AppDatabase.getInstance(ctx)
+                    .monthLockDao().find(ym.toString())?.let { it.unlockTrail.isBlank() } ?: false
+            }.getOrDefault(false)
+        }
+    }
     // 五组统计只在 数据版本/周月切换/跨月 时重算，避免无关重组跑 O(n)
     val dataVersion = AppStore.version.value
     val view = remember(range, dataVersion, ym) { buildStatsView(isWeek, txs, ym) }
@@ -369,6 +380,15 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
                 style = MaterialTheme.typography.displayLarge,
                 modifier = Modifier.weight(1f)
             )
+            // v1.26 账务底座：月结锁定入口
+            TextButton(onClick = { showLockDialog = true }) {
+                Text(
+                    if (monthLocked) "已结账" else "月结",
+                    fontSize = 13.sp,
+                    color = if (monthLocked) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             IconButton(onClick = onCalendar) {
                 Icon(
                     Icons.Filled.CalendarMonth, "日历",
@@ -658,6 +678,46 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
 
     // 洞察数字溯源明细（F22 共享弹层；统计页只读，不带编辑入口）
     TraceSheet(query = traceQuery, onDismiss = { traceQuery = null })
+
+    // v1.26 月结锁定确认（锁定 / 解锁都要明确点一下，解锁写留痕）
+    if (showLockDialog) {
+        AlertDialog(
+            onDismissRequest = { showLockDialog = false },
+            title = { Text(if (monthLocked) "解除月结锁定？" else "月结锁定 $ym？") },
+            text = {
+                Text(
+                    if (monthLocked) "解锁后该月账单可以再修改，解锁会留痕。"
+                    else "锁定后该月账单不能再增删改；需要修改时必须先解除锁定并留痕。",
+                    fontSize = 14.sp, lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showLockDialog = false
+                    val wasLocked = monthLocked
+                    val dao = com.shanji.app.data.db.AppDatabase.getInstance(ctx).monthLockDao()
+                    scope.launch {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            if (wasLocked) {
+                                // 解锁不删行：留下 unlockTrail 作为重开痕迹
+                                dao.markUnlocked(ym.toString(), System.currentTimeMillis().toString() + ";manual unlock")
+                            } else {
+                                dao.insert(
+                                    com.shanji.app.data.db.MonthLockEntity(
+                                        ym = ym.toString(),
+                                        lockedAt = System.currentTimeMillis()
+                                    )
+                                )
+                            }
+                        }
+                        monthLocked = !wasLocked
+                        android.widget.Toast.makeText(ctx, if (wasLocked) "已解除月结锁定" else "已结账锁定", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text(if (monthLocked) "解除" else "锁定") }
+            },
+            dismissButton = { TextButton(onClick = { showLockDialog = false }) { Text("取消") } }
+        )
+    }
 
     // U5：addTx 确认弹层——金额/商户/分类过目后再入库（type/category 先 sanitize 收口）
     pendingAdd?.let { p ->
