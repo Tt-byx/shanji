@@ -80,7 +80,11 @@ object ChatStreamManager {
         }
         // A-02：这里不再记成功——创建任务≠生成成功，改在 finish 按终态计数（失败会拉高失败次数）
         val id = resp.data
-        android.util.Log.d("SHANJI", "stream start id=${id.take(8)} conv=${conversationId.take(6)}")
+        android.util.Log.d(
+            "SHANJI",
+            "stream start id=${id.take(8)} conv=${conversationId.take(6)} " +
+                "tools=${req.tools?.size ?: 0} allowAct=$allowAct"
+        )
         pruneFinished()
         _snapshots.update {
             it + (id to Snapshot(

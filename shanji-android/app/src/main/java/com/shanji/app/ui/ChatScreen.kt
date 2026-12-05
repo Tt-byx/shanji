@@ -395,6 +395,12 @@ data class AiTxDraft(val amount: Double, val merchant: String, val category: Str
 private const val MAX_CONTEXT_CHARS = 6000
 
 /**
+ * v1.25 多步循环上限：模型自己决定下一步做什么，但最多再跑 3 轮工具调用（防死循环）。
+ * 每轮都会带 tool 结果回灌，模型可以「查完再查 / 查完再算 / 算完再记」。
+ */
+private const val MAX_TOOL_ROUNDS = 3
+
+/**
  * AI 问账本 tab：DeepSeek 风格 —— 欢迎态居中大标题+建议 chips，
  * 后台流式（ChatStreamManager 全局管理，切会话/最小化不断流）+ 本地记忆 + 会话管理，
  * 吸底滚动（贴底跟随、用户上翻不打断、「回到底部」悬浮按钮）。
@@ -413,6 +419,8 @@ fun ChatScreen(
     var convId by remember { mutableStateOf<String?>(null) }
     var input by remember { mutableStateOf("") }
     var startPending by remember { mutableStateOf(false) } // POST /chat/task 进行中
+    // v1.25：本轮已跑了几次工具调用（0 = 首轮还没执行工具）。超过 MAX_TOOL_ROUNDS 就收束成纯对话轮。
+    var toolRound by remember { mutableStateOf(0) }
     var showHistory by remember { mutableStateOf(false) }   // 历史抽屉：挂载标志（含退场动画期）
     var drawerOpen by remember { mutableStateOf(false) }    // 抽屉动画目标态
     var conversations by remember { mutableStateOf<List<com.shanji.app.data.db.ConversationEntity>>(emptyList()) }
@@ -633,16 +641,31 @@ fun ChatScreen(
         return sb.toString()
     }
 
-    /** 把本轮查询/动作结果回传 AI 出第二轮（第二轮走后台任务，allowAct=false 不递归） */
-    fun runFollowUp(resultText: String, cid: String) {
-        startPending = true // 同步置位：首轮 DONE 到二轮任务创建之间 busy 不出现空窗
+    /**
+     * 把本轮工具执行结果回灌给 AI 出下一轮。
+     *
+     * v1.24 之前是 allowAct=false 硬禁再出动作（「模型说一次、你执行一次」）。
+     * v1.25 改成：[round] < [MAX_TOOL_ROUNDS] 时继续带 tools 且 allowAct=true，
+     * 模型可以自己决定再查一次/换口径查/到此为止直接回答——这是 Agent 与问答的分界线。
+     * 到上限后退回纯对话轮（不带 tools），保证一定收敛。
+     */
+    fun runFollowUp(resultText: String, cid: String, round: Int) {
+        val more = round < MAX_TOOL_ROUNDS
+        startPending = true // 同步置位：上一轮 DONE 到下一轮任务创建之间 busy 不出现空窗
         scope.launch {
-            // 首轮回复已由 ChatStreamManager 以 messageId 幂等落库，这里只补查询结果
+            // 上一轮回复已由 ChatStreamManager 以 messageId 幂等落库，这里只补工具结果
             withContext(Dispatchers.IO) { ChatStore.append(ctx, cid, "user", "[系统] $resultText") }
             val mem = withContext(Dispatchers.IO) { ChatStore.buildMemory(ctx, cid) }
-            val req = AiChatReq(capMemory(mem).map { AiChatMsg(it.first, it.second) }, monthContext(viewYm), persona)
-            runCatching { ChatStreamManager.start(ctx, cid, req, allowAct = false) }
-                .onSuccess { startPending = false }
+            val req = AiChatReq(
+                capMemory(mem).map { AiChatMsg(it.first, it.second) },
+                monthContext(viewYm), persona,
+                if (more) AiTools.requestTools() else null
+            )
+            runCatching { ChatStreamManager.start(ctx, cid, req, allowAct = more) }
+                .onSuccess {
+                    startPending = false
+                    if (more) toolRound = round
+                }
                 .onFailure {
                     startPending = false
                     android.util.Log.w("SHANJI", "round2 start fail: ${it.message}")
@@ -809,11 +832,17 @@ fun ChatScreen(
         fun flush() {
             if (pendingAsync > 0) return // 还有异步动作没回来：等它并进来再一起发
             if (results.isNotEmpty()) {
-                // 一条消息带全部结果；明确告诉模型动作已执行完，它只负责说话
+                val nextRound = toolRound + 1
+                val more = nextRound <= MAX_TOOL_ROUNDS
+                // 一条消息带全部结果；明确告诉模型动作已执行完
                 runFollowUp(
                     "[动作结果] " + results.joinToString("；") +
-                        "（以上动作已执行完，请直接回应用户，不要再输出动作）",
-                    cid
+                        if (more) {
+                            "（以上动作已执行完。需要更多数据可以继续调用工具；信息足够了就直接回答用户，不要再输出 #ACT#）"
+                        } else {
+                            "（以上动作已执行完，请直接回应用户，不要再输出动作）"
+                        },
+                    cid, nextRound
                 )
             } else if (asyncUsed) {
                 startPending = false // 只有本地回执（subscribe 直接入库）：不需要二轮，别一直转圈
@@ -1060,7 +1089,7 @@ fun ChatScreen(
         val q = input.trim()
         if (q.isEmpty() || busy) return
         val cid = convId ?: return
-        input = ""; startPending = true
+        input = ""; startPending = true; toolRound = 0
         showStoppedHint = false // UI#13：开始新一轮，「已停止」提示只属于上一条
         android.util.Log.d("SHANJI", "send: 发送 q=${q.take(30)}")
         items.add(ChatItem("u${System.nanoTime()}", "user", q))
@@ -1160,8 +1189,10 @@ fun ChatScreen(
                     if (cur.text != text || cur.streaming != streaming || cur.role != role) {
                         items[idx] = cur.copy(text = text, streaming = streaming, role = role)
                     }
-                } else {
-                    // 不在列表（Room 里没有 =尚未落库的进行中任务）→ 追加气泡
+                } else if (text.isNotBlank()) {
+                    // 不在列表（Room 里没有 =尚未落库的进行中任务）→ 追加气泡。
+                    // v1.25：正文为空说明这一轮只是「调工具」（tool_calls 没有正文），
+                    // 交给下一轮出答案，绝不能在这里留一个空气泡——多步循环会连出好几个。
                     items.add(ChatItem(t.messageId, role, text, streaming))
                 }
             }
