@@ -74,6 +74,7 @@ import androidx.navigation.compose.rememberNavController
 import com.shanji.app.data.AppStore
 import com.shanji.app.ui.AccountsScreen
 import com.shanji.app.ui.AiMemoryScreen
+import com.shanji.app.ui.ReconcileScreen
 import com.shanji.app.ui.AppSnack
 import com.shanji.app.ui.AiTxDraft
 import com.shanji.app.ui.BulkClassifyScreen
@@ -93,6 +94,7 @@ import com.shanji.app.ui.nav.CalendarRoute
 import com.shanji.app.ui.nav.DuplicateRoute
 import com.shanji.app.ui.nav.LoginRoute
 import com.shanji.app.ui.nav.RecurringRoute
+import com.shanji.app.ui.nav.ReconcileRoute
 import com.shanji.app.ui.nav.Route
 import com.shanji.app.ui.nav.SearchRoute
 import com.shanji.app.ui.nav.TabRoute
@@ -494,9 +496,13 @@ fun MainApp(nav: State<NavReq>) {
                     )
                 }
                 composable<TabRoute.Accounts> {
-                    AccountsScreen(onTransfer = {
-                        editingId = null; recordType = "transfer"; showRecord = true
-                    })
+                    AccountsScreen(
+                        onTransfer = {
+                            editingId = null; recordType = "transfer"; showRecord = true
+                        },
+                        // v1.26 账务底座：账户对账
+                        onReconcile = { navController.navigate(ReconcileRoute) }
+                    )
                 }
                 composable<TabRoute.Profile> {
                     ProfileScreen(
@@ -533,6 +539,10 @@ fun MainApp(nav: State<NavReq>) {
                 // v1.22 T-3：AI 记忆管理页（子页面，返回回「我的」）
                 composable<AiMemoryRoute> {
                     AiMemoryScreen(onBack = { navController.popBackStack() })
+                }
+                // v1.26 账务底座：账户对账页（子页面，返回回「账户」）
+                composable<ReconcileRoute> {
+                    ReconcileScreen(onBack = { navController.popBackStack() })
                 }
 
                 // ---------------- v1.21 新功能页 ----------------

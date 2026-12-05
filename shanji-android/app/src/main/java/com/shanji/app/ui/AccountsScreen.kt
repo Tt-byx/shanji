@@ -79,7 +79,11 @@ import kotlin.math.abs
  *  - 本月流水行带上手续费（转账时额外扣的钱，不进收支统计，但得让用户看得见）。
  */
 @Composable
-fun AccountsScreen(onTransfer: () -> Unit = {}) {
+fun AccountsScreen(
+    onTransfer: () -> Unit = {},
+    // v1.26 账务底座：账户对账入口
+    onReconcile: () -> Unit = {}
+) {
     val accounts = AppStore.accounts.list
     val txs = AppStore.store.txs
     val ym = YearMonth.now()
@@ -149,6 +153,7 @@ fun AccountsScreen(onTransfer: () -> Unit = {}) {
     ) {
         IosPageTitle("账户") {
             IosTextButton("转账") { onTransfer() }
+            IosTextButton("对账") { onReconcile() }
         }
 
         // 总览卡：总资产 / 总负债 / 净值（净值做视觉主体——它才是"我现在有多少钱"的答案）

@@ -73,6 +73,9 @@ sealed interface TabRoute : Route {
 // 子页面，返回 = popBackStack 回「我的」。
 @Serializable data object AiMemoryRoute : Route
 
+// v1.26 账务底座：账户对账（已有的请鋮 + 差额复核队列）
+@Serializable data object ReconcileRoute : Route
+
 /**
  * 切 Tab 的标准写法（官方 bottom-navigation 模板）：
  * `popUpTo(起始页) { saveState = true }` 会把被弹掉的 Tab 状态存进 SaveableStateHolder，

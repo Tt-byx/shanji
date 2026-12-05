@@ -137,6 +137,22 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
  * - tool_calls：模型在何时、用哪个工具、拿什么参数、动了什么、结果如何；
  * - 不做云同步：本机行为数据，丢了只影响「Agent 建议准确率」统计。 */
 /* DB 9 → 10：月结锁定（v1.26 账务底座） */
+/* DB 10 → 11：对账差额复核队列（v1.26 账务底座） */
+val MIGRATION_10_11 = object : Migration(10, 11) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `reconcile` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`accountId` TEXT NOT NULL, `accountName` TEXT NOT NULL, `ym` TEXT NOT NULL, " +
+                "`kind` TEXT NOT NULL, `expected` REAL NOT NULL, `actual` REAL NOT NULL, " +
+                "`diff` REAL NOT NULL, `status` TEXT NOT NULL, `note` TEXT NOT NULL, " +
+                "`at` INTEGER NOT NULL)"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_reconcile_at` ON `reconcile` (`at`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_reconcile_accountId` ON `reconcile` (`accountId`)")
+    }
+}
+
 val MIGRATION_9_10 = object : Migration(9, 10) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL(
