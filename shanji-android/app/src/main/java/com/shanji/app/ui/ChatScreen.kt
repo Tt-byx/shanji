@@ -1278,7 +1278,7 @@ fun ChatScreen(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(items, key = { it.id }) { m ->
                         // T-5：失败消息的重试 = 用它前面最近一条用户提问再发一次。
@@ -1783,7 +1783,10 @@ private fun ChatBubble(
                                 else -> cursor
                             }
                             val segText = body + cursorPart + "\n".repeat(tailNl)
-                            key(i) {
+                            if (body.isBlank() && cursorPart.isNotBlank()) {
+                                // 只有光标、没有正文的空批次：不单独渲染气泡，直接标记已出队
+                                LaunchedEffect(m.id, i, cuts.size) { batchSettled[m.id] = i + 1 }
+                            } else key(i) {
                                 val alpha = remember(m.id, i, cuts.size) {
                                     Animatable(
                                         if (i < (batchSettled[m.id] ?: 0)) 1f else 0f
