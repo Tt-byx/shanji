@@ -118,6 +118,50 @@ fun RecurringScreen(onBack: () -> Unit) {
             Text("固定支出", fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
 
+        // v1.26 订阅体检：年费 / 疑似不用 / 涨价（纯本地规则；只给结论，不代劳取消）
+        run {
+            val insights = com.shanji.app.data.SubscriptionCheck.all(rules, AppStore.store.txs)
+            if (insights.isNotEmpty()) {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text("订阅体检", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "年费合计 ¥${fmtAmount(com.shanji.app.data.SubscriptionCheck.totalYearly(rules))}",
+                            fontSize = 20.sp, fontWeight = FontWeight.SemiBold
+                        )
+                        val unused = insights.filter { it.suspectedUnused }
+                        val hiked = insights.filter { it.priceHike }
+                        Spacer(Modifier.height(6.dp))
+                        if (unused.isEmpty() && hiked.isEmpty()) {
+                            Text(
+                                "近 90 天都有消费，暂时没有可疑项",
+                                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Text(
+                                "疑似不用 ${unused.size} 个 · 涨价 ${hiked.size} 个",
+                                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            (unused + hiked).distinctBy { it.rule.id }.forEach { s ->
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "· ${s.rule.merchant} ¥${fmtAmount(s.rule.amount)}" +
+                                        (if (s.suspectedUnused) "（近 90 天没消费）" else "") +
+                                        (if (s.priceHike) "（最近扣得比登记的贵）" else ""),
+                                    fontSize = 12.sp, lineHeight = 17.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (rules.isEmpty()) {
             Text("还没有固定支出", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(6.dp))
