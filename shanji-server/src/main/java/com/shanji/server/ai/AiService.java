@@ -795,9 +795,11 @@ public class AiService {
     }
 
     private final AiToolRunner toolRunner;
+    private final com.shanji.server.mcp.McpUpstreamService mcpUpstream;
 
-    public AiService(AiToolRunner toolRunner) {
+    public AiService(AiToolRunner toolRunner, com.shanji.server.mcp.McpUpstreamService mcpUpstream) {
         this.toolRunner = toolRunner;
+        this.mcpUpstream = mcpUpstream;
     }
 
     /** v1.28：服务端读类工具预跑的最大轮数（每轮一次非流式模型调用） */
@@ -864,13 +866,17 @@ public class AiService {
         List<java.util.Map<String, Object>> msgs = new java.util.ArrayList<>();
         msgs.add(Map.of("role", "system", "content", buildChatSystem(req.persona(), true)));
         msgs.add(Map.of("role", "user", "content", buildChatUser(req)));
+        // v1.27.2：外部 MCP server 的工具也交给模型；拉不到就只用闪记自己的工具
+        var upCat = mcpUpstream.catalog(userId);
+        List<AiDtos.Tool> tools = new java.util.ArrayList<>(req.tools());
+        tools.addAll(upCat.tools());
         boolean executed = false;
         for (int round = 0; round < SERVER_TOOL_ROUNDS; round++) {
-            Turn turn = callWithTools(msgs, req.tools());
+            Turn turn = callWithTools(msgs, tools);
             if (turn.toolCalls().isEmpty()) return executed ? msgs : null;
             boolean allRead = true;
             for (var c : turn.toolCalls()) {
-                if (!toolRunner.canRun(c.name())) {
+                if (!toolRunner.canRun(c.name()) && !upCat.byName().containsKey(c.name())) {
                     allRead = false;
                     break;
                 }
@@ -882,7 +888,19 @@ public class AiService {
                 var toolMsg = new java.util.LinkedHashMap<String, Object>();
                 toolMsg.put("role", "tool");
                 toolMsg.put("tool_call_id", c.id());
-                toolMsg.put("content", toolRunner.run(userId, c.name(), c.arguments()));
+                String result;
+                var upTool = upCat.byName().get(c.name());
+                if (upTool != null) {
+                    try {
+                        result = mcpUpstream.call(upTool, c.arguments());
+                    } catch (Exception e) {
+                        log.warn("mcp upstream tool {} failed: {}", c.name(), e.toString());
+                        result = "外部工具调用失败：" + e.getMessage();
+                    }
+                } else {
+                    result = toolRunner.run(userId, c.name(), c.arguments());
+                }
+                toolMsg.put("content", result);
                 msgs.add(toolMsg);
             }
             executed = true;

@@ -46,6 +46,8 @@ import com.shanji.app.data.SyncManager
 import com.shanji.app.data.net.ApiFactory
 import com.shanji.app.data.net.McpTokenCreated
 import com.shanji.app.data.net.McpTokenItem
+import com.shanji.app.data.net.McpUpstreamItem
+import com.shanji.app.data.net.McpUpstreamReq
 import com.shanji.app.data.net.McpTokenReq
 import kotlinx.coroutines.launch
 
@@ -70,6 +72,15 @@ fun McpScreen(onBack: () -> Unit) {
     var label by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
 
+    // v1.27.2 外部 MCP server（闪记 Agent 调外部工具）
+    var upstreams by remember { mutableStateOf<List<McpUpstreamItem>>(emptyList()) }
+    var showUp by remember { mutableStateOf(false) }
+    var upName by remember { mutableStateOf("") }
+    var upUrl by remember { mutableStateOf("") }
+    var upToken by remember { mutableStateOf("") }
+    var upBusy by remember { mutableStateOf(false) }
+    var upTest by remember { mutableStateOf<String?>(null) }
+
     fun bearer(): String = "Bearer " + (SyncManager.token(ctx) ?: "")
 
     fun refresh() {
@@ -80,7 +91,16 @@ fun McpScreen(onBack: () -> Unit) {
         }
     }
 
+    fun refreshUp() {
+        if (!logged) return
+        scope.launch {
+            runCatching { ApiFactory.mcp(ctx).listUpstreams(bearer()) }
+                .onSuccess { if (it.code == 0) upstreams = it.data ?: emptyList() }
+        }
+    }
+
     LaunchedEffect(Unit) { refresh() }
+    LaunchedEffect(Unit) { refreshUp() }
 
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
@@ -222,6 +242,65 @@ fun McpScreen(onBack: () -> Unit) {
         }
 
         Spacer(Modifier.height(12.dp))
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                Text("外部工具（MCP Client）", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "登记外部 MCP server 后，闪记 Agent 可以在对话里调用它们的工具。只在你发起对话时读取。",
+                    fontSize = 11.sp, lineHeight = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                if (upstreams.isEmpty()) {
+                    Text("还没有外部服务", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    upstreams.forEachIndexed { i, u ->
+                        if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.background)
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(u.name, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(u.url, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            TextButton(onClick = {
+                                scope.launch {
+                                    upTest = "测试中…"
+                                    runCatching { ApiFactory.mcp(ctx).testUpstream(bearer(), u.id) }
+                                        .onSuccess {
+                                            upTest = if (it.code == 0 && it.data != null)
+                                                "可用：${it.data.count} 个工具" + if (it.data.tools.isNotEmpty()) "（${it.data.tools.take(3).joinToString("、")}…）" else ""
+                                            else "失败：${it.message}"
+                                        }
+                                        .onFailure { upTest = "失败：${it.message}" }
+                                }
+                            }) { Text("测试", fontSize = 12.sp) }
+                            TextButton(onClick = {
+                                scope.launch {
+                                    runCatching { ApiFactory.mcp(ctx).removeUpstream(bearer(), u.id) }
+                                        .onSuccess { refreshUp() }
+                                }
+                            }) { Text("删除", color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
+                        }
+                    }
+                }
+                upTest?.let {
+                    Spacer(Modifier.height(4.dp))
+                    Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.height(6.dp))
+                Button(onClick = {
+                    upName = ""; upUrl = ""; upToken = ""; showUp = true
+                }) { Text("登记外部 MCP 服务") }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
         Text(
             "安全边界：token 只代表当前账号，可随时吊销；服务端只存哈希。\n" +
                 "外部 Agent 的写操作和 App 内一样进账本，不做「绕过校验」的捷径。",
@@ -270,6 +349,45 @@ fun McpScreen(onBack: () -> Unit) {
                 ) { Text(if (busy) "生成中…" else "生成") }
             },
             dismissButton = { TextButton(onClick = { showLabel = false }) { Text("取消") } }
+        )
+    }
+
+    if (showUp) {
+        AlertDialog(
+            onDismissRequest = { if (!upBusy) showUp = false },
+            title = { Text("登记外部 MCP 服务") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = upName, onValueChange = { upName = it },
+                        label = { Text("名称，如 weather") }, singleLine = true
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = upUrl, onValueChange = { upUrl = it },
+                        label = { Text("MCP 端点 URL") }, singleLine = true
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = upToken, onValueChange = { upToken = it },
+                        label = { Text("Authorization token（可留空）") }, singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !upBusy, onClick = {
+                    scope.launch {
+                        upBusy = true
+                        runCatching {
+                            ApiFactory.mcp(ctx).addUpstream(bearer(), McpUpstreamReq(upName.trim(), upUrl.trim(), upToken.trim()))
+                        }.onSuccess {
+                            if (it.code == 0) { showUp = false; refreshUp() } else toast(ctx, it.message)
+                        }.onFailure { toast(ctx, "登记失败：${it.message}") }
+                        upBusy = false
+                    }
+                }) { Text(if (upBusy) "保存中…" else "保存") }
+            },
+            dismissButton = { TextButton(onClick = { showUp = false }) { Text("取消") } }
         )
     }
 }

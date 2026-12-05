@@ -1,0 +1,193 @@
+package com.shanji.server.mcp;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.shanji.server.ai.AiDtos;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClient;
+
+import java.util.*;
+
+/**
+ * v1.27.2 MCP client：把用户登记的外部 MCP server 的工具接进闪记 Agent。
+ *
+ * <p>调用形态是最小实现：每次会话前拉一遍 {@code tools/list}，模型选中后用
+ * {@code tools/call} 执行。外部工具在模型眼里统一叫 {@code mcp_<上游前6位>_<原名>}，
+ * 避免与闪记自己的工具重名。
+ *
+ * <p>超时/失败只影响该上游：拉不到工具就跳过，绝不阻断对话（第三方服务不可控）。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class McpUpstreamService {
+
+    private static final String PROTOCOL = "2025-06-18";
+
+    private final McpUpstreamRepo repo;
+    private final ObjectMapper M = new ObjectMapper();
+    /** 上游是第三方：连接 2s、读 4s，慢就跳过，不拖住对话 */
+    private final RestClient http = buildClient();
+
+    private static RestClient buildClient() {
+        var f = new org.springframework.http.client.SimpleClientHttpRequestFactory();
+        f.setConnectTimeout(2000);
+        f.setReadTimeout(4000);
+        return RestClient.builder().requestFactory(f).build();
+    }
+
+    public record UpTool(String fullName, String originalName, String upstreamId,
+                         String upstreamName, String description, Map<String, Object> schema) {}
+
+    public record Catalog(List<AiDtos.Tool> tools, Map<String, UpTool> byName) {}
+
+    public List<McpUpstreamEntity> list(Long userId) {
+        return repo.findByUserIdOrderByCreatedAtDesc(userId);
+    }
+
+    public McpUpstreamEntity add(Long userId, String name, String url, String token) {
+        if (name == null || name.isBlank()) throw new IllegalArgumentException("名称不能为空");
+        if (url == null || !url.startsWith("http")) throw new IllegalArgumentException("URL 必须是 http(s)");
+        var e = McpUpstreamEntity.builder()
+            .id("up" + UUID.randomUUID().toString().replace("-", "").substring(0, 20))
+            .userId(userId)
+            .name(name.trim().length() > 32 ? name.trim().substring(0, 32) : name.trim())
+            .url(url.trim())
+            .token(token == null ? "" : token.trim())
+            .enabled(1)
+            .createdAt(System.currentTimeMillis())
+            .build();
+        return repo.save(e);
+    }
+
+    public boolean remove(Long userId, String id) {
+        var e = repo.findById(id).orElse(null);
+        if (e == null || !Objects.equals(e.getUserId(), userId)) return false;
+        repo.delete(e);
+        return true;
+    }
+
+    // ------------------------------------------------------------- catalog
+
+    public Catalog catalog(Long userId) {
+        var tools = new ArrayList<AiDtos.Tool>();
+        var byName = new LinkedHashMap<String, UpTool>();
+        var ups = repo.findByUserIdAndEnabled(userId, 1);
+        for (var up : ups) {
+            try {
+                var root = rpc(up, "tools/list", Map.of());
+                var arr = root == null ? null : root.path("result").path("tools");
+                if (arr == null || !arr.isArray()) continue;
+                for (var t : arr) {
+                    String original = t.path("name").asText("");
+                    if (original.isBlank()) continue;
+                    String suffix = original.replaceAll("[^a-zA-Z0-9_-]", "_");
+                    String full = "mcp_" + up.getId().substring(Math.max(0, up.getId().length() - 6)) + "_" + suffix;
+                    if (full.length() > 64) full = full.substring(0, 64);
+                    if (byName.containsKey(full)) continue;
+                    Map<String, Object> schema;
+                    try {
+                        schema = t.has("inputSchema")
+                            ? M.convertValue(t.get("inputSchema"), M.getTypeFactory()
+                                .constructMapType(Map.class, String.class, Object.class))
+                            : new LinkedHashMap<>(Map.of("type", "object"));
+                    } catch (Exception e) {
+                        schema = new LinkedHashMap<>(Map.of("type", "object"));
+                    }
+                    var upTool = new UpTool(full, original, up.getId(), up.getName(),
+                        t.path("description").asText(""), schema);
+                    byName.put(full, upTool);
+                    var fn = new LinkedHashMap<String, Object>();
+                    fn.put("name", full);
+                    fn.put("description", "【" + up.getName() + "】" + t.path("description").asText(""));
+                    fn.put("parameters", schema);
+                    tools.add(new AiDtos.Tool("function", fn));
+                }
+            } catch (Exception e) {
+                log.warn("mcp upstream {} tools/list failed: {}", up.getName(), e.toString());
+            }
+        }
+        return new Catalog(tools, byName);
+    }
+
+    public String call(UpTool tool, Map<String, Object> args) {
+        var up = repo.findById(tool.upstreamId())
+            .orElseThrow(() -> new IllegalStateException("上游已删除：" + tool.upstreamName()));
+        var root = rpc(up, "tools/call", Map.of("name", tool.originalName(), "arguments", args));
+        if (root == null) throw new IllegalStateException("上游无响应：" + tool.upstreamName());
+        if (root.has("error")) {
+            throw new IllegalStateException("上游报错：" + root.path("error").path("message").asText(""));
+        }
+        var content = root.path("result").path("content");
+        var sb = new StringBuilder();
+        if (content.isArray()) {
+            for (var c : content) {
+                if ("text".equals(c.path("type").asText())) {
+                    if (sb.length() > 0) sb.append('\n');
+                    sb.append(c.path("text").asText(""));
+                }
+            }
+        }
+        if (sb.length() == 0) sb.append(root.path("result").toString());
+        return sb.toString();
+    }
+
+    // ---------------------------------------------------------------- rpc
+
+    private JsonNode rpc(McpUpstreamEntity up, String method, Map<String, Object> params) {
+        if (!"initialize".equals(method)) {
+            try {
+                post(up, request(1, "initialize", Map.of(
+                    "protocolVersion", PROTOCOL,
+                    "capabilities", Map.of(),
+                    "clientInfo", Map.of("name", "shanji", "version", "1.27.2"))));
+                post(up, Map.of("jsonrpc", "2.0", "method", "notifications/initialized"));
+            } catch (Exception ignore) {
+                // 宽松：有些 server 无状态，不握手也能 list/call
+            }
+        }
+        return post(up, request(2, method, params));
+    }
+
+    private static Map<String, Object> request(int id, String method, Map<String, Object> params) {
+        var m = new LinkedHashMap<String, Object>();
+        m.put("jsonrpc", "2.0");
+        m.put("id", id);
+        m.put("method", method);
+        m.put("params", params);
+        return m;
+    }
+
+    private JsonNode post(McpUpstreamEntity up, Map<String, Object> body) {
+        try {
+            var spec = http.post().uri(up.getUrl())
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream");
+            if (up.getToken() != null && !up.getToken().isBlank()) {
+                String t = up.getToken().trim();
+                spec = spec.header("Authorization", t.regionMatches(true, 0, "Bearer ", 0, 7) ? t : "Bearer " + t);
+            }
+            String payload = M.writeValueAsString(body);
+            byte[] bytes = spec.body(payload).retrieve().body(byte[].class);
+            if (bytes == null || bytes.length == 0) return null;
+            String json = new String(bytes, java.nio.charset.StandardCharsets.UTF_8).trim();
+            if (json.startsWith("event:") || json.startsWith("data:")) {
+                // SSE：取最后一条 data
+                String last = null;
+                for (String line : json.split("\\R")) {
+                    if (line.startsWith("data:")) {
+                        String d = line.substring(5).trim();
+                        if (!d.isEmpty() && !"[DONE]".equals(d)) last = d;
+                    }
+                }
+                if (last == null) return null;
+                json = last;
+            }
+            return M.readTree(json);
+        } catch (Exception e) {
+            throw new IllegalStateException("连不上上游 " + up.getName() + "：" + e.getMessage(), e);
+        }
+    }
+}

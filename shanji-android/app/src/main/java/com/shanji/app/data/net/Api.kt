@@ -130,6 +130,28 @@ data class McpTokenItem(
 @Serializable
 data class McpRevoked(val revoked: Boolean = false)
 
+@Serializable
+data class McpUpstreamReq(
+    val name: String = "",
+    val url: String = "",
+    val token: String = ""
+)
+
+@Serializable
+data class McpUpstreamItem(
+    val id: String = "",
+    val name: String = "",
+    val url: String = "",
+    val enabled: Boolean = true,
+    val createdAt: Long = 0
+)
+
+@Serializable
+data class McpUpstreamAdded(val id: String = "", val name: String = "", val url: String = "")
+
+@Serializable
+data class McpUpstreamTest(val ok: Boolean = false, val count: Int = 0, val tools: List<String> = emptyList())
+
 interface McpApi {
     @POST("api/mcp/tokens")
     suspend fun createToken(
@@ -147,4 +169,27 @@ interface McpApi {
         @Header("Authorization") bearer: String,
         @Path("id") id: String
     ): ApiResponse<McpRevoked>
+
+    @GET("api/mcp/upstreams")
+    suspend fun listUpstreams(
+        @Header("Authorization") bearer: String
+    ): ApiResponse<List<McpUpstreamItem>>
+
+    @POST("api/mcp/upstreams")
+    suspend fun addUpstream(
+        @Header("Authorization") bearer: String,
+        @Body req: McpUpstreamReq
+    ): ApiResponse<McpUpstreamAdded>
+
+    @DELETE("api/mcp/upstreams/{id}")
+    suspend fun removeUpstream(
+        @Header("Authorization") bearer: String,
+        @Path("id") id: String
+    ): ApiResponse<McpRevoked>
+
+    @POST("api/mcp/upstreams/{id}/test")
+    suspend fun testUpstream(
+        @Header("Authorization") bearer: String,
+        @Path("id") id: String
+    ): ApiResponse<McpUpstreamTest>
 }
