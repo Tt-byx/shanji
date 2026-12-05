@@ -101,6 +101,7 @@ import com.shanji.app.data.toLocalDateTime
 import com.shanji.app.data.net.AiAction
 import com.shanji.app.data.net.AiChatMsg
 import com.shanji.app.data.net.AiChatReq
+import com.shanji.app.ui.common.IosPageTitle
 import com.shanji.app.ui.common.AiBadge
 import com.shanji.app.ui.common.AiFailBanner
 import com.shanji.app.ui.common.ChipFlow
@@ -1197,13 +1198,8 @@ fun ChatScreen(
                 )
             }
     ) {
-        // 页头：与其它 tab 一致的大标题 + 历史/新对话
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("问账本", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.weight(1f))
+        // 页头：Large Title + 历史/新对话
+        IosPageTitle("问账本", modifier = Modifier.padding(horizontal = 20.dp)) {
             IconButton(onClick = { openDrawer() }) {
                 Icon(Icons.Filled.History, "历史对话", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }

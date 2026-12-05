@@ -102,9 +102,8 @@ fun BudgetCard(ym: YearMonth = YearMonth.now()) {
     // 没设预算时不再整块消失：新用户得知道「预算」这个功能存在
     if (budgets.isEmpty()) {
         Card(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)
         ) {
             Row(
@@ -137,9 +136,8 @@ fun BudgetCard(ym: YearMonth = YearMonth.now()) {
     val totalSpent = BudgetCalc.spentTotal(txs, ym)
 
     Card(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)
     ) {
         Column(Modifier.padding(16.dp)) {

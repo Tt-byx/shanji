@@ -71,6 +71,7 @@ import com.shanji.app.data.Tx
 import com.shanji.app.data.fmtAmount
 import com.shanji.app.data.round2
 import com.shanji.app.data.toLocalDateTime
+import com.shanji.app.ui.common.IosSegmented
 import com.shanji.app.ui.common.AiBadge
 import com.shanji.app.ui.common.EmptyState
 import com.shanji.app.ui.common.SkeletonLines
@@ -358,26 +359,28 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
     ) {
-        // 页头
+        // 页头：Large Title + 周/月分段
         Row(
-            Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 16.dp),
+            Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("统计", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.weight(1f))
+            Text(
+                "统计",
+                style = MaterialTheme.typography.displayLarge,
+                modifier = Modifier.weight(1f)
+            )
             IconButton(onClick = onCalendar) {
-                Icon(Icons.Filled.CalendarMonth, "日历", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(
+                    Icons.Filled.CalendarMonth, "日历",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(21.dp)
+                )
             }
-            SingleChoiceSegmentedButtonRow {
-                listOf("week" to "周", "month" to "月").forEachIndexed { i, (key, label) ->
-                    SegmentedButton(
-                        selected = range == key,
-                        onClick = { range = key },
-                        shape = SegmentedButtonDefaults.itemShape(index = i, count = 2),
-                        label = { Text(label, fontSize = 13.sp) }
-                    )
-                }
-            }
+            IosSegmented(
+                options = listOf("周", "月"),
+                selectedIndex = if (range == "week") 0 else 1,
+                modifier = Modifier.width(120.dp)
+            ) { idx -> range = if (idx == 0) "week" else "month" }
         }
 
         // 本月预算卡（仅月视图）。A20 的按月快照 / 上月结转 / 可调提醒阈值都在 BudgetCard 里收口，
@@ -394,9 +397,8 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
             label = "stats-summary"
         ) { v ->
             Card(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -431,9 +433,8 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
         // 画像能力没丢，但不会和洞察同时糊在屏幕上。
         if (!isWeek) {
             Card(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.fillMaxWidth().padding(14.dp)) {
@@ -583,9 +584,8 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
             Column(Modifier.fillMaxWidth()) {
                 // 趋势图卡
                 Card(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -602,9 +602,8 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
 
                 // 分类占比卡
                 Card(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     // 条目增减（周切月分类数变多/变少）用 animateContentSize 平滑过渡。

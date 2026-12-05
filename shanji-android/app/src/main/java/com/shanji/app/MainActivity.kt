@@ -13,6 +13,21 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -164,6 +179,77 @@ private fun parentTabOf(route: Route): TabRoute? = when (route) {
 /** 底部 Tab：路由 + 文案 + 图标（v1.20 这里是 key 字符串，v1.21 换成类型化路由对象） */
 private data class TabItem(val route: TabRoute, val label: String, val icon: ImageVector)
 
+
+/**
+ * iOS 悬浮标签栏（Liquid Glass 的静态近似）：
+ * 白色半透明胶囊、细描边、柔和阴影；图标在上、10pt 单词标签在下。
+ * 只做导航，不承载动作（tab-bars.md › Best practices）。
+ */
+@Composable
+private fun IosTabBar(
+    tabs: List<TabItem>,
+    current: TabRoute?,
+    onSelect: (TabItem) -> Unit
+) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 22.dp)
+            .padding(top = 4.dp, bottom = 8.dp)
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .shadow(16.dp, RoundedCornerShape(29.dp), clip = false)
+                .background(
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+                    RoundedCornerShape(29.dp)
+                )
+                .border(
+                    0.5.dp,
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
+                    RoundedCornerShape(29.dp)
+                )
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            tabs.forEach { tab ->
+                val selected = tab.route == current
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clickable(
+                            role = androidx.compose.ui.semantics.Role.Tab,
+                            onClick = { onSelect(tab) }
+                        ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+                ) {
+                    Icon(
+                        tab.icon,
+                        contentDescription = tab.label,
+                        tint = if (selected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(23.dp)
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        tab.label,
+                        fontSize = 10.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (selected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MainApp(nav: State<NavReq>) {
@@ -309,24 +395,11 @@ fun MainApp(nav: State<NavReq>) {
                 enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(tween(180)),
                 exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut(tween(180))
             ) {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
-                    tabs.forEach { tab ->
-                        NavigationBarItem(
-                            // 子页面不命中任何 Tab 根 → 5 个 Tab 都不点亮，与 v1.20 视觉一致
-                            selected = currentTabRoot == tab.route,
-                            onClick = { navController.navigateToTab(tab.route) },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Color.White,
-                                selectedTextColor = Primary,
-                                indicatorColor = Primary,
-                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        )
-                    }
-                }
+                IosTabBar(
+                    tabs = tabs,
+                    current = currentTabRoot,
+                    onSelect = { tab -> navController.navigateToTab(tab.route) }
+                )
             }
         },
         // 键盘弹出时只清底部（顶栏状态栏 inset 保留）

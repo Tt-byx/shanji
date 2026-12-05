@@ -502,7 +502,7 @@ private fun DuplicateGroupCard(
     val sum = round2(group.txs.sumOf { it.amount })
 
     Card(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)

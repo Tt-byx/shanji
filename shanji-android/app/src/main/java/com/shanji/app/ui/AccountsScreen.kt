@@ -57,6 +57,8 @@ import com.shanji.app.data.UndoStore
 import com.shanji.app.data.fmtAmount
 import com.shanji.app.data.round2
 import com.shanji.app.data.typeLabel
+import com.shanji.app.ui.common.IosTextButton
+import com.shanji.app.ui.common.IosPageTitle
 import com.shanji.app.ui.theme.Amber
 import com.shanji.app.ui.theme.Green
 import com.shanji.app.ui.theme.Primary
@@ -145,23 +147,14 @@ fun AccountsScreen(onTransfer: () -> Unit = {}) {
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("账户", fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Button(
-                onClick = onTransfer,
-                shape = RoundedCornerShape(20.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Primary)
-            ) { Text("转账", fontSize = 14.sp) }
+        IosPageTitle("账户") {
+            IosTextButton("转账") { onTransfer() }
         }
 
         // 总览卡：总资产 / 总负债 / 净值（净值做视觉主体——它才是"我现在有多少钱"的答案）
         Card(
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
             Column(Modifier.fillMaxWidth().padding(20.dp)) {
                 StatLine("总资产", "¥" + fmtAmount(assetTotal))
@@ -185,12 +178,6 @@ fun AccountsScreen(onTransfer: () -> Unit = {}) {
                         color = if (netTotal >= 0.0) Green else Red
                     )
                 }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "负债口径：账户余额为负即视为欠款（信用卡透支、花呗等）；净值 = 总资产 − 总负债",
-                    fontSize = 11.sp, lineHeight = 16.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -398,13 +385,15 @@ private fun AccountCard(
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).clickable { onEdit() }
     ) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(acc.name, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(acc.name, fontSize = 17.sp, fontWeight = FontWeight.Medium)
                     if (acc.isDefault) {
                         Spacer(Modifier.width(6.dp))
                         Text(
@@ -415,49 +404,27 @@ private fun AccountCard(
                         )
                     }
                 }
-                Spacer(Modifier.height(4.dp))
-                // v1.22：对账入口放在「类型」这一行右侧。原来它是右列单独一行，
-                // 夹在类型和本月流水之间，上不贴、下不贴，看着就是一行蓝字飘在卡里；
-                // 挪到流水同一行又会在金额长时把流水挤成两行（现金卡实测）。
-                // 类型文案很短（"微信/支付宝/现金/银行卡"），右边放个胶囊最不挤。
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        typeLabel(acc.type), fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        Modifier
-                            .heightIn(min = 48.dp)
-                            .clickable(role = Role.Button, onClick = onReconcile),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            "对账", fontSize = 12.sp, color = Primary,
-                            modifier = Modifier
-                                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(999.dp))
-                                .padding(horizontal = 12.dp, vertical = 5.dp)
-                        )
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                // 本月流入/流出（不含转账与对账，口径同 Ledger.accountMonthFlow）。
-                // 有手续费就并进来：手续费是转账时从本账户额外扣掉的，不进收支统计——
-                // 不写出来用户会怀疑"余额怎么比账目少了一点点"。
+                Spacer(Modifier.height(3.dp))
                 Text(
-                    "本月流出 ¥" + fmtAmount(expense) + " · 流入 ¥" + fmtAmount(income) +
+                    "本月 −¥" + fmtAmount(expense) + " · +¥" + fmtAmount(income) +
                         if (fee > 0.0) "（含手续费 ¥" + fmtAmount(fee) + "）" else "",
-                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Spacer(Modifier.width(10.dp))
-            Text(
-                "¥" + fmtAmount(balance), fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                // 负余额标红：它就是欠款
-                color = if (balance < 0.0) Red else Color.Unspecified
-            )
+            Spacer(Modifier.width(12.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    "¥" + fmtAmount(balance), fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                    color = if (balance < 0.0) Red else Color.Unspecified
+                )
+                Spacer(Modifier.height(2.dp))
+                Box(
+                    Modifier.heightIn(min = 36.dp).clickable(role = Role.Button, onClick = onReconcile),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("对账", fontSize = 13.sp, color = Primary)
+                }
+            }
         }
     }
 }

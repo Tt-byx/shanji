@@ -91,6 +91,7 @@ import com.shanji.app.data.UndoEntry
 import com.shanji.app.data.UndoStore
 import com.shanji.app.data.fmtAmount
 import com.shanji.app.data.typeLabel
+import com.shanji.app.ui.common.IosTextButton
 import com.shanji.app.ui.common.ChipFlow
 import com.shanji.app.ui.common.PillChip
 import com.shanji.app.ui.theme.Amber
@@ -195,76 +196,108 @@ fun HomeScreen(
             .background(MaterialTheme.colorScheme.background)
     ) {
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-        // 页头：多选模式下整行换成「已选 N 笔 + 取消」
+        // 页头：iOS Large Title + 月份切换
         Row(
-            Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
+            Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.Top
         ) {
             if (selecting) {
-                Text("已选 ${selected.size} 笔", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("已选 ${selected.size} 笔", style = MaterialTheme.typography.displaySmall)
                 Spacer(Modifier.weight(1f))
-                Box(
-                    Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                        .clickable(role = Role.Button) { exitSelection() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("取消", fontSize = 15.sp, color = Primary)
-                }
+                IosTextButton("取消") { exitSelection() }
             } else {
-                Text("闪记", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                IconButton(onClick = onSearch) {
-                    Icon(Icons.Filled.Search, "搜索", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(Modifier.weight(1f)) {
+                    Text("明细", style = MaterialTheme.typography.displayLarge)
+                    Row(
+                        Modifier.padding(top = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            Modifier.size(44.dp).clickable { onViewYmChange(viewYm.minusMonths(1)) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowLeft, "上个月",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Text(
+                            if (viewYm.year == YearMonth.now().year) "${viewYm.monthValue}月"
+                            else "${viewYm.year}年${viewYm.monthValue}月",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            Modifier.size(44.dp).clickable(enabled = !isCurrent) {
+                                if (!isCurrent) onViewYmChange(viewYm.plusMonths(1))
+                            },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight, "下个月",
+                                tint = if (isCurrent) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
-                // 疑似重复入口：只有存在候选才出现（没候选时不占位、不给空页入口）
                 if (dupGroupCount > 0) {
                     DuplicateEntryChip(count = dupGroupCount, onClick = onDuplicates)
                 }
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = { onViewYmChange(viewYm.minusMonths(1)) }) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "上个月", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                // 月份标签带年份（跨年可区分）；宽度自适应不再锁死 40dp
-                Text(
-                    if (viewYm.year == YearMonth.now().year) "${viewYm.monthValue}月"
-                    else "${viewYm.year}年${viewYm.monthValue}月",
-                    fontSize = 14.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                )
-                IconButton(onClick = { if (!isCurrent) onViewYmChange(viewYm.plusMonths(1)) }, enabled = !isCurrent) {
-                    // 禁用态真正变灰（原来 enabled=false 但图标颜色与可用态一致，看着像坏了）
+                IconButton(onClick = onSearch) {
                     Icon(
-                        Icons.AutoMirrored.Filled.KeyboardArrowRight, "下个月",
-                        tint = if (isCurrent) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
-                        else MaterialTheme.colorScheme.onSurfaceVariant
+                        Icons.Filled.Search, "搜索",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(21.dp)
                     )
                 }
             }
         }
 
-        // 月度概览卡
-        Card(
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        // 月度概览：金额是页面的视觉锚点；无边框，靠 systemGroupedBackground 分层
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                // 标题跟随浏览月份（切到历史月不再显示「本月支出 ¥0.00」）
+            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 18.dp)) {
                 Text(
                     if (isCurrent) "本月支出"
                     else if (viewYm.year == YearMonth.now().year) "${viewYm.monthValue}月支出"
                     else "${viewYm.year}年${viewYm.monthValue}月支出",
-                    fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    "¥ ${fmtAmount(summary.expense)}",
-                    fontSize = 30.sp, fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
+                    "¥${fmtAmount(summary.expense)}",
+                    fontSize = 40.sp,
+                    lineHeight = 44.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = (-0.8).sp,
+                    modifier = Modifier.padding(top = 2.dp)
                 )
-                Row(Modifier.padding(top = 6.dp)) {
-                    Text("收入 ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("¥${fmtAmount(summary.income)}", fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = com.shanji.app.ui.theme.Green)
-                    Spacer(Modifier.width(16.dp))
-                    Text("结余 ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("¥${fmtAmount(summary.balance)}", fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+                Row(
+                    Modifier.padding(top = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.size(7.dp).background(com.shanji.app.ui.theme.Green, RoundedCornerShape(999.dp)))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "收入 ¥${fmtAmount(summary.income)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.width(18.dp))
+                    Box(Modifier.size(7.dp).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f), RoundedCornerShape(999.dp)))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "结余 ¥${fmtAmount(summary.balance)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -278,7 +311,7 @@ fun HomeScreen(
             else if (viewYm.year == YearMonth.now().year) "${viewYm.monthValue}月"
             else "${viewYm.year}年${viewYm.monthValue}月"
             Text(
-                "⚠ ${monthLabel}预算已超支 ¥" + fmtAmount(summary.expense - totalBudget) + "，明细见统计页预算卡",
+                "已超支 ¥" + fmtAmount(summary.expense - totalBudget),
                 fontSize = 13.sp, color = com.shanji.app.ui.theme.Red,
                 lineHeight = 19.sp,
                 modifier = Modifier
@@ -328,12 +361,11 @@ fun HomeScreen(
                             Text(b.text, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         is HomeBlock.Day -> {
-                            Card(
-                                shape = RoundedCornerShape(20.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface
                             ) {
-                                Column(Modifier.padding(4.dp)) {
+                                Column {
                                     b.items.forEach { tx ->
                                         val checked = tx.id in selected
                                         TxRow(

@@ -53,6 +53,7 @@ import com.shanji.app.data.UndoStore
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import com.shanji.app.data.fmtAmount
+import com.shanji.app.ui.common.IosPageTitle
 import com.shanji.app.ui.theme.Amber
 import com.shanji.app.ui.theme.Bg
 import com.shanji.app.ui.theme.BorderSubtle
@@ -300,9 +301,7 @@ fun ProfileScreen(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
     ) {
-        Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 16.dp)) {
-            Text("我的", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        }
+        IosPageTitle("我的")
 
         // v1.21 落盘撤销入口：5 分钟窗口内有快照才出现，位置固定在云同步卡之上（最容易看见）。
         // 只提示"刚才发生了什么"+ 两个动作，不打断、不自动回滚——回滚必须用户自己点。
@@ -315,7 +314,7 @@ fun ProfileScreen(
             ) {
                 Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 6.dp)) {
                     Text(
-                        "刚才的操作：${entry.label} · 可在 ${undoRemainMinutes(entry)} 分钟内撤销",
+                        entry.label,
                         fontSize = 13.sp, fontWeight = FontWeight.Medium,
                         lineHeight = 18.sp,
                         modifier = Modifier.padding(top = 4.dp, end = 6.dp)
@@ -340,9 +339,8 @@ fun ProfileScreen(
 
         // 云同步状态卡
         Card(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -352,7 +350,7 @@ fun ProfileScreen(
                     Spacer(Modifier.height(10.dp))
                     Button(
                         onClick = onLogin,
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                             containerColor = com.shanji.app.ui.theme.Primary
                         )
@@ -407,9 +405,8 @@ fun ProfileScreen(
         }
 
         Card(
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
             Column(Modifier.fillMaxWidth().padding(20.dp)) {
                 Row(Modifier.fillMaxWidth()) {
@@ -423,9 +420,8 @@ fun ProfileScreen(
         Spacer(Modifier.height(14.dp))
 
         Card(
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
             Column {
                 MenuItem("外观") { showTheme = true }

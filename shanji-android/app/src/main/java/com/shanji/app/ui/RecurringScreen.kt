@@ -117,22 +117,9 @@ fun RecurringScreen(onBack: () -> Unit) {
             }
             Text("固定支出", fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
-        Text(
-            "每月 / 每年固定要花的钱，一张表管：\n" +
-                "· 自动记账——到日子自动生成账单（房租 / 通勤）\n" +
-                "· 到期提醒——只在扣款前提醒你（会员 / 话费）",
-            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp
-        )
-        Spacer(Modifier.height(14.dp))
 
         if (rules.isEmpty()) {
             Text("还没有固定支出", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "房租 / 话费 / 会员 / 通勤这类固定支出，加进来后：自动记账的每月到日子生成账单，" +
-                    "订阅类到期前提醒你。\n示例：房租 ¥1500 每月1号 · 视频会员 ¥25 每月15号",
-                fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, lineHeight = 18.sp
-            )
             Spacer(Modifier.height(6.dp))
         }
 
@@ -339,7 +326,6 @@ private fun FixedCard(r: Recurring, onEdit: () -> Unit, onToggle: (Boolean) -> U
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
     ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {

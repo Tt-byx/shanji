@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
@@ -229,7 +230,7 @@ fun SearchScreen(onBack: () -> Unit, onEdit: (String) -> Unit = {}) {
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = MaterialTheme.colorScheme.onSurface)
             }
-            Text("搜索账单", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text("搜索账单", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         }
 
         // 关键词框：商户/备注/分类模糊匹配，纯数字按金额精确匹配（搜 8 只命中 ¥8.00）
@@ -238,11 +239,19 @@ fun SearchScreen(onBack: () -> Unit, onEdit: (String) -> Unit = {}) {
             onValueChange = { f.query = it },
             placeholder = { Text("搜商户、备注、分类或金额") },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(10.dp),
+            leadingIcon = {
+                Icon(
+                    Icons.Filled.Search, null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Primary,
-                focusedContainerColor = MaterialTheme.colorScheme.surface,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surface
+                focusedBorderColor = Color.Transparent,
+                unfocusedBorderColor = Color.Transparent,
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant
             ),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             // 键盘上的「搜索」只负责收键盘（本地过滤是实时的，不需要再点一次）
@@ -315,37 +324,11 @@ fun SearchScreen(onBack: () -> Unit, onEdit: (String) -> Unit = {}) {
                             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp)
                         )
-                        if (aiQuery.isNotEmpty()) {
-                            Text(
-                                "条件已填进「筛选」，可直接改（改完就是纯本地筛选，不再问 AI）",
-                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 2.dp)
-                            )
-                        }
                     }
                 }
             }
 
             // ② 筛选面板已移到 LazyColumn 外层（固定区），这里不再放 item——见上方注释。
-
-            // ③ 示例问法：只在「输入框空 + 没有任何条件 + 面板收起」时出现，有内容了就别再挡路
-            if (!hasAny && !panelOpen) {
-                item(key = "examples") {
-                    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                        Text(
-                            "试试这样说", fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 2.dp)
-                        )
-                        ChipFlow {
-                            AI_SAMPLES.forEach { s ->
-                                // 只填进输入框，不自动发请求：一次 AI 调用应该由用户明确触发
-                                FilterChip2("「$s」", false) { f.query = s }
-                            }
-                        }
-                    }
-                }
-            }
 
             // ④ 汇总行：口径不变（支出/收入分列、转账只计笔数），金额区间命中的是 tx.amount 绝对值
             item(key = "count") {
@@ -358,7 +341,7 @@ fun SearchScreen(onBack: () -> Unit, onEdit: (String) -> Unit = {}) {
                             if (sums.third > 0) append(" · 转账 ${sums.third} 笔")
                         }
                     } else {
-                        "最近账单（共 ${results.size} 笔，输入关键词或点筛选可精确查找）"
+                        "最近 ${results.size} 笔"
                     },
                     fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 8.dp)
@@ -373,8 +356,8 @@ fun SearchScreen(onBack: () -> Unit, onEdit: (String) -> Unit = {}) {
                         Text(emptyHint, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (hasAny) {
                             Text(
-                                "试着放宽某个条件，或点上方「清除全部」",
-                                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                "清除全部",
+                                fontSize = 12.sp, color = Primary,
                                 modifier = Modifier.padding(top = 4.dp)
                             )
                         }

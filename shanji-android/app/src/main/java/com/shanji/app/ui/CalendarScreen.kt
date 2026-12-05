@@ -192,8 +192,7 @@ fun CalendarScreen(onBack: () -> Unit) {
                 } else {
                     Card(
                         shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                     ) {
                         Column(Modifier.padding(4.dp)) {
                             items.forEach { tx -> TxRow(tx, enabled = false) } // 日历明细只读，不注册点击
