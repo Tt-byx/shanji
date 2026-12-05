@@ -75,6 +75,7 @@ import com.shanji.app.data.AppStore
 import com.shanji.app.ui.AccountsScreen
 import com.shanji.app.ui.AiMemoryScreen
 import com.shanji.app.ui.ReconcileScreen
+import com.shanji.app.ui.GoalScreen
 import com.shanji.app.ui.AppSnack
 import com.shanji.app.ui.AiTxDraft
 import com.shanji.app.ui.BulkClassifyScreen
@@ -95,6 +96,7 @@ import com.shanji.app.ui.nav.DuplicateRoute
 import com.shanji.app.ui.nav.LoginRoute
 import com.shanji.app.ui.nav.RecurringRoute
 import com.shanji.app.ui.nav.ReconcileRoute
+import com.shanji.app.ui.nav.GoalRoute
 import com.shanji.app.ui.nav.Route
 import com.shanji.app.ui.nav.SearchRoute
 import com.shanji.app.ui.nav.TabRoute
@@ -509,7 +511,9 @@ fun MainApp(nav: State<NavReq>) {
                         onRecurring = { navController.navigate(RecurringRoute) },
                         onLogin = { navController.navigate(LoginRoute) },
                         // v1.22 T-3：我的 → AI 助手 →「我教过它什么」
-                        onAiMemory = { navController.navigate(AiMemoryRoute) }
+                        onAiMemory = { navController.navigate(AiMemoryRoute) },
+                        // v1.26 目标实体
+                        onGoals = { navController.navigate(GoalRoute) }
                     )
                 }
 
@@ -543,6 +547,10 @@ fun MainApp(nav: State<NavReq>) {
                 // v1.26 账务底座：账户对账页（子页面，返回回「账户」）
                 composable<ReconcileRoute> {
                     ReconcileScreen(onBack = { navController.popBackStack() })
+                }
+                // v1.26 目标实体（子页面，返回回「我的」）
+                composable<GoalRoute> {
+                    GoalScreen(onBack = { navController.popBackStack() })
                 }
 
                 // ---------------- v1.21 新功能页 ----------------

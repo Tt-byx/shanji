@@ -605,6 +605,14 @@ fun ChatScreen(
         if (goal.isNotEmpty()) {
             sb.append("[用户目标] ").append(goal).append('\n')
         }
+        // v1.26 目标实体：给模型可计算的目标进度与每月需存额
+        val goalObjs = AppStore.goals.list.filter { !it.done }
+        if (goalObjs.isNotEmpty()) {
+            sb.append("[目标]").append('\n')
+            goalObjs.forEach { g ->
+                sb.append("- ").append(com.shanji.app.data.GoalMath.aiLine(g, com.shanji.app.data.GoalMath.progress(g, txs))).append('\n')
+            }
+        }
         // C-4：当前浏览月份。用户可能在看历史月，模型不能一律按「今天所在月」当「这个月」
         sb.append("[当前浏览] 页面=AI 对话 · 月份=$viewYm")
             .append("（用户可能在看历史月；他说\"这个月\"时按这个月份回答，并说明是几月）\n")

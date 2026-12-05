@@ -438,6 +438,10 @@ object AppStore {
         private set
     lateinit var budgets: BudgetStore
         private set
+    /** v1.26 目标实体 */
+    lateinit var goals: GoalStore
+        private set
+
     lateinit var recurring: RecurringStore
         private set
     private lateinit var appContext: android.content.Context
@@ -456,6 +460,7 @@ object AppStore {
             if (!this::store.isInitialized) store = TxStore(context.applicationContext)
             if (!this::accounts.isInitialized) accounts = AccountStore(context.applicationContext)
             if (!this::budgets.isInitialized) budgets = BudgetStore(context.applicationContext)
+            if (!this::goals.isInitialized) goals = GoalStore(context.applicationContext)
             if (!this::recurring.isInitialized) {
                 recurring = RecurringStore(context.applicationContext)
                 // 启动时补记周期账单：涉及写库，放 IO 协程避免拖慢首帧，也不裸开线程

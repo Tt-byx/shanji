@@ -138,6 +138,19 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
  * - 不做云同步：本机行为数据，丢了只影响「Agent 建议准确率」统计。 */
 /* DB 9 → 10：月结锁定（v1.26 账务底座） */
 /* DB 10 → 11：对账差额复核队列（v1.26 账务底座） */
+/* DB 11 → 12：目标实体（v1.26） */
+val MIGRATION_11_12 = object : Migration(11, 12) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `goal` (" +
+                "`id` TEXT NOT NULL, `name` TEXT NOT NULL, `target` REAL NOT NULL, " +
+                "`deadline` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, " +
+                "`updatedAt` INTEGER NOT NULL, `done` INTEGER NOT NULL, " +
+                "`deleted` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+        )
+    }
+}
+
 val MIGRATION_10_11 = object : Migration(10, 11) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL(

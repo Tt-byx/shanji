@@ -70,7 +70,9 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 fun ProfileScreen(
     onRecurring: () -> Unit,
     onLogin: () -> Unit,
-    onAiMemory: () -> Unit = {}
+    onAiMemory: () -> Unit = {},
+    // v1.26 目标实体
+    onGoals: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -427,6 +429,9 @@ fun ProfileScreen(
                 MenuItem("外观") { showTheme = true }
                 HorizontalDivider(color = MaterialTheme.colorScheme.background)
                 MenuItem("预算设置") { showBudget = true }
+                HorizontalDivider(color = MaterialTheme.colorScheme.background)
+                // v1.26 目标实体：目标金额 / 截止日 / 达成进度
+                MenuItem("目标") { onGoals() }
                 HorizontalDivider(color = MaterialTheme.colorScheme.background)
                 // A20 配套：超支提醒阈值。预算金额本身仍在「预算设置」弹层里改，
                 // 阈值管的是"花到几成才提醒我"——两个问题，各自一个入口更清楚

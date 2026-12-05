@@ -9,8 +9,8 @@ import androidx.room.RoomDatabase
     entities = [TxEntity::class, AccountEntity::class, BudgetEntity::class, RecurringEntity::class,
         ConversationEntity::class, ChatMessageEntity::class, BudgetSnapshotEntity::class,
         AiSuggestionEntity::class, ToolCallEntity::class, MonthLockEntity::class,
-        ReconcileEntity::class],
-    version = 11, exportSchema = true
+        ReconcileEntity::class, GoalEntity::class],
+    version = 12, exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
 
@@ -32,6 +32,9 @@ abstract class AppDatabase : RoomDatabase() {
     /** v1.26 账务底座：对账差额复核队列 */
     abstract fun reconcileDao(): ReconcileDao
 
+    /** v1.26 目标实体 */
+    abstract fun goalDao(): GoalDao
+
     companion object {
         @Volatile
         private var instance: AppDatabase? = null
@@ -43,7 +46,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "shanji.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
                     .build().also { instance = it }
             }
     }

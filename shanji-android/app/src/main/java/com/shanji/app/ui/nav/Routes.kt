@@ -76,6 +76,9 @@ sealed interface TabRoute : Route {
 // v1.26 账务底座：账户对账（已有的请鋮 + 差额复核队列）
 @Serializable data object ReconcileRoute : Route
 
+// v1.26 目标实体：目标金额 / 截止日 / 达成进度（我的 → 目标）
+@Serializable data object GoalRoute : Route
+
 /**
  * 切 Tab 的标准写法（官方 bottom-navigation 模板）：
  * `popUpTo(起始页) { saveState = true }` 会把被弹掉的 Tab 状态存进 SaveableStateHolder，
