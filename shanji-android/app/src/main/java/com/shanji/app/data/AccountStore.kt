@@ -192,7 +192,6 @@ class AccountStore(context: Context) {
     }.getOrDefault(0)
 
     /** 删除前判断该账户是否有账单（UI 据此提示"有 N 笔账单"并引导迁移，A5） */
-    fun hasTx(accountId: String): Boolean = txCount(accountId) > 0
 
     fun setDefault(id: String) {
         scope.launch {

@@ -3,7 +3,6 @@ package com.shanji.app.data
 import android.content.Context
 import com.shanji.app.data.db.AmountAgg
 import com.shanji.app.data.db.AppDatabase
-import com.shanji.app.data.db.CategoryAgg
 import com.shanji.app.data.db.toDomain
 import java.time.Instant
 import java.time.LocalDate
@@ -233,24 +232,15 @@ object Ledger {
         ym.atDay(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli() to
             ym.plusMonths(1).atDay(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
 
-    /* ---------------- A14：SQL 聚合 / 分页入口 ----------------
+    /* ---------------- A14：SQL 聚合入口 ----------------
      * 现状：每次写库都整表重读 + 全量映射，账单多了以后统计页每次刷新都是 O(n)。
-     * 这里把过滤/求和/分组下推给 SQLite，只回一个小结果。
+     * 这里把过滤/求和下推给 SQLite，只回一个小结果。
      * 为什么挂在 Ledger 而不是让 UI 直接摸 Dao：UI 继续只依赖业务层，DAO 只属于数据层；
-     * 为什么是 suspend：查询要下 DB，不能在组合函数里同步跑（会卡主线程）。
-     * 本次只提供入口，不改任何现有 UI——UI 侧后续逐步切换。 */
+     * 为什么是 suspend：查询要下 DB，不能在组合函数里同步跑（会卡主线程）。 */
 
     /** 某时间段某类型的笔数与总额。type 只该传 expense / income：adjust 是对账差额，不进收支统计 */
     suspend fun sumByType(context: Context, type: String, fromTs: Long, toTs: Long): AmountAgg =
         AppDatabase.getInstance(context).txDao().sumByType(type, fromTs, toTs)
-
-    /** 某时间段支出按分类聚合（分类占比/排行） */
-    suspend fun categoryAgg(context: Context, fromTs: Long, toTs: Long): List<CategoryAgg> =
-        AppDatabase.getInstance(context).txDao().sumByCategory(fromTs, toTs)
-
-    /** 分页（按时间倒序）：limit 条、跳过 offset 条，列表页懒加载用 */
-    suspend fun page(context: Context, limit: Int, offset: Int): List<Tx> =
-        AppDatabase.getInstance(context).txDao().page(limit, offset).map { it.toDomain() }
 
     /** 用 SQL 算某月收支（A14）：口径与 [monthSummary] 一致（transfer/adjust 都不计），但不搬整表 */
     suspend fun monthSummaryDb(context: Context, ym: YearMonth): Summary {

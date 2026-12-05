@@ -92,8 +92,6 @@ import com.shanji.app.data.round2
 import com.shanji.app.data.toLocalDateTime
 import com.shanji.app.ui.common.ButtonLabel
 import com.shanji.app.ui.common.ChipFlow
-import com.shanji.app.ui.common.ChipGrid
-import com.shanji.app.ui.common.ChipRow
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicTextField
@@ -917,26 +915,6 @@ fun RecordSheet(
     }
 }
 
-/** 账户选择行：标签 + 账户 chips */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun AccountPicker(
-    label: String,
-    accounts: List<com.shanji.app.data.Account>,
-    selectedId: String,
-    onSelect: (String) -> Unit
-) {
-    Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Spacer(Modifier.height(8.dp))
-    // v1.22：走共用 ChipRow（原来手写 FlowRow，行间距 0、触控只有 ~27dp）
-    ChipRow(
-        options = accounts,
-        selected = accounts.firstOrNull { it.id == selectedId },
-        label = { it.name },
-        onSelect = { onSelect(it.id) }
-    )
-}
-
 /**
  * 把 AI 解析出的 date/time 落到记账弹层的时间上（v1.21：AI 能识别时间）。
  *
@@ -1003,76 +981,6 @@ internal fun replayUndo(ctx: android.content.Context, store: TxStore, entry: Und
         "txDelete" -> store.restore(target.id)
     }
 }
-
-/**
- * 单列时间滚轮（小时/分钟各一列）。
- *
- * 交互参考了 GitHub 上成熟的 Compose wheel picker 做法（WheelPickerCompose）：
- * - LazyColumn + 官方 rememberSnapFlingBehavior：松手自动吸附到整项；
- * - 上下各留 2 个 item 的 contentPadding，让选中项始终停在正中（不需要手算 scrollToItem）；
- * - 只对可见项改字号/颜色/透明度，不做 3D 旋转——旋转在 220dp 高度里容易让中文字发虚。
- *
- * 为什么不用 M3 TimePicker：整面钟盘高度 ~300dp，塞进记账弹层后必须滚动才能看到「确定」；
- * 双列滚轮 220dp 就能覆盖 24 小时 × 60 分，且和 iOS/微信记账的时间选择手感一致。
- */
-@Composable
-private fun WheelColumn(
-    values: List<String>,
-    initialIndex: Int,
-    onSelected: (Int) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val itemHeight = 44.dp
-    val state = rememberLazyListState(
-        initialFirstVisibleItemIndex = initialIndex.coerceIn(0, values.lastIndex)
-    )
-    val fling = rememberSnapFlingBehavior(lazyListState = state)
-    val selected by remember(values.size) {
-        derivedStateOf {
-            val info = state.layoutInfo
-            val center = (info.viewportStartOffset + info.viewportEndOffset) / 2f
-            val closest = info.visibleItemsInfo.minByOrNull { item ->
-                abs(item.offset + item.size / 2f - center)
-            }
-            (closest?.index ?: state.firstVisibleItemIndex).coerceIn(0, values.lastIndex)
-        }
-    }
-    LaunchedEffect(selected) { onSelected(selected) }
-
-    Box(modifier.height(itemHeight * 5f)) {
-        // 选中高亮条：告诉手指「停在这里就是它」
-        Box(
-            Modifier.align(Alignment.Center)
-                .fillMaxWidth()
-                .height(itemHeight)
-                .background(Primary.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
-        )
-        LazyColumn(
-            state = state,
-            flingBehavior = fling,
-            contentPadding = PaddingValues(vertical = itemHeight * 2f),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            items(values.size) { i ->
-                val isSelected = i == selected
-                Text(
-                    text = values[i],
-                    fontSize = if (isSelected) 23.sp else 19.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                    textAlign = TextAlign.Center,
-                    color = if (isSelected) Primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                    modifier = Modifier
-                        .height(itemHeight)
-                        .fillMaxWidth()
-                        .wrapContentHeight(Alignment.CenterVertically)
-                )
-            }
-        }
-    }
-}
-
 
 /** 时间行的展示文案：今天/昨天/前天 只显示相对日，其余显示月日 */
 private fun datetimeLabel(dt: LocalDateTime): String {

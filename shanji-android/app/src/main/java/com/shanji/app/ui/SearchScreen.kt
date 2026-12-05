@@ -92,7 +92,6 @@ import kotlin.math.abs
 private const val AMOUNT_EPS = 1e-6
 
 /** 示例问法：只在「没输入、没任何筛选项」时出现，演示「一句话 → 条件」这条路怎么走 */
-private val AI_SAMPLES = listOf("上周公司楼下那顿", "八月打车超过50的", "这个月的工资")
 
 /**
  * 搜索页（N4 语义化搜索 + A18 多维筛选）。

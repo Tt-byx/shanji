@@ -123,23 +123,6 @@ object AiClient {
             }
         }
 
-    /** 对话查账/记账（多轮历史由调用方维护） */
-    suspend fun chat(
-        context: Context,
-        messages: List<AiChatMsg>,
-        monthContext: String? = null,
-        persona: String? = null
-    ) = withContext(Dispatchers.IO) {
-        tracked(context, "chat") {
-            val resp = ApiFactory.ai(context)
-                .chat(bearer(context), AiChatReq(messages, monthContext, persona))
-            if (resp.code != 0 || resp.data == null) {
-                throw AiCallException(resp.message.ifEmpty { "" }, resp.errorCode)
-            }
-            resp.data
-        }
-    }
-
     /** 洞察卡 / 月度报告文案（kind=monthly_report 走服务端专用画像提示词） */
     suspend fun insight(
         context: Context,

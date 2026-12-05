@@ -13,9 +13,6 @@ import androidx.room.Query
 @Dao
 interface BudgetSnapshotDao {
 
-    @Query("SELECT * FROM budget_snapshot WHERE ym = :ym AND deleted = 0")
-    suspend fun listByMonth(ym: String): List<BudgetSnapshotEntity>
-
     @Query("SELECT * FROM budget_snapshot WHERE id = :id AND deleted = 0")
     suspend fun get(id: String): BudgetSnapshotEntity?
 
@@ -24,7 +21,4 @@ interface BudgetSnapshotDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(list: List<BudgetSnapshotEntity>)
-
-    @Query("DELETE FROM budget_snapshot WHERE id = :id")
-    suspend fun hardDelete(id: String)
 }

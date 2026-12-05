@@ -4,8 +4,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.List;
-
 /**
  * 云同步：push（客户端脏数据 upsert，updated_at LWW）→ pull（取 since 之后的全部行，含软删）。
  * 单用户多端场景足够，不做冲突 UI。

@@ -46,17 +46,11 @@ interface AiSuggestionDao {
     @Query("SELECT * FROM ai_suggestions ORDER BY at DESC LIMIT :limit")
     suspend fun recent(limit: Int): List<AiSuggestionEntity>
 
-    @Query("SELECT * FROM ai_suggestions WHERE ym = :ym ORDER BY at DESC")
-    suspend fun byMonth(ym: String): List<AiSuggestionEntity>
-
     @Query("SELECT COUNT(*) FROM ai_suggestions WHERE ym = :ym")
     suspend fun countMonth(ym: String): Int
 
     @Query("SELECT COUNT(*) FROM ai_suggestions WHERE ym = :ym AND accepted = 1")
     suspend fun countAcceptedMonth(ym: String): Int
-
-    @Query("SELECT * FROM ai_suggestions WHERE merchant = :merchant ORDER BY at DESC LIMIT :limit")
-    suspend fun byMerchant(merchant: String, limit: Int): List<AiSuggestionEntity>
 
     @Query("DELETE FROM ai_suggestions")
     suspend fun clear()

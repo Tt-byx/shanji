@@ -1003,8 +1003,7 @@ public class AiService {
         JsonNode arr = extractJsonArray(out);
         java.util.ArrayList<AiDtos.SubscribeScanItem> items = new java.util.ArrayList<>();
         if (arr != null && arr.isArray()) {
-            java.util.Set<String> cats = java.util.Set.of(
-                "dining", "transport", "shopping", "daily", "entertainment", "health", "education", "other");
+            java.util.Set<String> cats = EXPENSE_CATS;
             for (JsonNode n : arr) {
                 if (items.size() >= 30) break;
                 String name = n.path("name").asText("").trim();

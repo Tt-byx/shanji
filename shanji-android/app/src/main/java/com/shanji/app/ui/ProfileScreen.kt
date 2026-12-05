@@ -505,11 +505,6 @@ fun ProfileScreen(
                         )
                     }
                     Spacer(Modifier.height(10.dp))
-                    Text(
-                        "每周一早上推一条周报；每天检查预算超支、没分类的账单、订阅到期扣款，" +
-                            "到点用通知栏提醒你。关掉后不再推送。",
-                        fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             },
             confirmButton = { TextButton(onClick = { showNotify = false }) { Text("完成") } }
@@ -775,17 +770,6 @@ private fun fmtAiCallTime(ms: Long): String = java.time.Instant.ofEpochMilli(ms)
     .atZone(java.time.ZoneId.systemDefault())
     .format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm"))
 
-/**
- * 落盘撤销还剩几分钟（向上取整、至少 1）：与 UndoStore 的 5 分钟 TTL 对齐。
- * 向上取整是因为"还剩 4 分 01 秒"写 4 分钟会让人以为窗口更快到期；
- * 下限 1 是给快照刚写入时的边界，不显示「可在 0 分钟内撤销」。
- */
-private fun undoRemainMinutes(entry: UndoEntry): Int {
-    val theTtl = 5 * 60_000L
-    val remain = (theTtl - (System.currentTimeMillis() - entry.at)).coerceAtLeast(0L)
-    return ((remain + 59_999L) / 60_000L).toInt().coerceIn(1, 5)
-}
-
 @Composable
 private fun StatItem(value: String, label: String, modifier: Modifier = Modifier) {
     Column(modifier, horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
@@ -877,12 +861,6 @@ private fun AiSettingsDialog(onDismiss: () -> Unit, onOpenMemory: () -> Unit) {
                     placeholder = { Text("如：这个月想存 500 块 / 少点外卖", fontSize = 13.sp) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "这句话会带给 AI，让它按你的目标回答（只存本机）",
-                    fontSize = 11.sp, lineHeight = 16.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(4.dp))
 

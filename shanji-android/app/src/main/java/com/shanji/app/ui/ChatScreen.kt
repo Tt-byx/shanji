@@ -1,6 +1,7 @@
 package com.shanji.app.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -40,13 +41,16 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -87,6 +91,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -1186,7 +1191,7 @@ fun ChatScreen(
 
     Column(
         Modifier.fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(MaterialTheme.colorScheme.surface)
             .imePadding() // 键盘弹出时输入框顶到键盘上方
             // 右滑打开历史抽屉（抽屉挂载时其遮罩在上层，本 Column 不在命中路径，不会误触发）
             .pointerInput(Unit) {
@@ -1198,37 +1203,58 @@ fun ChatScreen(
                 )
             }
     ) {
-        // 页头：Large Title + 历史/新对话
-        IosPageTitle("问账本", modifier = Modifier.padding(horizontal = 20.dp)) {
-            IconButton(onClick = { openDrawer() }) {
-                Icon(Icons.Filled.History, "历史对话", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        // 页头：Messages 会话栏（左历史 / 中头像+名称 / 右新对话）
+        Box(
+            Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            IconButton(
+                onClick = { openDrawer() },
+                modifier = Modifier.align(Alignment.CenterStart)
+            ) {
+                Icon(Icons.Filled.History, "历史对话", tint = Primary, modifier = Modifier.size(22.dp))
             }
-            IconButton(onClick = {
-                scope.launch {
-                    val c = withContext(Dispatchers.IO) { ChatStore.newConversation(ctx) }
-                    openConversation(c.id)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(28.dp).background(Primary, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("闪", color = androidx.compose.ui.graphics.Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
-            }) {
-                Icon(Icons.Filled.Add, "新对话", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(7.dp))
+                Text("问账本", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            }
+            IconButton(
+                onClick = {
+                    scope.launch {
+                        val c = withContext(Dispatchers.IO) { ChatStore.newConversation(ctx) }
+                        openConversation(c.id)
+                    }
+                },
+                modifier = Modifier.align(Alignment.CenterEnd)
+            ) {
+                Icon(Icons.Filled.Add, "新对话", tint = Primary, modifier = Modifier.size(24.dp))
             }
         }
 
         // 列表区包进 Box：回到底部按钮悬浮其上（规则4）
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (!hasMessages) {
-                // 欢迎态：居中大标题 + 建议 chips（DeepSeek 欢迎页模式）
+                // 欢迎态：头像 + 建议问法（像新短信会话）
                 Column(
-                    Modifier.fillMaxSize().padding(horizontal = 24.dp),
+                    Modifier.fillMaxSize().padding(horizontal = 28.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text("问账本", fontSize = 32.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "问花费，也管记账",
-                        fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(28.dp))
+                    Box(
+                        Modifier.size(72.dp).background(Primary.copy(alpha = 0.12f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("闪", fontSize = 30.sp, fontWeight = FontWeight.SemiBold, color = Primary)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text("问账本", fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(24.dp))
                     listOf(
                         "这个月花了多少",
                         "外卖花了几笔",
@@ -1236,15 +1262,14 @@ fun ChatScreen(
                         "哪类花得最多"
                     ).forEach { q ->
                         Text(
-                            q, fontSize = 14.sp,
+                            q, fontSize = 15.sp,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 6.dp)
-                                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))
+                                .padding(vertical = 5.dp)
+                                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(18.dp))
                                 .clickable { input = q; send() }
-                                // 14sp 文本 + 上下 15dp ≈ 49dp ≥ 48dp 触摸目标
-                                .padding(horizontal = 16.dp, vertical = 15.dp)
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
                         )
                     }
                 }
@@ -1253,7 +1278,7 @@ fun ChatScreen(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom)
                 ) {
                     items(items, key = { it.id }) { m ->
                         // T-5：失败消息的重试 = 用它前面最近一条用户提问再发一次。
@@ -1279,13 +1304,7 @@ fun ChatScreen(
                         )
                     }
                     if (busy && items.lastOrNull()?.text?.isEmpty() != true) {
-                        item {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(Modifier.height(16.dp), strokeWidth = 2.dp, color = Primary)
-                                Spacer(Modifier.width(8.dp))
-                                Text("想一下…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
+                        item { TypingIndicator() }
                     }
                 }
             }
@@ -1322,43 +1341,60 @@ fun ChatScreen(
             }
         }
 
-        // 胶囊输入框（DeepSeek 风格）
+        // iMessage 输入栏：灰色胶囊 + 蓝色圆形上箭头发送
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.Bottom
         ) {
-            OutlinedTextField(
-                value = input,
-                onValueChange = { input = it.take(200) },
-                placeholder = { Text("问点什么，或说「记一笔打车 20」") },
-                singleLine = true,
-                // U12：不再整段禁用——生成期间允许预输入下一条，发送由 canSend 门控防并发
-                // 输入字体必须 16sp：低于 16px 时 iOS/WebView 聚焦会自动放大且不回退
-                textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
-                shape = RoundedCornerShape(999.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
-                ),
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.width(10.dp))
-            // 圆形发送钮：有内容才点亮
+            Box(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 38.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(19.dp))
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                BasicTextField(
+                    value = input,
+                    onValueChange = { input = it.take(200) },
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        fontSize = 17.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                    decorationBox = { inner ->
+                        Box {
+                            if (input.isEmpty()) {
+                                Text(
+                                    "问点什么",
+                                    fontSize = 17.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                )
+                            }
+                            inner()
+                        }
+                    }
+                )
+            }
+            Spacer(Modifier.width(8.dp))
             val canSend = input.isNotBlank() && !busy
-            IconButton(
-                onClick = { send() },
-                enabled = canSend,
-                modifier = Modifier
-                    .size(48.dp) // Android 触摸目标 ≥48dp
+            Box(
+                Modifier
+                    .size(32.dp)
                     .background(
                         if (canSend) Primary else MaterialTheme.colorScheme.surfaceVariant,
-                        RoundedCornerShape(999.dp)
+                        CircleShape
                     )
+                    .clickable(enabled = canSend) { send() },
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    Icons.AutoMirrored.Filled.Send, "发送",
+                    Icons.Filled.ArrowUpward,
+                    "发送",
                     tint = if (canSend) androidx.compose.ui.graphics.Color.White
-                           else MaterialTheme.colorScheme.onSurfaceVariant
+                           else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
@@ -1628,19 +1664,20 @@ private fun ChatBubble(
         com.shanji.app.ui.common.AiFailBanner(message = m.text, onRetry = onRetry)
         return
     }
+    val maxBubble = with(LocalConfiguration.current) { (screenWidthDp * 0.8f).dp }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start) {
         if (isUser) {
-            // 用户消息：强调色气泡贴合文字——限宽80%屏宽，PrimaryDeep 底白字对比度4.7:1 ≥4.5
-            val maxBubble = with(LocalConfiguration.current) { (screenWidthDp * 0.8f).dp }
+            // 用户消息：iMessage 蓝色气泡，右下角收窄成尾巴
             Text(
                 m.text,
-                fontSize = 14.sp,
+                fontSize = 17.sp,
+                lineHeight = 22.sp,
                 color = androidx.compose.ui.graphics.Color.White,
                 modifier = Modifier
                     .pointerInput(m.id) { detectTapGestures(onLongPress = { onLongPress() }) }
                     .widthIn(max = maxBubble)
-                    .background(PrimaryDeep, RoundedCornerShape(16.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .background(Primary, RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp))
+                    .padding(horizontal = 13.dp, vertical = 8.dp)
             )
         } else {
             // #CARD# 结构化卡片行：从正文剥离，正文走批次揭示，卡片渲染在气泡下方
@@ -1715,9 +1752,15 @@ private fun ChatBubble(
             }
 
             Column(
-                Modifier.fillMaxWidth()
-                    .pointerInput(m.id) { detectTapGestures(onLongPress = { onLongPress() }) },
-                verticalArrangement = Arrangement.spacedBy(6.dp) // 与 MarkdownText 块间距一致，分批=整块 → 合并视图等价
+                Modifier
+                    .widthIn(max = maxBubble)
+                    .background(
+                        MaterialTheme.colorScheme.surfaceVariant,
+                        RoundedCornerShape(18.dp, 18.dp, 18.dp, 4.dp)
+                    )
+                    .pointerInput(m.id) { detectTapGestures(onLongPress = { onLongPress() }) }
+                    .padding(horizontal = 13.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (cuts.isEmpty()) {
                     // 预缓冲期：尚无批次 → 独立活动光标
@@ -1777,13 +1820,13 @@ private fun ChatBubble(
     }
 }
 
-/** AI 结构化卡片：灰底圆角，标题/要点/操作按钮 */
+/** AI 结构化卡片：气泡内白底卡片，标题/要点/操作按钮 */
 @Composable
 private fun AiCardView(card: com.shanji.app.data.net.AiCard, onClick: (com.shanji.app.data.net.AiCardBtn) -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
         // v1.22：6dp 让标题和下面的按钮几乎贴在一起（实测标题底到按钮顶只有 6dp），
 // 抬到 8dp，并给按钮行再补 4dp —— 视觉上标题与动作按钮之间才有"分段"感
@@ -1833,5 +1876,39 @@ private fun SheetActionRow(icon: ImageVector, label: String, danger: Boolean = f
         )
         Spacer(Modifier.width(14.dp))
         Text(label, fontSize = 15.sp, color = if (danger) Red else MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+/** iMessage 风格「正在输入」三点气泡 */
+@Composable
+private fun TypingIndicator() {
+    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "typing")
+    Row(
+        Modifier
+            .background(
+                MaterialTheme.colorScheme.surfaceVariant,
+                RoundedCornerShape(18.dp, 18.dp, 18.dp, 4.dp)
+            )
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        repeat(3) { i ->
+            val alpha by transition.animateFloat(
+                initialValue = 0.25f,
+                targetValue = 1f,
+                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                    animation = tween(600, delayMillis = i * 150),
+                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+                ),
+                label = "dot$i"
+            )
+            Box(
+                Modifier.size(7.dp).background(
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha),
+                    CircleShape
+                )
+            )
+        }
     }
 }

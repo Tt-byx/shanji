@@ -230,19 +230,6 @@ interface AiApi {
         @Body req: AiVisionReq
     ): AiResponse<AiVisionData>
 
-    /**
-     * 非流式对话。
-     * A-10：死接口——v1.21 起客户端一律走 [startTask] + [streamTask]（流式 + 断点续传），
-     * `AiClient.chat()` 已删除，全仓无调用点。声明保留只为对齐服务端的兼容端点，
-     * 将来若确认线上旧版本全部升级，可连同服务端 `/api/ai/chat` 一起下线。
-     */
-    @Deprecated("改用 startTask + streamTask（流式，支持断点续传）")
-    @POST("api/ai/chat")
-    suspend fun chat(
-        @Header("Authorization") bearer: String?,
-        @Body req: AiChatReq
-    ): AiResponse<AiChatData>
-
     /** 启动后台生成任务，立即返回 messageId（生成在服务端执行，不依赖客户端连接） */
     @POST("api/ai/chat/task")
     suspend fun startTask(

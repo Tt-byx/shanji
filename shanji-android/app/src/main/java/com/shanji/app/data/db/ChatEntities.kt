@@ -52,9 +52,6 @@ interface ConversationDao {
 
     @Query("UPDATE conversations SET deleted = 1 WHERE id = :id")
     suspend fun softDelete(id: String)
-
-    @Query("DELETE FROM conversations WHERE id = :id")
-    suspend fun hardDelete(id: String)
 }
 
 @Dao

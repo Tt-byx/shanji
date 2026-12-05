@@ -23,7 +23,7 @@ public class JwtService {
         return Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
     }
 
-    /** 签发 token（预留 channel：后续手机号验证码登录复用） */
+    /** 签发 token */
     public String issue(String username) {
         long now = System.currentTimeMillis();
         return Jwts.builder()

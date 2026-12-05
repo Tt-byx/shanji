@@ -38,14 +38,10 @@ val Primary = Color(0xFF007AFF)          // systemBlue
 val PrimaryDeep = Color(0xFF0066CC)      // 按下态
 val PrimarySoft = Color(0xFFE5F1FF)      // 蓝色浅底（仅浅色模式用）
 val Green = Color(0xFF34C759)            // systemGreen
-val GreenSoft = Color(0xFFE9F9EE)
-val GreenDeep = Color(0xFF248A3D)
 val Amber = Color(0xFFFF9500)            // systemOrange
-val AmberSoft = Color(0xFFFFF3E6)
 val Red = Color(0xFFFF3B30)              // systemRed
 val Text1 = Color(0xFF000000)            // label
 val Text2 = Color(0xFF8A8A8E)            // secondaryLabel（白底 3.4:1，仅用于辅助信息）
-val Text3 = Color(0xFFC7C7CC)            // tertiaryLabel
 val Bg = Color(0xFFF2F2F7)               // systemGroupedBackground
 val CardBg = Color(0xFFFFFFFF)           // secondarySystemGroupedBackground
 val BorderSubtle = Color(0xFFE5E5EA)     // separator（浅）
@@ -57,7 +53,6 @@ val RedDark = Color(0xFFFF453A)
 val GreenDark = Color(0xFF30D158)
 
 /** 深色模式标记：需要手绘浅色底的组件读它切材质 */
-val LocalDarkTheme = staticCompositionLocalOf { false }
 
 private val LightScheme = lightColorScheme(
     primary = Primary,
@@ -178,12 +173,10 @@ fun ShanJiTheme(content: @Composable () -> Unit) {
         ThemeMode.LIGHT -> false
         else -> isSystemInDarkTheme()
     }
-    CompositionLocalProvider(LocalDarkTheme provides dark) {
-        MaterialTheme(
+    MaterialTheme(
             colorScheme = if (dark) DarkScheme else LightScheme,
             typography = AppTypography,
             shapes = AppShapes,
-            content = content
-        )
-    }
+        content = content
+    )
 }

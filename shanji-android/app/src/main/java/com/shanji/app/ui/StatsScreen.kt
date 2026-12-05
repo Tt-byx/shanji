@@ -407,8 +407,8 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
                         fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        "¥ ${fmtAmount(v.summary.expense)}", fontSize = 30.sp,
-                        fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace
+                        "¥" + fmtAmount(v.summary.expense), fontSize = 40.sp, lineHeight = 44.sp,
+                        fontWeight = FontWeight.SemiBold, letterSpacing = (-0.8).sp
                     )
                     if (v.prev > 0 || v.cur > 0) {
                         Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -653,7 +653,7 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(96.dp))
     }
 
     // 洞察数字溯源明细（F22 共享弹层；统计页只读，不带编辑入口）

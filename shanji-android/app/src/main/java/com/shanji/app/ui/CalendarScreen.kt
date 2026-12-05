@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -71,9 +73,13 @@ fun CalendarScreen(onBack: () -> Unit) {
             .mapValues { (_, list) -> list.sumOf { it.amount } }
     }
     val maxExpense = dayExpense.values.maxOrNull() ?: 0.0
+    val monthTxs = remember(ym, dataFingerprint) {
+        Ledger.monthTx(txs, ym).sortedByDescending { it.ts }
+    }
 
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
     ) {
         Row(
@@ -83,7 +89,7 @@ fun CalendarScreen(onBack: () -> Unit) {
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = MaterialTheme.colorScheme.onSurface)
             }
-            Text("日历", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text("日历", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
             IconButton(onClick = { ym = ym.minusMonths(1) }) {
                 Icon(
@@ -162,7 +168,8 @@ fun CalendarScreen(onBack: () -> Unit) {
                                     Text(
                                         fmtAmount(spent).let { if (it.length > 5) it.take(5) else it },
                                         fontSize = 8.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = if (alpha >= 0.3f) Color.White
+                                        else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
@@ -172,7 +179,23 @@ fun CalendarScreen(onBack: () -> Unit) {
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(14.dp))
+        if (monthTxs.isNotEmpty()) {
+            Text(
+                "本月 ${monthTxs.size} 笔",
+                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(Modifier.padding(4.dp)) {
+                    monthTxs.take(80).forEach { tx -> TxRow(tx, enabled = false) }
+                }
+            }
+        }
+        Spacer(Modifier.height(96.dp))
     }
 
     // 当日明细弹层

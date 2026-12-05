@@ -263,43 +263,6 @@ fun IosSegmented(
     }
 }
 
-/** 主按钮：filled，50dp，14dp 连续圆角，按下轻微缩放 */
-@Composable
-fun IosPrimaryButton(
-    text: String,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    onClick: () -> Unit
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.975f else 1f,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = 900f),
-        label = "iosPress"
-    )
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(50.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale },
-        shape = RoundedCornerShape(14.dp),
-        color = if (enabled) Primary else Primary.copy(alpha = 0.35f),
-        interactionSource = interaction,
-        onClick = onClick,
-        enabled = enabled
-    ) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(
-                text,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White
-            )
-        }
-    }
-}
-
 /** 文本按钮（Cancel / 清除等），不带任何解释性文案 */
 @Composable
 fun IosTextButton(
@@ -485,38 +448,5 @@ fun IosWheel(
     }
 }
 
-/** 圆形图标按钮（44dp），用于顶栏 */
-@Composable
-fun IosCircleIconButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    contentDescription: String?,
-    tint: Color = Primary,
-    background: Color = MaterialTheme.colorScheme.surfaceVariant,
-    onClick: () -> Unit
-) {
-    Box(
-        Modifier
-            .size(32.dp)
-            .background(background, CircleShape)
-            .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(icon, contentDescription, tint = tint, modifier = Modifier.size(17.dp))
-    }
-}
 
-/** 行首小圆图标（iOS Settings 风格） */
-@Composable
-fun IosRowIcon(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    tint: Color,
-    background: Color
-) {
-    Box(
-        Modifier.size(29.dp).background(background, RoundedCornerShape(7.dp)),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(icon, null, tint = tint, modifier = Modifier.size(17.dp))
-    }
-}
 
