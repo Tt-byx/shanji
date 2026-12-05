@@ -74,7 +74,9 @@ data class AiChatReq(
 data class AiAction(
     val fn: String = "",
     // 服务端 params 值可能是数字/字符串，用 JsonElement 兜住
-    val params: Map<String, JsonElement> = emptyMap()
+    val params: Map<String, JsonElement> = emptyMap(),
+    /** v1.25：模型给的 tool_call id（call_xxx），用于审计；老 #ACT# 路径为空 */
+    val id: String = ""
 )
 
 @Serializable

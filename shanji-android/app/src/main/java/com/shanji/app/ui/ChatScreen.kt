@@ -104,6 +104,7 @@ import com.shanji.app.data.ChatStreamManager
 import com.shanji.app.data.Ledger
 import com.shanji.app.data.fmtAmount
 import com.shanji.app.data.toLocalDateTime
+import com.shanji.app.data.net.AiAction
 import com.shanji.app.data.net.AiChatMsg
 import com.shanji.app.data.net.AiChatReq
 import com.shanji.app.ui.common.IosPageTitle
@@ -825,6 +826,37 @@ fun ChatScreen(
         val actions = AiTools.parseAct(actJson)
         if (actions.isEmpty()) return
 
+        // v1.25 地基 D：每次工具调用落一行审计（丢日志不能影响对话本身，所以 runCatching）
+        fun audit(
+            a: AiAction,
+            result: String,
+            amount: Double = 0.0,
+            undo: String = "",
+            decision: String = "auto"
+        ) {
+            val now = System.currentTimeMillis()
+            val raw = AiTools.rawJson(a.params)
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    com.shanji.app.data.db.AppDatabase.getInstance(ctx).toolCallDao().insert(
+                        com.shanji.app.data.db.ToolCallEntity(
+                            toolCallId = a.id,
+                            conversationId = cid,
+                            toolName = a.fn,
+                            rawArgs = raw,
+                            execArgs = raw, // 客户端的收口发生在执行里，两者目前一致
+                            resultSummary = result.take(200),
+                            affectedAmount = amount,
+                            undoHandle = undo,
+                            userDecision = decision,
+                            at = now,
+                            ym = YearMonth.now().toString()
+                        )
+                    )
+                }
+            }
+        }
+
         // 本轮动作结果（按执行顺序攒）。最后只拼一条消息 → 只发一轮
         val results = mutableListOf<String>()
         var pendingAsync = 0      // 还没回来的异步动作数（subscribe 扫描要几秒~十几秒）
@@ -875,6 +907,7 @@ fun ChatScreen(
                         txType
                     )
                 )
+                audit(a, "预填记账表单：$txCat ¥$amount（等用户保存）", amount, decision = "pending")
             }
             // 合法的一起交出去（一次回调，记账页按队列逐笔确认）；全无效时上面已经提示过条数
             if (drafts.isNotEmpty()) onAddTx(drafts)
@@ -886,10 +919,14 @@ fun ChatScreen(
         }
         // 查账/趋势/预算：都是同步算出结果，攒进同一条 follow-up（C-1：同类多条全部执行，按顺序并入）
         actions.filter { it.fn == "queryTx" }.forEach {
-            results.add("queryTx → " + queryTxResult(it.params))
+            val r = queryTxResult(it.params)
+            results.add("queryTx → $r")
+            audit(it, r)
         }
         actions.filter { it.fn == "trend" }.forEach {
-            results.add("trend → " + trendResult(it.params))
+            val r = trendResult(it.params)
+            results.add("trend → $r")
+            audit(it, r)
         }
         // C-1：预算可能一次设多项 —— 逐个执行并把撤销动作攒起来，全部执行完再统一弹一条提示条
         val budgetMsgs = mutableListOf<String>()
@@ -897,6 +934,12 @@ fun ChatScreen(
         actions.filter { it.fn == "budget_set" }.forEach {
             val (text, undo) = budgetSetResult(it.params)
             results.add("budget_set → $text")
+            val amt = it.params["amount"]?.toString()?.trim('"')?.toDoubleOrNull() ?: 0.0
+            audit(
+                it, text, amt,
+                undo = if (undo != null) "budget" else "",
+                decision = if (undo != null) "accepted" else "rejected"
+            )
             if (undo != null) {
                 budgetMsgs.add(text)
                 budgetUndos.add(undo)
@@ -918,6 +961,8 @@ fun ChatScreen(
         if (actions.any { it.fn == "subscribe" }) {
             pendingAsync++
             asyncUsed = true
+            val subAct = actions.first { it.fn == "subscribe" }
+            audit(subAct, "识别固定支出（扫描中）", decision = "accepted")
             runSubscribe(cid) { text ->
                 if (text.isNotBlank()) results.add("subscribe → $text")
                 pendingAsync--
@@ -947,13 +992,20 @@ fun ChatScreen(
                         results.add("tx_update → 修改失败：金额无效，账单没有修改")
                     cat == null && amt == null && merch == null ->
                         results.add("tx_update → 修改失败：没有要修改的内容")
-                    else -> pendingTxUpdates.add(
-                        TxPatch(
-                            old, catKey,
-                            amt?.let { com.shanji.app.data.round2(it) },
-                            merch?.trim()?.take(30)
+                    else -> {
+                        pendingTxUpdates.add(
+                            TxPatch(
+                                old, catKey,
+                                amt?.let { com.shanji.app.data.round2(it) },
+                                merch?.trim()?.take(30)
+                            )
                         )
-                    )
+                        audit(
+                            upd,
+                            "改账单 ${old.merchant}：分类=${catKey ?: "-"} 金额=${amt ?: "-"}（等确认）",
+                            amt ?: 0.0, decision = "pending"
+                        )
+                    }
                 }
             }
         }
@@ -968,6 +1020,11 @@ fun ChatScreen(
                 )
             } else {
                 pendingTxDeletes.add(old) // 待确认：等用户点确认（不进 follow-up）
+                audit(
+                    del,
+                    "删账单 ${old.merchant} ¥${fmtAmount(old.amount)}（等确认）",
+                    old.amount, decision = "pending"
+                )
             }
         }
         flush()
@@ -1602,6 +1659,10 @@ fun ChatScreen(
             confirmButton = {
                 TextButton(onClick = {
                     if (pendingTxUpdates.isNotEmpty()) pendingTxUpdates.removeAt(0)
+                    // v1.25 地基 D：回填「用户决定」（审计行从 pending → accepted）
+                    scope.launch(Dispatchers.IO) {
+                        runCatching { com.shanji.app.data.db.AppDatabase.getInstance(ctx).toolCallDao().decideLatestPending("accepted") }
+                    }
                     val patched = p.tx.copy(
                         category = p.category ?: p.tx.category,
                         amount = p.amount ?: p.tx.amount,
@@ -1614,9 +1675,12 @@ fun ChatScreen(
                 }) { Text("修改") }
             },
             dismissButton = {
-                TextButton(onClick = { if (pendingTxUpdates.isNotEmpty()) pendingTxUpdates.removeAt(0) }) {
-                    Text("取消")
-                }
+                TextButton(onClick = {
+                    if (pendingTxUpdates.isNotEmpty()) pendingTxUpdates.removeAt(0)
+                    scope.launch(Dispatchers.IO) {
+                        runCatching { com.shanji.app.data.db.AppDatabase.getInstance(ctx).toolCallDao().decideLatestPending("rejected") }
+                    }
+                }) { Text("取消") }
             }
         )
     }
@@ -1628,12 +1692,20 @@ fun ChatScreen(
                 "（${Categories.of(t.category).label}）\n删除后可在提示条一键撤销。",
             onConfirm = {
                 if (pendingTxDeletes.isNotEmpty()) pendingTxDeletes.removeAt(0)
+                scope.launch(Dispatchers.IO) {
+                    runCatching { com.shanji.app.data.db.AppDatabase.getInstance(ctx).toolCallDao().decideLatestPending("accepted") }
+                }
                 AppStore.store.remove(t.id)
                 AppSnack.show(ctx, "已删除账单", "撤销") {
                     AppStore.store.add(t) // toEntity 置 deleted=0，重插即恢复且带 dirty=1 走同步
                 }
             },
-            onDismiss = { if (pendingTxDeletes.isNotEmpty()) pendingTxDeletes.removeAt(0) }
+            onDismiss = {
+                if (pendingTxDeletes.isNotEmpty()) pendingTxDeletes.removeAt(0)
+                scope.launch(Dispatchers.IO) {
+                    runCatching { com.shanji.app.data.db.AppDatabase.getInstance(ctx).toolCallDao().decideLatestPending("rejected") }
+                }
+            }
         )
     }
 

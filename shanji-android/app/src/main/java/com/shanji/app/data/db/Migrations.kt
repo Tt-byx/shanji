@@ -132,3 +132,23 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_suggestions_merchant` ON `ai_suggestions` (`merchant`)")
     }
 }
+
+/* DB 8 → 9：工具调用审计日志（v1.25 地基 D）
+ * - tool_calls：模型在何时、用哪个工具、拿什么参数、动了什么、结果如何；
+ * - 不做云同步：本机行为数据，丢了只影响「Agent 建议准确率」统计。 */
+val MIGRATION_8_9 = object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `tool_calls` (" +
+                    "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "`toolCallId` TEXT NOT NULL, `conversationId` TEXT NOT NULL, " +
+                    "`toolName` TEXT NOT NULL, `rawArgs` TEXT NOT NULL, " +
+                    "`execArgs` TEXT NOT NULL, `resultSummary` TEXT NOT NULL, " +
+                    "`affectedAmount` REAL NOT NULL, `undoHandle` TEXT NOT NULL, " +
+                    "`userDecision` TEXT NOT NULL, `at` INTEGER NOT NULL, `ym` TEXT NOT NULL)"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_tool_calls_at` ON `tool_calls` (`at`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_tool_calls_conversationId` ON `tool_calls` (`conversationId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_tool_calls_toolName` ON `tool_calls` (`toolName`)")
+    }
+}

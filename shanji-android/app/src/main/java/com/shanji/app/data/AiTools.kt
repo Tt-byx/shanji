@@ -72,7 +72,8 @@ object AiTools {
                 val o = c as? JsonObject ?: return@mapNotNull null
                 val name = (o["name"] as? JsonPrimitive)?.content ?: return@mapNotNull null
                 val fn = NAME_TO_FN[name] ?: return@mapNotNull null
-                AiAction(fn, o["arguments"] as? JsonObject ?: JsonObject(emptyMap()))
+                val id = (o["id"] as? JsonPrimitive)?.content ?: ""
+                AiAction(fn, o["arguments"] as? JsonObject ?: JsonObject(emptyMap()), id)
             }
         }
         val actions = el["actions"] as? JsonArray ?: return emptyList()
@@ -82,4 +83,8 @@ object AiTools {
             AiAction(fn, o["params"] as? JsonObject ?: JsonObject(emptyMap()))
         }
     }
+
+    /** 参数 → JSON 文本，供审计日志落库（只求可读可查，不做严格序列化） */
+    fun rawJson(params: Map<String, JsonElement>): String =
+        params.entries.joinToString(prefix = "{", postfix = "}") { "\"${it.key}\":${it.value}" }
 }

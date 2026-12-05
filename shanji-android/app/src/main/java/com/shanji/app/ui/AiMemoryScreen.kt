@@ -46,6 +46,9 @@ import com.shanji.app.data.Categories
 import com.shanji.app.data.CategoryLearner
 import com.shanji.app.data.SuggestionStore
 import com.shanji.app.data.db.AiSuggestionEntity
+import com.shanji.app.data.db.ToolCallEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.shanji.app.data.fmtAmount
 import com.shanji.app.ui.common.ChipFlow
 import com.shanji.app.ui.common.EmptyState
@@ -80,9 +83,14 @@ fun AiMemoryScreen(onBack: () -> Unit) {
     // AI 建议留痕：本月 (总数, 采纳数) 与最近 20 条。读库在 IO 线程（SuggestionStore 内部切线程）。
     var monthStat by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var recent by remember { mutableStateOf<List<AiSuggestionEntity>>(emptyList()) }
+    // v1.25 地基 D：工具调用审计记录（最近 20 条）
+    var toolLog by remember { mutableStateOf<List<ToolCallEntity>>(emptyList()) }
     LaunchedEffect(Unit) {
         monthStat = SuggestionStore.monthStats(context)
         recent = SuggestionStore.recent(context, 20)
+        toolLog = withContext(Dispatchers.IO) {
+            runCatching { com.shanji.app.data.db.AppDatabase.getInstance(context).toolCallDao().recent(20) }.getOrDefault(emptyList())
+        }
     }
 
     // 弹窗目标用"整条规则"占位：规则没有独立 id，CategoryLearner 的 API 就是按条件全等定位。
@@ -178,6 +186,18 @@ fun AiMemoryScreen(onBack: () -> Unit) {
                 )
             }
             items(recent) { s -> SuggestionRow(s) }
+        }
+
+        item { SectionTitle("工具调用记录") }
+        if (toolLog.isEmpty()) {
+            item {
+                EmptyState(
+                    title = "还没有工具调用记录",
+                    hint = "AI 查账/记账时会自动记下"
+                )
+            }
+        } else {
+            items(toolLog) { t -> ToolCallRow(t) }
         }
 
         item {
@@ -373,6 +393,31 @@ private fun SuggestionRow(s: AiSuggestionEntity) {
  * Categories.of() 对未知 key 会兜底成「其他」（key=other），所以用它反查后要再对一次 key：
  * 规则里可能存着已经下线的分类，这时诚实显示 key 本身，而不是伪装成「其他」。
  */
+/** v1.22 工具调用记录的一行：时间 + 工具名 + 结果摘要 + 用户决定。 */
+@Composable
+private fun ToolCallRow(t: ToolCallEntity) {
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text(
+                "${fmtSuggestionTime(t.at)} · ${t.toolName}",
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(t.resultSummary, fontSize = 13.sp, lineHeight = 18.sp)
+            if (t.userDecision == "pending") {
+                Text("待确认", fontSize = 12.sp, color = Amber)
+            } else if (t.userDecision == "rejected") {
+                Text("已取消", fontSize = 12.sp, color = Red)
+            }
+        }
+    }
+}
+
 private fun catLabel(key: String): String {
     val cat = Categories.of(key)
     return if (cat.key == key) cat.label else key
