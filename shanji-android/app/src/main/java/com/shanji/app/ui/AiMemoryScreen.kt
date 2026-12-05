@@ -544,6 +544,28 @@ private fun SuggestionRow(s: AiSuggestionEntity) {
  * Categories.of() 对未知 key 会兜底成「其他」（key=other），所以用它反查后要再对一次 key：
  * 规则里可能存着已经下线的分类，这时诚实显示 key 本身，而不是伪装成「其他」。
  */
+/** v1.22：待办的置信度（按参数齐备性推断，不引入新字段、不迁移） */
+private fun confidenceOf(t: com.shanji.app.data.db.ToolCallEntity): String = when (t.toolName) {
+    "update_tx", "delete_tx" -> if (jsonField(t.execArgs, "id").isNotBlank()) "高" else "低"
+    "add_tx" -> if (jsonField(t.execArgs, "amount").isNotBlank()) "中" else "低"
+    else -> "—"
+}
+
+/** v1.22：影响哪个月的统计（update_tx/delete_tx 取账单时间月；add_tx 取参数 month） */
+private fun affectedMonthOf(t: com.shanji.app.data.db.ToolCallEntity): String? {
+    val id = jsonField(t.execArgs, "id")
+    if (id.isBlank()) return jsonField(t.execArgs, "month").ifBlank { null }
+    val tx = runCatching { AppStore.store.txs.firstOrNull { it.id == id } }.getOrNull() ?: return null
+    return runCatching {
+        val d = java.time.Instant.ofEpochMilli(tx.ts).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+        "%04d-%02d".format(d.year, d.monthValue)
+    }.getOrNull()
+}
+
+private fun jsonField(raw: String, key: String): String = runCatching {
+    (Json.parseToJsonElement(raw) as JsonObject)[key]?.let { (it as? JsonPrimitive)?.content }
+}.getOrNull().orEmpty()
+
 /** v1.22 Agent 待办的一行：时间 + 工具名 + 变更摘要 + 驳回/采纳。 */
 @Composable
 private fun TodoRow(t: ToolCallEntity, onAccept: () -> Unit, onReject: () -> Unit) {
@@ -560,6 +582,12 @@ private fun TodoRow(t: ToolCallEntity, onAccept: () -> Unit, onReject: () -> Uni
             )
             Spacer(Modifier.height(4.dp))
             Text(t.resultSummary, fontSize = 13.sp, lineHeight = 18.sp)
+            // v1.22：置信度 + 影响月份
+            val meta = buildList {
+                add("置信度 ${confidenceOf(t)}")
+                affectedMonthOf(t)?.let { add("影响 $it") }
+            }.joinToString(" · ")
+            Text(meta, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
