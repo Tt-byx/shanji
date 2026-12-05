@@ -162,6 +162,58 @@ fun AiMemoryScreen(onBack: () -> Unit) {
         }
     }
 
+    /** 落库一条待办（改账/删账）；add_tx 等留给记账页，避免静默写库 */
+    fun applyTool(t: ToolCallEntity) {
+        when (t.toolName) {
+            "update_tx" -> {
+                val id = argOf(t.execArgs, "id")
+                val old = AppStore.store.txs.firstOrNull { it.id == id }
+                if (old != null) {
+                    val cat = argOf(t.execArgs, "category")
+                    val amt = argOf(t.execArgs, "amount").toDoubleOrNull()
+                    val merch = argOf(t.execArgs, "merchant")
+                    AppStore.store.update(
+                        old.copy(
+                            category = if (cat.isBlank()) old.category else cat,
+                            amount = amt ?: old.amount,
+                            merchant = if (merch.isBlank()) old.merchant else merch
+                        )
+                    )
+                }
+            }
+            "delete_tx" -> AppStore.store.remove(argOf(t.execArgs, "id"))
+        }
+    }
+
+    /** v1.22：全部采纳（只对当前清单逐条落库，不静默跳过失败项） */
+    fun acceptAll() {
+        val items = todoList
+        scope.launch(Dispatchers.IO) {
+            items.forEach { t ->
+                runCatching {
+                    applyTool(t)
+                    com.shanji.app.data.db.AppDatabase.getInstance(context)
+                        .toolCallDao().decide(t.id, "accepted")
+                }
+            }
+            reloadTodo()
+        }
+    }
+
+    /** v1.22：全部驳回（只改 userDecision，不动账本） */
+    fun rejectAll() {
+        val items = todoList
+        scope.launch(Dispatchers.IO) {
+            items.forEach {
+                runCatching {
+                    com.shanji.app.data.db.AppDatabase.getInstance(context)
+                        .toolCallDao().decide(it.id, "rejected")
+                }
+            }
+            reloadTodo()
+        }
+    }
+
     // 弹窗目标用"整条规则"占位：规则没有独立 id，CategoryLearner 的 API 就是按条件全等定位。
     var reclassifyTarget by remember { mutableStateOf<CatRule?>(null) }
     var deleteTarget by remember { mutableStateOf<CatRule?>(null) }
@@ -257,7 +309,25 @@ fun AiMemoryScreen(onBack: () -> Unit) {
             items(recent) { s -> SuggestionRow(s) }
         }
 
-        item { SectionTitle("Agent 待办") }
+        item {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SectionTitle("Agent 待办")
+                if (todoList.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { rejectAll() }) {
+                            Text("全部驳回", fontSize = 13.sp, color = Red)
+                        }
+                        TextButton(onClick = { acceptAll() }) {
+                            Text("全部采纳", fontSize = 13.sp, color = Green)
+                        }
+                    }
+                }
+            }
+        }
         if (todoList.isEmpty()) {
             item {
                 EmptyState(
