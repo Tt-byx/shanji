@@ -120,7 +120,7 @@ private fun buildStatsView(isWeek: Boolean, txs: List<Tx>, ym: YearMonth): Stats
 }
 
 @Composable
-fun StatsScreen(onCalendar: () -> Unit = {}) {
+fun StatsScreen(onCalendar: () -> Unit = {}, onReview: () -> Unit = {}) {
     val txs = AppStore.store.txs
     var range by remember { mutableStateOf("month") }
     val ym = YearMonth.now()
@@ -380,6 +380,10 @@ fun StatsScreen(onCalendar: () -> Unit = {}) {
                 style = MaterialTheme.typography.displayLarge,
                 modifier = Modifier.weight(1f)
             )
+            // v1.26 月度复盘：一次点击出整份复盘
+            TextButton(onClick = onReview) {
+                Text("复盘", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
+            }
             // v1.26 账务底座：月结锁定入口
             TextButton(onClick = { showLockDialog = true }) {
                 Text(

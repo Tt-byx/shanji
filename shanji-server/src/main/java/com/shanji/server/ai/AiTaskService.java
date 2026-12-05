@@ -28,8 +28,14 @@ public class AiTaskService {
 
     /** 单个生成任务：缓冲 + 动作行 + 完成态（wait/notify 用任务自身作监视器） */
     public static class StreamTask {
-        public final String id = UUID.randomUUID().toString().replace("-", "");
+        public final String id;
         public final StringBuilder content = new StringBuilder();
+
+        public StreamTask() { this(UUID.randomUUID().toString().replace("-", "")); }
+
+        /** v1.26：从落盘任务恢复（重启后续传） */
+        public StreamTask(String id) { this.id = id; }
+
         public volatile String act;
         public volatile boolean done;
         /** A-02：终态成功/失败区分（"ok"/"error"），随 done 事件下发；
@@ -44,6 +50,7 @@ public class AiTaskService {
     private static final long MAX_LIVE_MS = 5 * 60_000L;
 
     private final AiService aiService;
+    private final AiTaskRepo taskRepo;
     private final Map<String, StreamTask> tasks = new ConcurrentHashMap<>();
     private final ExecutorService pool = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "ai-task");
@@ -59,6 +66,10 @@ public class AiTaskService {
         purge();
         StreamTask t = new StreamTask();
         tasks.put(t.id, t);
+        // v1.26：任务态先落盘，重启后凭 id + offset 续传
+        taskRepo.save(AiTaskEntity.builder()
+            .id(t.id).userId(userId).content("").act("").status("ok").done(0)
+            .createdAt(t.createdAt).updatedAt(t.createdAt).build());
         pool.submit(() -> run(t, req, userId));
         log.info("ai task started: {}", t.id);
         return t.id;
@@ -66,14 +77,49 @@ public class AiTaskService {
 
     public StreamTask get(String id) {
         purge();
-        return tasks.get(id);
+        StreamTask mem = tasks.get(id);
+        if (mem != null) return mem;
+        // v1.26：内存里没有 → 从库里恢复（服务重启/多实例）
+        var e = taskRepo.findById(id).orElse(null);
+        if (e == null) return null;
+        StreamTask t = new StreamTask(e.getId());
+        t.content.append(e.getContent() == null ? "" : e.getContent());
+        t.act = e.getAct() == null || e.getAct().isBlank() ? null : e.getAct();
+        t.status = e.getStatus() == null ? "ok" : e.getStatus();
+        if (e.getDone() == 1) {
+            t.done = true;
+        } else {
+            // 生成线程已随重启消失：明确告知中断，不假装还在跑
+            if (t.content.length() > 0) t.content.append('\n');
+            t.content.append("服务重启，这次生成已中断，请重新发送。");
+            t.status = "error";
+            t.done = true;
+            e.setContent(t.content.toString());
+            e.setStatus("error");
+            e.setDone(1);
+            e.setUpdatedAt(System.currentTimeMillis());
+            taskRepo.save(e);
+        }
+        tasks.put(id, t);
+        return t;
     }
 
     private void run(StreamTask t, AiDtos.ChatRequest req, Long userId) {
+        final long[] lastFlush = {0L};
         try {
             aiService.chatStream(
                 req, userId,
-                delta -> { synchronized (t) { t.content.append(normalize(delta)); t.notifyAll(); } },
+                delta -> {
+                    synchronized (t) {
+                        t.content.append(normalize(delta));
+                        t.notifyAll();
+                        long now = System.currentTimeMillis();
+                        if (now - lastFlush[0] > 1000) {   // 每秒最多落一次，避免逐字写库
+                            lastFlush[0] = now;
+                            flush(t);
+                        }
+                    }
+                },
                 act -> { synchronized (t) { t.act = normalize(act); t.notifyAll(); } }
             );
         } catch (Exception e) {
@@ -92,7 +138,24 @@ public class AiTaskService {
             log.warn("ai task {} failed: {}", t.id, e.toString());
         } finally {
             synchronized (t) { t.done = true; t.notifyAll(); }
+            flush(t);
             log.info("ai task {} done, len={}", t.id, t.content.length());
+        }
+    }
+
+    /** 把当前正文/动作/终态写回落盘任务（幂等 upsert） */
+    private void flush(StreamTask t) {
+        try {
+            var e = taskRepo.findById(t.id).orElse(null);
+            if (e == null) return;
+            e.setContent(t.content.toString());
+            e.setAct(t.act == null ? "" : t.act);
+            e.setStatus(t.status);
+            e.setDone(t.done ? 1 : 0);
+            e.setUpdatedAt(System.currentTimeMillis());
+            taskRepo.save(e);
+        } catch (Exception ex) {
+            log.warn("ai task {} flush failed: {}", t.id, ex.toString());
         }
     }
 
@@ -103,6 +166,12 @@ public class AiTaskService {
 
     private void purge() {
         long now = System.currentTimeMillis();
+        // v1.26：落盘任务保留 7 天（够用户回看/续传，又不会无限膨胀）
+        try {
+            taskRepo.deleteByCreatedAtLessThan(now - 7L * 24 * 3600_000L);
+        } catch (Exception ignore) {
+            // 清理失败不影响主流程
+        }
         Iterator<Map.Entry<String, StreamTask>> it = tasks.entrySet().iterator();
         while (it.hasNext()) {
             StreamTask t = it.next().getValue();

@@ -77,6 +77,8 @@ import com.shanji.app.ui.AiMemoryScreen
 import com.shanji.app.ui.ReconcileScreen
 import com.shanji.app.ui.GoalScreen
 import com.shanji.app.ui.McpScreen
+import com.shanji.app.ui.MonthlyReviewScreen
+import com.shanji.app.ui.nav.MonthlyReviewRoute
 import com.shanji.app.ui.AppSnack
 import com.shanji.app.ui.AiTxDraft
 import com.shanji.app.ui.BulkClassifyScreen
@@ -469,7 +471,10 @@ fun MainApp(nav: State<NavReq>) {
                     )
                 }
                 composable<TabRoute.Stats> {
-                    StatsScreen(onCalendar = { navController.navigate(CalendarRoute) })
+                    StatsScreen(
+                        onCalendar = { navController.navigate(CalendarRoute) },
+                        onReview = { navController.navigate(MonthlyReviewRoute) }
+                    )
                 }
                 composable<TabRoute.Chat> {
                     ChatScreen(
@@ -559,6 +564,10 @@ fun MainApp(nav: State<NavReq>) {
                 // v1.27 MCP 接入（子页面，返回回「我的」）
                 composable<McpRoute> {
                     McpScreen(onBack = { navController.popBackStack() })
+                }
+                // v1.26 月度复盘（子页面，返回回「统计」）
+                composable<MonthlyReviewRoute> {
+                    MonthlyReviewScreen(onBack = { navController.popBackStack() })
                 }
 
                 // ---------------- v1.21 新功能页 ----------------
