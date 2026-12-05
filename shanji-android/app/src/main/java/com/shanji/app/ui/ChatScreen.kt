@@ -829,6 +829,16 @@ fun ChatScreen(
         val actions = AiTools.parseAct(actJson)
         if (actions.isEmpty()) return
 
+        // v1.22：AI 权限分级（auto / suggest / preview / disabled），与 AI 记忆页同一把开关
+        val policy = runCatching {
+            ctx.getSharedPreferences("shanji_prefs", android.content.Context.MODE_PRIVATE)
+                .getString("ai_perm_policy", "suggest")
+        }.getOrNull() ?: "suggest"
+        if (policy == "disabled") {
+            startPending = false
+            return
+        }
+
         // v1.25 地基 D：每次工具调用落一行审计（丢日志不能影响对话本身，所以 runCatching）
         fun audit(
             a: AiAction,
@@ -882,6 +892,13 @@ fun ChatScreen(
             } else if (asyncUsed) {
                 startPending = false // 只有本地回执（subscribe 直接入库）：不需要二轮，别一直转圈
             }
+        }
+
+        // v1.22 权限=预览：只回显将要做什么，不落库
+        if (policy == "preview") {
+            actions.forEach { results.add("仅预览：${it.fn} ${AiTools.rawJson(it.params)}") }
+            flush()
+            return
         }
 
         // ===== addTx：C-1 一次可能多笔 =====
@@ -996,18 +1013,33 @@ fun ChatScreen(
                     cat == null && amt == null && merch == null ->
                         results.add("tx_update → 修改失败：没有要修改的内容")
                     else -> {
-                        pendingTxUpdates.add(
-                            TxPatch(
-                                old, catKey,
-                                amt?.let { com.shanji.app.data.round2(it) },
-                                merch?.trim()?.take(30)
+                        val patch = TxPatch(
+                            old, catKey,
+                            amt?.let { com.shanji.app.data.round2(it) },
+                            merch?.trim()?.take(30)
+                        )
+                        if (policy == "auto") {
+                            // v1.22 权限=自动：直接落库（撤销走提示条）
+                            AppStore.store.update(
+                                old.copy(
+                                    category = patch.category ?: old.category,
+                                    amount = patch.amount ?: old.amount,
+                                    merchant = patch.merchant ?: old.merchant
+                                )
                             )
-                        )
-                        audit(
-                            upd,
-                            "改账单 ${old.merchant}：分类=${catKey ?: "-"} 金额=${amt ?: "-"}（等确认）",
-                            amt ?: 0.0, decision = "pending"
-                        )
+                            audit(
+                                upd,
+                                "改账单 ${old.merchant}：分类=${catKey ?: "-"} 金额=${amt ?: "-"}（自动执行）",
+                                amt ?: 0.0, decision = "accepted"
+                            )
+                        } else {
+                            pendingTxUpdates.add(patch)
+                            audit(
+                                upd,
+                                "改账单 ${old.merchant}：分类=${catKey ?: "-"} 金额=${amt ?: "-"}（等确认）",
+                                amt ?: 0.0, decision = "pending"
+                            )
+                        }
                     }
                 }
             }
@@ -1022,12 +1054,21 @@ fun ChatScreen(
                         "请说明是哪一笔（商户/金额/日期）"
                 )
             } else {
-                pendingTxDeletes.add(old) // 待确认：等用户点确认（不进 follow-up）
-                audit(
-                    del,
-                    "删账单 ${old.merchant} ¥${fmtAmount(old.amount)}（等确认）",
-                    old.amount, decision = "pending"
-                )
+                if (policy == "auto") {
+                    AppStore.store.remove(old.id)
+                    audit(
+                        del,
+                        "删账单 ${old.merchant} ¥${fmtAmount(old.amount)}（自动执行）",
+                        old.amount, decision = "accepted"
+                    )
+                } else {
+                    pendingTxDeletes.add(old) // 待确认：等用户点确认（不进 follow-up）
+                    audit(
+                        del,
+                        "删账单 ${old.merchant} ¥${fmtAmount(old.amount)}（等确认）",
+                        old.amount, decision = "pending"
+                    )
+                }
             }
         }
         flush()

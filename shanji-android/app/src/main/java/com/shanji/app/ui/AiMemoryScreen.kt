@@ -90,6 +90,14 @@ fun AiMemoryScreen(onBack: () -> Unit) {
     var recent by remember { mutableStateOf<List<AiSuggestionEntity>>(emptyList()) }
     // v1.25 地基 D：工具调用审计记录（最近 20 条）
     var toolLog by remember { mutableStateOf<List<ToolCallEntity>>(emptyList()) }
+
+    // v1.22：AI 权限分级（auto/suggest/preview/disabled），默认 suggest（每次确认）
+    var permPolicy by remember {
+        mutableStateOf(
+            context.getSharedPreferences("shanji_prefs", android.content.Context.MODE_PRIVATE)
+                .getString("ai_perm_policy", "suggest") ?: "suggest"
+        )
+    }
     LaunchedEffect(Unit) {
         monthStat = SuggestionStore.monthStats(context)
         recent = SuggestionStore.recent(context, 20)
@@ -307,6 +315,34 @@ fun AiMemoryScreen(onBack: () -> Unit) {
                 )
             }
             items(recent) { s -> SuggestionRow(s) }
+        }
+
+        item { SectionTitle("AI 权限") }
+        item {
+            Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                Text(
+                    "写类动作按此策略执行：自动=直接落库并留撤销、建议=每次弹确认、预览=只看不执行、关闭=不执行",
+                    fontSize = 11.sp, lineHeight = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("auto" to "自动", "suggest" to "建议", "preview" to "预览", "disabled" to "关闭").forEach { (k, label) ->
+                        TextButton(onClick = {
+                            permPolicy = k
+                            context.getSharedPreferences("shanji_prefs", android.content.Context.MODE_PRIVATE)
+                                .edit().putString("ai_perm_policy", k).apply()
+                        }) {
+                            Text(
+                                label,
+                                fontSize = 12.sp,
+                                color = if (permPolicy == k) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         item {
