@@ -87,7 +87,9 @@ import com.shanji.app.data.UndoEntry
 import com.shanji.app.data.UndoStore
 import com.shanji.app.data.alignCategoryToType
 import com.shanji.app.data.fmtAmount
+import com.shanji.app.data.fmtInput
 import com.shanji.app.data.newTx
+import com.shanji.app.data.parseInputMoney
 import com.shanji.app.data.round2
 import com.shanji.app.data.toLocalDateTime
 import com.shanji.app.ui.common.ButtonLabel
@@ -138,7 +140,9 @@ fun RecordSheet(
     // 追加在末尾：既有调用点（HomeScreen / MainActivity / 分享页）都不需要改，参数顺序不动
     presetFromTx: Tx? = null,
     /** B-3：AI 建议的来源（parse/vision/classify/chat）；null = 按老规则推断 */
-    aiSource: String? = null
+    aiSource: String? = null,
+    /** v1.27.3：AI 当时判定的收支方向（expense/income）；null = 没有 AI 方向可对照，不记方向留痕 */
+    aiSuggestedType: String? = null
 ) {
     val store = AppStore.store
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -188,10 +192,12 @@ fun RecordSheet(
     var type by remember { mutableStateOf(startType) }
     var amountText by remember {
         mutableStateOf(
-            editing?.let { fmtAmount(it.amount) }
+            // 金额输入框一律用 fmtInput（无千分位）回填，见 Ledger.fmtInput 的说明：
+            // 旧代码用 fmtAmount 带逗号，AI 解析出 ¥8,000 时保存按钮会直接变灰
+            editing?.let { fmtInput(it.amount) }
                 // 模板优先于截图/AI 预填：用户显式点了"跟上次一样"，意图比识别结果更强
-                ?: presetFromTx?.amount?.takeIf { it > 0 }?.let { fmtAmount(it) }
-                ?: presetAmount?.takeIf { it > 0 }?.let { fmtAmount(it) }
+                ?: presetFromTx?.amount?.takeIf { it > 0 }?.let { fmtInput(it) }
+                ?: presetAmount?.takeIf { it > 0 }?.let { fmtInput(it) }
                 ?: ""
         )
     }
@@ -219,6 +225,9 @@ fun RecordSheet(
             if (hasAiPreset) com.shanji.app.data.normalizeCatKey(presetCategory) else null
         )
     }
+    // v1.27.3 方向留痕：AI 一句话解析/对话卡片给出的 expense|income，保存后与最终 type 对照。
+    // 与分类留痕分开存（fieldName=direction），因为方向错会把整月收支算反。
+    var aiSuggestedTypeState by remember { mutableStateOf<String?>(aiSuggestedType) }
     var note by remember { mutableStateOf(editing?.note?.removePrefix("备注：") ?: "") }
     var dateTime by remember {
         mutableStateOf(
@@ -230,7 +239,7 @@ fun RecordSheet(
     }
     // A9 手续费：只有转账要填。编辑时带出原值；模板不复制它（手续费是那次操作的附加成本，不是模板的一部分）
     var feeText by remember {
-        mutableStateOf(editing?.fee?.takeIf { it > 0 }?.let { fmtAmount(it) } ?: "")
+        mutableStateOf(editing?.fee?.takeIf { it > 0 }?.let { fmtInput(it) } ?: "")
     }
     // 「复制上一笔」的回执：一行轻提示比 Toast 轻，不挡键盘和表单
 
@@ -272,7 +281,7 @@ fun RecordSheet(
     //   会被支出规则盖掉。只在 body 里守「支出才有可预测的规则库」。
     androidx.compose.runtime.LaunchedEffect(merchant, amountText, dateTime.hour, accountId, catTouched) {
         if (editing != null || catTouched || type != "expense" || merchant.isBlank()) return@LaunchedEffect
-        val amt = amountText.toDoubleOrNull() ?: 0.0
+        val amt = parseInputMoney(amountText) ?: 0.0
         val cat = com.shanji.app.data.CategoryLearner.predict(
             ctx, merchant, amount = amt, hour = dateTime.hour, accountId = accountId
         )
@@ -316,7 +325,7 @@ fun RecordSheet(
         // 过滤后只剩 expense / income，非 income 一律按支出处理
         val t = if (last.type == "income") "income" else "expense"
         type = t
-        amountText = fmtAmount(last.amount)
+        amountText = fmtInput(last.amount)
         merchant = last.merchant
         category = alignCategoryToType(t, last.category)
         // 账户还在才沿用（那条账户可能已经被删了）
@@ -340,7 +349,7 @@ fun RecordSheet(
             val rules = com.shanji.app.data.CategoryLearner.aiRules(ctx)
             runCatching { AiClient.parse(ctx, text, rules = rules) }
                 .onSuccess { p ->
-                    amountText = fmtAmount(p.amount)
+                    amountText = fmtInput(p.amount)
                     // 时间回填（v1.21）：AI 说了日期/时刻才改。必须放在分类预测之前——
                     // CategoryLearner 的时段规则读的是 dateTime.hour，先落时间才能按正确的时段猜分类。
                     // 这句话没提时间时 p.date/p.time 都是空串，函数返回 null，用户原来的选择原样保留。
@@ -359,6 +368,8 @@ fun RecordSheet(
                         ?.takeIf { Categories.isIncomeKey(it) == (type == "income") }
                     // 收入类型下不拿支出规则去压 AI 给的收入分类，否则「工资」会被 learned 挤成 in_other
                     val picked = if (type == "income") aiCat else (learned ?: aiCat)
+                    // v1.27.3：AI 这次判的方向（服务端默认 expense，收入会显式给 income）
+                    aiSuggestedTypeState = p.type.takeIf { it == "expense" || it == "income" }
                     // N3 留痕：记 **AI 原始建议**（aiCat），不是被本地规则覆盖后的 picked——
                     // 否则"AI 说餐饮、用户自己的规则把它改成购物"会被记成 AI 采纳，准确率虚高。
                     aiSuggestedCategory = aiCat
@@ -374,7 +385,7 @@ fun RecordSheet(
                     // 别让用户对着"没听懂"再手打一遍。LocalParser 连金额都解析不出才真的认输。
                     val local = com.shanji.app.data.LocalParser.parse(text)
                     if (local != null) {
-                        amountText = fmtAmount(local.amount)
+                        amountText = fmtInput(local.amount)
                         // 没提时间时 date/time 都是 null → resolveAiDateTime 返回 null，用户原来的时间原样保留
                         val aiTime = resolveAiDateTime(
                             local.date?.toString() ?: "", local.time?.toString() ?: "", dateTime
@@ -425,10 +436,10 @@ fun RecordSheet(
 
     /** 保存（新增 / 编辑共用；校验 → 写库 → 学习 → 撤销快照） */
     fun saveTx() {
-        val amount = amountText.toDoubleOrNull()
+        val amount = parseInputMoney(amountText)
         // A9：手续费只在转账里有意义——从转账改回支出时，旧输入不能漏进库；
         // 输入允许出现第三位小数，这里先收口到分（newTx 也会 round，editing.copy 不会）
-        val fee = if (type == "transfer") round2(feeText.toDoubleOrNull() ?: 0.0) else 0.0
+        val fee = if (type == "transfer") round2(parseInputMoney(feeText) ?: 0.0) else 0.0
         // 校验顺序固定：金额 → 商户 → 转入账户空 → 转入=转出
         when {
             amount == null || amount <= 0 -> error = "请填写正确的金额"
@@ -488,6 +499,18 @@ fun RecordSheet(
                         txId = savedTx.id
                     )
                 }
+                // v1.27.3 方向留痕（调研 §七「方向准确率单列统计」）：每一次 AI 给过方向的保存都记一行，
+                // 不论对错——分母必须包含判对的那些，否则算不出准确率。转账没有收支方向，不记。
+                aiSuggestedTypeState?.let { aiType ->
+                    if (editing == null && type != "transfer") {
+                        com.shanji.app.data.SuggestionStore.recordAsync(
+                            ctx, finalMerchant, amount, aiType, type,
+                            source = aiSource ?: if (source == "share") "vision" else "parse",
+                            txId = savedTx.id,
+                            fieldName = "direction"
+                        )
+                    }
+                }
                 // 刚越过预算 → Toast 提醒
                 val totalBudget = com.shanji.app.data.AppStore.budgets.total()
                 if (addAmt > 0) {
@@ -530,7 +553,7 @@ fun RecordSheet(
         title = if (editing == null) "记一笔" else "编辑账单",
         onDismiss = onDismiss,
         trailingText = "保存",
-        trailingEnabled = amountText.toDoubleOrNull()?.let { it > 0 } == true,
+        trailingEnabled = parseInputMoney(amountText)?.let { it > 0 } == true,
         onTrailing = { saveTx() }
     ) {
         Column(

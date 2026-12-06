@@ -252,3 +252,20 @@ object Ledger {
 }
 
 fun fmtAmount(n: Double): String = String.format("%,.2f", n)
+
+/**
+ * 数字**输入框**专用格式化：不带千分位。
+ *
+ * NumberField 的约定是"受控值是原始字符串"；把 fmtAmount 的结果（`8,000.00`）塞进输入框后，
+ * 提交端 `toDoubleOrNull()` 直接失败——保存按钮变灰且不说明原因（AI 一句话/截图/复制上一笔
+ * 回填 1000 以上金额就踩这个坑，编辑预算还会被静默写成 0）。回填一律用这个。
+ */
+fun fmtInput(n: Double): String = String.format(java.util.Locale.US, "%.2f", n)
+
+/**
+ * 解析输入框里的金额：容忍千分位逗号与首尾空白。
+ *
+ * 兜住三件事：老版本回填留下的逗号、用户从别处粘贴的"¥1,234.56"、输入法带出的全角空格。
+ * 解析失败返回 null（调用方各自决定是报错还是保留原值）。
+ */
+fun parseInputMoney(s: String): Double? = s.replace(",", "").trim().toDoubleOrNull()

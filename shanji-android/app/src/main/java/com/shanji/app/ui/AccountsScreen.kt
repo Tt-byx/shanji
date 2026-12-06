@@ -55,6 +55,8 @@ import com.shanji.app.data.Ledger
 import com.shanji.app.data.UndoEntry
 import com.shanji.app.data.UndoStore
 import com.shanji.app.data.fmtAmount
+import com.shanji.app.data.fmtInput
+import com.shanji.app.data.parseInputMoney
 import com.shanji.app.data.round2
 import com.shanji.app.data.typeLabel
 import com.shanji.app.ui.common.IosTextButton
@@ -470,7 +472,7 @@ private fun ReconcileDialog(
         runCatching { focus.requestFocus() }
     }
 
-    val actual = text.toDoubleOrNull()
+    val actual = parseInputMoney(text)
     val diff = actual?.let { round2(it - currentBalance) }
     // 差额够不够成一笔调整：<0.005 视为 0（一分钱以下的浮点尾差不该落一笔账单）
     val canApply = diff != null && abs(diff) >= 0.005
@@ -623,7 +625,7 @@ private fun AccountDialog(
 ) {
     var name by remember { mutableStateOf(initialName) }
     var type by remember { mutableStateOf(initialType) }
-    var balanceText by remember { mutableStateOf(if (initialBalance == 0.0) "" else fmtAmount(initialBalance)) }
+    var balanceText by remember { mutableStateOf(if (initialBalance == 0.0) "" else fmtInput(initialBalance)) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -687,12 +689,10 @@ private fun AccountDialog(
             TextButton(
                 enabled = name.isNotBlank(),
                 onClick = {
-                    // 顺手修：初始余额回显用了 fmtAmount（带千分位逗号），
-                    // 用户不改它直接保存时 toDoubleOrNull() 会失败。原来 `?: 0.0` 会把
-                    // ¥1,234.56 的初始余额静默清成 0——一个无心点击就改掉了账户起点。
-                    // 现在先去掉千分位再解析，解析不了就保留原值（新增时原值本来就是 0.0）。
-                    val input = balanceText.replace(",", "").trim()
-                    val balance = input.toDoubleOrNull() ?: initialBalance
+                    // 回显已改用 fmtInput（无千分位）；解析仍走 parseInputMoney 兜住老数据与粘贴，
+                    // 解析不了就保留原值（新增时原值本来就是 0.0）——
+                    // 绝不能退回 `?: 0.0`：一个无心点击就把 ¥1,234.56 的初始余额清成 0。
+                    val balance = parseInputMoney(balanceText) ?: initialBalance
                     onConfirm(name, type, balance)
                 }
             ) { Text("保存") }

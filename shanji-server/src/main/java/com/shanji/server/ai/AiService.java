@@ -905,6 +905,11 @@ public class AiService {
                 } else {
                     result = toolRunner.run(userId, c.name(), c.arguments());
                 }
+                // 审计（调研 §七「工具调用可追溯率 100%」）：读类工具在服务端直接跑，
+                // 客户端拿不到这条调用，只能在服务端留一行——userId + 工具名 + 实参摘要 + 结果规模。
+                // 写类工具仍回客户端执行，由客户端 tool_calls 表落审计行（含可撤销句柄）。
+                log.info("audit read-tool user={} tool={} args={} -> {} chars",
+                    userId, c.name(), cut(rawArgs(c.arguments()), 120), result == null ? 0 : result.length());
                 toolMsg.put("content", result);
                 msgs.add(toolMsg);
             }
@@ -1418,6 +1423,15 @@ public class AiService {
     private static String cut(String s, int max) {
         String t = s == null ? "" : s.trim();
         return t.length() > max ? t.substring(0, max) : t;
+    }
+
+    /** 审计用：tool_call 实参 → 单行 JSON。序列化失败给空串，审计自己不能把工具调用拖垮 */
+    private static String rawArgs(java.util.Map<String, Object> args) {
+        try {
+            return M.writeValueAsString(args);
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     /* ---------------- 档二①：重复账单语义复核 ---------------- */

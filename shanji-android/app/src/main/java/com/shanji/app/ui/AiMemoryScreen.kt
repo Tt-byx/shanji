@@ -87,6 +87,8 @@ fun AiMemoryScreen(onBack: () -> Unit) {
 
     // AI 建议留痕：本月 (总数, 采纳数) 与最近 20 条。读库在 IO 线程（SuggestionStore 内部切线程）。
     var monthStat by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    // v1.27.3：方向准确率单列（分母只含 AI 给过方向的保存）
+    var dirStat by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var recent by remember { mutableStateOf<List<AiSuggestionEntity>>(emptyList()) }
     // v1.25 地基 D：工具调用审计记录（最近 20 条）
     var toolLog by remember { mutableStateOf<List<ToolCallEntity>>(emptyList()) }
@@ -100,6 +102,7 @@ fun AiMemoryScreen(onBack: () -> Unit) {
     }
     LaunchedEffect(Unit) {
         monthStat = SuggestionStore.monthStats(context)
+        dirStat = SuggestionStore.directionStats(context)
         recent = SuggestionStore.recent(context, 20)
         toolLog = withContext(Dispatchers.IO) {
             runCatching { com.shanji.app.data.db.AppDatabase.getInstance(context).toolCallDao().recent(20) }.getOrDefault(emptyList())
@@ -317,6 +320,21 @@ fun AiMemoryScreen(onBack: () -> Unit) {
                     Text(
                         "本月 AI 建议 $total 条 · 采纳 $accepted 条（$pct%）",
                         fontSize = 13.sp, fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+
+        // v1.27.3：方向准确率单独一行 —— 方向判错会让整月收支反向，比分类错严重，不能被分类率掩盖
+        dirStat?.let { ds ->
+            if (ds.first > 0) {
+                item {
+                    val (dt, da) = ds
+                    val dp = (da * 100.0 / dt).roundToInt()
+                    Text(
+                        "收支方向：AI 判过 $dt 条 · 判对 $da 条（$dp%）",
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp)
                     )
                 }
             }

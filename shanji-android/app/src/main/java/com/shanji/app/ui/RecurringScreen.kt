@@ -51,6 +51,8 @@ import com.shanji.app.data.ScanResult
 import com.shanji.app.data.SubscriptionDetector
 import com.shanji.app.data.alignCategoryToType
 import com.shanji.app.data.fmtAmount
+import com.shanji.app.data.fmtInput
+import com.shanji.app.data.parseInputMoney
 import com.shanji.app.ui.common.AiFailBanner
 import com.shanji.app.ui.common.PillChip
 import com.shanji.app.ui.theme.Green
@@ -442,7 +444,7 @@ private fun RecurringDialog(
 ) {
     var type by remember { mutableStateOf(initial?.type ?: "expense") }
     var autoRecord by remember { mutableStateOf(initial?.autoRecord ?: initialAutoRecord) }
-    var amountText by remember { mutableStateOf(initial?.let { fmtAmount(it.amount) } ?: "") }
+    var amountText by remember { mutableStateOf(initial?.let { fmtInput(it.amount) } ?: "") }
     var merchant by remember { mutableStateOf(initial?.merchant ?: "") }
     // A19：老数据里可能存着"收入规则 + 支出分类"这种不匹配组合（升级前收入也挂支出分类），
     // 进弹层先纠正一次；用户不动分类也会在保存时顺手自愈
@@ -564,13 +566,13 @@ private fun RecurringDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = (amountText.toDoubleOrNull() ?: 0.0) > 0 &&
+                enabled = (parseInputMoney(amountText) ?: 0.0) > 0 &&
                         merchant.isNotBlank() &&
                         (day.toIntOrNull() in 1..31) &&
                         (!isYearly || dueMonthText.toIntOrNull() in 1..12),
                 onClick = {
                     onConfirm(
-                        type, amountText.toDoubleOrNull() ?: 0.0, merchant, category,
+                        type, parseInputMoney(amountText) ?: 0.0, merchant, category,
                         (day.toIntOrNull() ?: 1).coerceIn(1, 31),
                         cycle,
                         (dueMonthText.toIntOrNull() ?: 1).coerceIn(1, 12),

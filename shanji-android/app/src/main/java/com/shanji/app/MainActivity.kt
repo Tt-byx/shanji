@@ -598,6 +598,8 @@ fun MainApp(nav: State<NavReq>) {
             presetDateTime = chatPresetDateTime,
             // B-3：对话里 AI 预填的账单，留痕来源记为 chat（而不是 parse）
             aiSource = if (chatPresetAmount != null) "chat" else null,
+            // v1.27.3：对话卡片的类型也是 AI 判的 —— 传下去才能统计方向准确率
+            aiSuggestedType = if (chatPresetAmount != null) recordType else null,
             onDismiss = {
                 showRecord = false; editingId = null; recordType = "expense"
                 chatPresetAmount = null; chatPresetMerchant = ""; chatPresetCategory = ""

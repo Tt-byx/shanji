@@ -36,6 +36,8 @@ import com.shanji.app.data.AppStore
 import com.shanji.app.data.BudgetCalc
 import com.shanji.app.data.Categories
 import com.shanji.app.data.fmtAmount
+import com.shanji.app.data.fmtInput
+import com.shanji.app.data.parseInputMoney
 import com.shanji.app.data.round2
 import com.shanji.app.ui.common.NumberField
 import com.shanji.app.ui.common.SkeletonBlock
@@ -219,13 +221,13 @@ fun BudgetDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val budgets = AppStore.budgets
     var totalText by remember {
-        mutableStateOf(budgets.total().takeIf { it > 0 }?.let { fmtAmount(it) } ?: "")
+        mutableStateOf(budgets.total().takeIf { it > 0 }?.let { fmtInput(it) } ?: "")
     }
     val catTexts = remember {
         mutableStateMapOf<String, String>().apply {
             Categories.all.forEach { c ->
                 val v = budgets.ofCategory(c.key)
-                if (v > 0) put(c.key, fmtAmount(v))
+                if (v > 0) put(c.key, fmtInput(v))
             }
         }
     }
@@ -256,9 +258,11 @@ fun BudgetDialog(onDismiss: () -> Unit) {
         },
         confirmButton = {
             TextButton(onClick = {
-                budgets.set("total", "", totalText.toDoubleOrNull() ?: 0.0)
+                // 用 parseInputMoney 而不是 toDoubleOrNull：旧版回填带千分位逗号，
+                // 直解会把 ¥1,000 的预算静默写成 0（等于把预算清空）
+                budgets.set("total", "", parseInputMoney(totalText) ?: 0.0)
                 Categories.all.forEach { c ->
-                    budgets.set("category", c.key, (catTexts[c.key] ?: "").toDoubleOrNull() ?: 0.0)
+                    budgets.set("category", c.key, parseInputMoney(catTexts[c.key] ?: "") ?: 0.0)
                 }
                 android.widget.Toast.makeText(context, "预算已保存", android.widget.Toast.LENGTH_SHORT).show()
                 onDismiss()

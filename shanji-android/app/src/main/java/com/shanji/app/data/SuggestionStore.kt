@@ -34,11 +34,13 @@ object SuggestionStore {
         suggested: String,
         finalValue: String,
         source: String,
-        txId: String = ""
+        txId: String = "",
+        /** category（分类建议）| direction（收支方向建议，v1.27.3 单列统计方向准确率） */
+        fieldName: String = "category"
     ) {
         val app = context.applicationContext
         scope.launch {
-            record(app, merchant, amount, suggested, finalValue, source, txId)
+            record(app, merchant, amount, suggested, finalValue, source, txId, fieldName)
         }
     }
 
@@ -50,7 +52,8 @@ object SuggestionStore {
         suggested: String,
         finalValue: String,
         source: String,
-        txId: String = ""
+        txId: String = "",
+        fieldName: String = "category"
     ) = withContext(Dispatchers.IO) {
         if (suggested.isBlank() || finalValue.isBlank()) return@withContext
         runCatching {
@@ -59,6 +62,7 @@ object SuggestionStore {
                 AiSuggestionEntity(
                     merchant = merchant.take(30),
                     amount = round2(amount),
+                    fieldName = fieldName,
                     suggested = suggested,
                     finalValue = finalValue,
                     accepted = suggested == finalValue,
@@ -77,6 +81,20 @@ object SuggestionStore {
             runCatching {
                 val dao = AppDatabase.getInstance(context).aiSuggestionDao()
                 dao.countMonth(ym) to dao.countAcceptedMonth(ym)
+            }.getOrDefault(0 to 0)
+        }
+
+    /**
+     * 当月方向准确率 (AI 判过的条数, 判对的条数)。
+     *
+     * 调研 §七 把方向单列的理由：记成"收入"的支出会让整月收支全歪，比分类错严重得多，
+     * 不能用分类采纳率掩盖。分母只含 AI 真给过方向的那几次保存。
+     */
+    suspend fun directionStats(context: Context, ym: String = YearMonth.now().toString()): Pair<Int, Int> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val dao = AppDatabase.getInstance(context).aiSuggestionDao()
+                dao.countByFieldMonth(ym, "direction") to dao.countAcceptedByFieldMonth(ym, "direction")
             }.getOrDefault(0 to 0)
         }
 
