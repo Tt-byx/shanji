@@ -136,16 +136,33 @@ private data class TxPatch(
     val amount: Double?,
     val merchant: String?,
     /** D3（v1.30）：模型给这次改动的 tool_call id —— 回写审计必须按它定位，不能按"最近一条 pending" */
-    val callId: String = ""
+    val callId: String = "",
+    /** v1.31 #8：这条待确认属于哪个会话——切会话后 A 的改动不能在 B 弹出来并落库 */
+    val convId: String = "",
+    /** v1.31 #5：同一笔的重复建议并入一条时，把后来的 callId 也带上，确认/撤销时一起回写 */
+    val extraCallIds: List<String> = emptyList()
 )
 
 /** D2/D3（v1.30）：待确认的删账 + 它对应的 tool_call id（撤销/确认都要能回写审计） */
-private data class PendingDelete(val tx: com.shanji.app.data.Tx, val callId: String = "")
+private data class PendingDelete(
+    val tx: com.shanji.app.data.Tx,
+    val callId: String = "",
+    /** v1.31 #8：同 TxPatch，按会话隔离 */
+    val convId: String = ""
+)
 
 
 /** DeepSeek 偶发把换行转成字面 &#10;（可能跨 chunk），显示/入库前统一还原 */
 private fun cleanText(s: String): String =
     s.replace("&#10;", "\n").replace("&amp;", "&")
+
+/**
+ * v1.31 #13：审计写入用**不随页面销毁取消**的 scope。
+ * ChatScreen 的 rememberCoroutineScope 在切 Tab 时会被取消，确认/落库后立刻切走就可能丢审计。
+ */
+private val auditIo = kotlinx.coroutines.CoroutineScope(
+    kotlinx.coroutines.SupervisorJob() + Dispatchers.IO
+)
 
 /** [系统] 开头是查账回传的内部消息：只进 AI 上下文，不上屏 */
 private fun visible(msgs: List<com.shanji.app.data.db.ChatMessageEntity>): List<com.shanji.app.data.db.ChatMessageEntity> =
@@ -432,7 +449,9 @@ fun ChatScreen(
     onOpenTodo: () -> Unit = {},
     /** v1.29 技能运行：外部递进来的提示词，会话就绪后自动发出一次 */
     autoPrompt: String? = null,
-    onAutoPromptConsumed: () -> Unit = {}
+    onAutoPromptConsumed: () -> Unit = {},
+    /** v1.31 #8/#9：把当前会话 id 报给宿主，待确认项按会话隔离 */
+    onConversationChanged: (String?) -> Unit = {}
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -810,12 +829,9 @@ fun ChatScreen(
      */
     fun settleAudit(callId: String, decision: String) {
         if (callId.isBlank()) return
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                com.shanji.app.data.db.AppDatabase.getInstance(ctx)
-                    .toolCallDao().decideByCallId(callId, decision)
-            }
-        }
+        // v1.31 #13：不用 page scope——确认后用户立刻切 Tab，rememberCoroutineScope 会被取消，
+        // 审计回写就丢了。PendingConfirm 用的是进程级 scope，且会 bump 角标（#10）。
+        com.shanji.app.data.PendingConfirm.settle(callId, decision)
     }
 
     fun markUndone(callId: String) = settleAudit(callId, "undone")
@@ -911,7 +927,7 @@ fun ChatScreen(
         ) {
             val now = System.currentTimeMillis()
             val raw = AiTools.rawJson(a.params)
-            scope.launch(Dispatchers.IO) {
+            auditIo.launch {
                 runCatching {
                     com.shanji.app.data.db.AppDatabase.getInstance(ctx).toolCallDao().insert(
                         com.shanji.app.data.db.ToolCallEntity(
@@ -928,6 +944,8 @@ fun ChatScreen(
                             ym = YearMonth.now().toString()
                         )
                     )
+                    // v1.31 #10：新 pending 出现/决定变化都要让角标重算
+                    com.shanji.app.data.TodoBadge.bump()
                 }
             }
         }
@@ -1025,12 +1043,19 @@ fun ChatScreen(
                 // D5：只有"自动"档才直接落库；建议（默认）/其他档一律等用户确认
                 policy != "auto" -> {
                     // D5：投递给 MainActivity 的确认弹层（本页尾部弹层实测不渲染）
-                    com.shanji.app.data.PendingConfirm.budgets.add(
-                        com.shanji.app.data.PendingBudgetConfirm(parsed.first, parsed.second, parsed.third, b.id)
+                    com.shanji.app.data.PendingConfirm.addBudget(
+                        com.shanji.app.data.PendingBudgetConfirm(
+                            parsed.first, parsed.second, parsed.third, b.id, cid
+                        )
                     )
                     audit(
                         b, "设置预算：${BudgetApply.label(parsed.first, parsed.second)} ¥${fmtAmount(parsed.third)}（等确认）",
                         parsed.third, decision = "pending"
+                    )
+                    // #15：把"等确认"回灌给模型，否则它不知道预算到底落没落库，可能反复提议
+                    results.add(
+                        "budget_set → 已向用户发起确认（${BudgetApply.label(parsed.first, parsed.second)} " +
+                            "¥${fmtAmount(parsed.third)}），用户确认前尚未生效"
                     )
                 }
                 else -> {
@@ -1061,12 +1086,17 @@ fun ChatScreen(
         // subscribe 是挂起扫描：先记 pendingAsync，扫完再并进同一条 follow-up
         if (actions.any { it.fn == "subscribe" }) {
             val subAct = actions.first { it.fn == "subscribe" }
-            // D5：非自动档不直接扫/写，改成对话里明确问一句——用户回一句才动手
+            // D5（v1.31 收尾）：非自动档不是"死路"，而是**真确认**——
+            // 投递一条待确认项，弹层点「开始扫描」后才执行（原来只回一句"你说一声"，
+            // 用户真说了模型又调同一个工具、又被同一句拒绝，永远扫不了）。
             if (policy != "auto") {
-                audit(subAct, "识别固定支出：未执行，等用户确认", decision = "rejected")
+                com.shanji.app.data.PendingConfirm.addSubscribe(
+                    com.shanji.app.data.PendingSubscribeConfirm(subAct.id, cid)
+                )
+                audit(subAct, "识别固定支出：已向用户发起确认（等确认后扫描）", decision = "pending")
                 results.add(
-                    "subscribe → 需要你确认：扫描会往「固定支出」里写数据，" +
-                        "你说一声「扫一遍订阅」我再开始"
+                    "subscribe → 已向用户发起确认：扫描会往「固定支出」写数据，用户点确认后才执行，" +
+                        "当前尚未执行"
                 )
             } else {
             pendingAsync++
@@ -1107,29 +1137,57 @@ fun ChatScreen(
                             old, catKey,
                             amt?.let { com.shanji.app.data.round2(it) },
                             merch?.trim()?.take(30),
-                            upd.id
+                            upd.id,
+                            cid
                         )
                         if (policy == "auto") {
                             // v1.22 权限=自动：直接落库（撤销走提示条）
-                            AppStore.store.update(
-                                old.copy(
-                                    category = patch.category ?: old.category,
-                                    amount = patch.amount ?: old.amount,
-                                    merchant = patch.merchant ?: old.merchant
-                                )
+                            // v1.31 N2：审计要等真实写库结果——锁定月被拦时不能记 accepted
+                            val autoPatched = old.copy(
+                                category = patch.category ?: old.category,
+                                amount = patch.amount ?: old.amount,
+                                merchant = patch.merchant ?: old.merchant
                             )
-                            audit(
-                                upd,
-                                "改账单 ${old.merchant}：分类=${catKey ?: "-"} 金额=${amt ?: "-"}（自动执行）",
-                                amt ?: 0.0, decision = "accepted"
-                            )
+                            AppStore.store.update(autoPatched) { applied ->
+                                if (applied) {
+                                    audit(
+                                        upd,
+                                        "改账单 ${old.merchant}：分类=${catKey ?: "-"} 金额=${amt ?: "-"}（自动执行）",
+                                        amt ?: 0.0, decision = "accepted"
+                                    )
+                                } else {
+                                    audit(
+                                        upd,
+                                        "改账单 ${old.merchant}：该月已结账，未执行",
+                                        amt ?: 0.0, decision = "rejected"
+                                    )
+                                    results.add("tx_update → 修改失败：${old.merchant} 所在月份已结账")
+                                }
+                            }
                         } else {
-                            pendingTxUpdates.add(patch)
-                            audit(
-                                upd,
-                                "改账单 ${old.merchant}：分类=${catKey ?: "-"} 金额=${amt ?: "-"}（等确认）",
-                                amt ?: 0.0, decision = "pending"
-                            )
+                            // #5：完全相同的重复建议直接并入队首那条，不重复弹两层；
+                            // 但两条 tool_call 的 id 都要留着，确认/撤销时一起回写审计。
+                            val dupIdx = pendingTxUpdates.indexOfFirst {
+                                it.tx.id == old.id && it.convId == cid &&
+                                    it.category == patch.category && it.amount == patch.amount &&
+                                    it.merchant == patch.merchant
+                            }
+                            if (dupIdx >= 0) {
+                                val e = pendingTxUpdates[dupIdx]
+                                pendingTxUpdates[dupIdx] = e.copy(extraCallIds = e.extraCallIds + upd.id)
+                                audit(
+                                    upd,
+                                    "改账单 ${old.merchant}：与已有建议相同，已合并（等确认）",
+                                    amt ?: 0.0, decision = "pending"
+                                )
+                            } else {
+                                pendingTxUpdates.add(patch)
+                                audit(
+                                    upd,
+                                    "改账单 ${old.merchant}：分类=${catKey ?: "-"} 金额=${amt ?: "-"}（等确认）",
+                                    amt ?: 0.0, decision = "pending"
+                                )
+                            }
                         }
                     }
                 }
@@ -1146,14 +1204,25 @@ fun ChatScreen(
                 )
             } else {
                 if (policy == "auto") {
-                    AppStore.store.remove(old.id)
-                    audit(
-                        del,
-                        "删账单 ${old.merchant} ¥${fmtAmount(old.amount)}（自动执行）",
-                        old.amount, decision = "accepted"
-                    )
+                    // v1.31 N2：删除同样按真实结果记审计
+                    AppStore.store.remove(old.id) { applied ->
+                        if (applied) {
+                            audit(
+                                del,
+                                "删账单 ${old.merchant} ¥${fmtAmount(old.amount)}（自动执行）",
+                                old.amount, decision = "accepted"
+                            )
+                        } else {
+                            audit(
+                                del,
+                                "删账单 ${old.merchant}：该月已结账，未执行",
+                                old.amount, decision = "rejected"
+                            )
+                            results.add("tx_delete → 删除失败：${old.merchant} 所在月份已结账")
+                        }
+                    }
                 } else {
-                    pendingTxDeletes.add(PendingDelete(old, del.id)) // 待确认：等用户点确认（不进 follow-up）
+                    pendingTxDeletes.add(PendingDelete(old, del.id, cid)) // 待确认：等用户点确认（不进 follow-up）
                     audit(
                         del,
                         "删账单 ${old.merchant} ¥${fmtAmount(old.amount)}（等确认）",
@@ -1337,6 +1406,9 @@ fun ChatScreen(
         val conv = withContext(Dispatchers.IO) { ChatStore.latestOrCreate(ctx) }
         convId = conv.id
     }
+
+    // v1.31 #8/#9：会话 id 交给宿主，待确认项按会话隔离
+    LaunchedEffect(convId) { onConversationChanged(convId) }
 
     // ===== 会话加载 + 订阅该会话的流（规则3：切走即取消订阅，管理器连接与缓冲继续）=====
     LaunchedEffect(convId) {
@@ -1797,8 +1869,9 @@ fun ChatScreen(
     // A-04/B-3 + v1.30 交互 A：改账确认改成**批量一次确认**。
     // 原来两笔改动弹两次窗（调研机会 2 说的「纠正 AI 分类比记账本身还累」就是这么来的），
     // 现在一个弹层列全部改动，一次「全部修改」，撤销时整批回放。
-    if (pendingTxUpdates.isNotEmpty()) {
-        val patches = pendingTxUpdates.toList()
+    // v1.31 #8：只显示属于当前会话的待确认项（A 会话排队的改动不会在 B 会话弹出来并落库）
+    val patches = pendingTxUpdates.filter { it.convId.isBlank() || it.convId == convId }
+    if (patches.isNotEmpty()) {
         fun changesOf(p: TxPatch): String = buildList {
             p.category?.let { add("分类 → ${Categories.of(it).label}") }
             p.amount?.let { add("金额 → ¥${fmtAmount(it)}") }
@@ -1806,8 +1879,8 @@ fun ChatScreen(
         }.joinToString("，")
         AlertDialog(
             onDismissRequest = {
-                patches.forEach { settleAudit(it.callId, "rejected") }
-                pendingTxUpdates.clear()
+                patches.forEach { p -> (listOf(p.callId) + p.extraCallIds).forEach { settleAudit(it, "rejected") } }
+                pendingTxUpdates.removeAll(patches)
             },
             title = {
                 Text(
@@ -1817,56 +1890,90 @@ fun ChatScreen(
             },
             text = {
                 Column {
-                    patches.take(6).forEachIndexed { i, p ->
-                        Text(
-                            "${i + 1}. ${p.tx.merchant} ¥${fmtAmount(p.tx.amount)}（${Categories.of(p.tx.category).label}）→ ${changesOf(p)}",
-                            fontSize = 13.sp, lineHeight = 19.sp
-                        )
-                    }
-                    if (patches.size > 6) {
-                        Text("…还有 ${patches.size - 6} 笔", fontSize = 12.sp)
+                    // v1.31 #4：全部列出来（可滚动）。原来只列前 6 笔却说"还有 4 笔"，
+                    // 用户核对 6 笔、同意 10 笔——这是盲签，不是确认。
+                    Column(
+                        Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())
+                    ) {
+                        patches.forEachIndexed { i, p ->
+                            Text(
+                                "${i + 1}. ${p.tx.merchant} ¥${fmtAmount(p.tx.amount)}（${Categories.of(p.tx.category).label}）→ ${changesOf(p)}",
+                                fontSize = 13.sp, lineHeight = 19.sp
+                            )
+                        }
                     }
                     Text(
-                        "\n确认后一次改动全部；提示条可以整批撤销。",
+                        "\n共 ${patches.size} 笔，确认后一次改动全部；提示条可以整批撤销。",
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    pendingTxUpdates.clear()
+                    pendingTxUpdates.removeAll(patches)
+                    var remaining = patches.size
+                    var ok = 0
+                    var blocked = 0
                     val undos = mutableListOf<() -> Unit>()
                     patches.forEach { p ->
-                        settleAudit(p.callId, "accepted")
-                        val patched = p.tx.copy(
-                            category = p.category ?: p.tx.category,
-                            amount = p.amount ?: p.tx.amount,
-                            merchant = p.merchant ?: p.tx.merchant
+                        // #5：按**当前**库里的值叠加，而不是每笔都用进队时的同一份旧快照，
+                        // 否则同一笔的两条 patch 后写覆盖前写，改分类会被改回原值。
+                        val before = AppStore.store.txs.firstOrNull { it.id == p.tx.id } ?: p.tx
+                        val patched = before.copy(
+                            category = p.category ?: before.category,
+                            amount = p.amount ?: before.amount,
+                            merchant = p.merchant ?: before.merchant
                         )
-                        AppStore.store.update(patched)
-                        // B-3：对话里的「改分类」建议也要留痕（source=chat；用户已确认 → accepted）
-                        p.category?.let { newCat ->
-                            com.shanji.app.data.SuggestionStore.recordAsync(
-                                ctx, patched.merchant, patched.amount, newCat, patched.category,
-                                source = "chat", txId = patched.id
-                            )
-                        }
-                        undos.add {
-                            AppStore.store.update(p.tx) // 旧值原样写回（进待确认态时已留副本）
-                            markUndone(p.callId)        // D2：账改回去了，审计也要写 undone
+                        AppStore.store.update(patched, notifyLock = false) { applied: Boolean ->
+                            if (applied) {
+                                ok++
+                                (listOf(p.callId) + p.extraCallIds).forEach { settleAudit(it, "accepted") }
+                                // B-3：对话里的「改分类」建议也要留痕（source=chat；用户已确认 → accepted）
+                                p.category?.let { newCat ->
+                                    com.shanji.app.data.SuggestionStore.recordAsync(
+                                        ctx, patched.merchant, patched.amount, newCat, patched.category,
+                                        source = "chat", txId = patched.id
+                                    )
+                                }
+                                undos.add {
+                                    // #6：字段级撤销——只还原本次 patch 动过的字段，
+                                    // 不拿整行旧快照覆盖用户在确认期间手工改过的其他地方。
+                                    val now = AppStore.store.txs.firstOrNull { it.id == p.tx.id }
+                                    if (now != null) {
+                                        AppStore.store.update(
+                                            now.copy(
+                                                category = if (p.category != null) before.category else now.category,
+                                                amount = if (p.amount != null) before.amount else now.amount,
+                                                merchant = if (p.merchant != null) before.merchant else now.merchant
+                                            )
+                                        )
+                                        (listOf(p.callId) + p.extraCallIds).forEach { markUndone(it) }
+                                    }
+                                }
+                            } else {
+                                blocked++
+                                // #N2：被月结拦下的不能标 accepted——审计要说真话
+                                (listOf(p.callId) + p.extraCallIds).forEach { settleAudit(it, "rejected") }
+                            }
+                            remaining--
+                            if (remaining == 0) {
+                                if (ok > 0) AppSnack.show(
+                                    ctx,
+                                    if (ok == 1) "已修改账单" else "已修改 $ok 笔账单",
+                                    "撤销"
+                                ) { undos.asReversed().forEach { it() } }
+                                if (blocked > 0) android.widget.Toast.makeText(
+                                    ctx, "已结账月份的 $blocked 笔没有改动", android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }
                         }
                     }
-                    AppSnack.show(
-                        ctx,
-                        if (patches.size == 1) "已修改账单" else "已修改 ${patches.size} 笔账单",
-                        "撤销"
-                    ) { undos.asReversed().forEach { it() } }
                 }) { Text(if (patches.size == 1) "修改" else "全部修改") }
             },
             dismissButton = {
                 TextButton(onClick = {
-                    patches.forEach { settleAudit(it.callId, "rejected") }
-                    pendingTxUpdates.clear()
+                    patches.forEach { p -> (listOf(p.callId) + p.extraCallIds).forEach { settleAudit(it, "rejected") } }
+                    pendingTxUpdates.removeAll(patches)
                 }) { Text("取消") }
             }
         )
@@ -1874,35 +1981,112 @@ fun ChatScreen(
 
     // 删账确认（复用 U3 删除共用件）+ 删除撤销 = 原对象重新插入（软删只是墓碑）
     // v1.30 交互 A：和改账一样改成批量一次确认，撤销整批回放。
-    if (pendingTxDeletes.isNotEmpty()) {
-        val targets = pendingTxDeletes.toList()
+    val targets = pendingTxDeletes.filter { it.convId.isBlank() || it.convId == convId }
+    if (targets.isNotEmpty()) {
         fun descOf(t: com.shanji.app.data.Tx) =
             "${t.merchant} ¥${fmtAmount(t.amount)}（${Categories.of(t.category).label}）"
-        ConfirmDeleteDialog(
-            title = if (targets.size == 1) "删除这笔账单？" else "删除这 ${targets.size} 笔账单？",
-            message = targets.take(6).joinToString("\n") { descOf(it.tx) } +
-                (if (targets.size > 6) "\n…还有 ${targets.size - 6} 笔" else "") +
-                "\n\n删除后可在提示条一键撤销。",
-            onConfirm = {
-                pendingTxDeletes.clear()
-                val undos = mutableListOf<() -> Unit>()
-                targets.forEach { t ->
-                    settleAudit(t.callId, "accepted")
-                    AppStore.store.remove(t.tx.id)
-                    undos.add {
-                        AppStore.store.add(t.tx) // toEntity 置 deleted=0，重插即恢复且带 dirty=1 走同步
-                        markUndone(t.callId)     // D2：删掉的账单回来了，审计也要写 undone
-                    }
-                }
-                AppSnack.show(
-                    ctx,
-                    if (targets.size == 1) "已删除账单" else "已删除 ${targets.size} 笔账单",
-                    "撤销"
-                ) { undos.asReversed().forEach { it() } }
-            },
-            onDismiss = {
+        AlertDialog(
+            onDismissRequest = {
                 targets.forEach { settleAudit(it.callId, "rejected") }
-                pendingTxDeletes.clear()
+                pendingTxDeletes.removeAll(targets)
+            },
+            title = {
+                Text(
+                    if (targets.size == 1) "删除这笔账单？" else "删除这 ${targets.size} 笔账单？",
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column {
+                    // #4：全量可滚动列表，不做"前 6 笔 + 还有 N 笔"的盲签
+                    Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                        targets.forEachIndexed { i, t -> Text("${i + 1}. ${descOf(t.tx)}", fontSize = 13.sp) }
+                    }
+                    Text(
+                        "\n共 ${targets.size} 笔，删除后可在提示条一键撤销。",
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingTxDeletes.removeAll(targets)
+                    var remaining = targets.size
+                    var ok = 0
+                    var blocked = 0
+                    val undos = mutableListOf<() -> Unit>()
+                    targets.forEach { t ->
+                        AppStore.store.remove(t.tx.id, notifyLock = false) { applied: Boolean ->
+                            if (applied) {
+                                ok++
+                                settleAudit(t.callId, "accepted")
+                                undos.add {
+                                    AppStore.store.add(t.tx) // toEntity 置 deleted=0，重插即恢复且带 dirty=1 走同步
+                                    markUndone(t.callId)     // D2：删掉的账单回来了，审计也要写 undone
+                                }
+                            } else {
+                                blocked++
+                                settleAudit(t.callId, "rejected") // N2：没删掉就不能标 accepted
+                            }
+                            remaining--
+                            if (remaining == 0) {
+                                if (ok > 0) AppSnack.show(
+                                    ctx,
+                                    if (ok == 1) "已删除账单" else "已删除 $ok 笔账单",
+                                    "撤销"
+                                ) { undos.asReversed().forEach { it() } }
+                                if (blocked > 0) android.widget.Toast.makeText(
+                                    ctx, "已结账月份的 $blocked 笔没有删除", android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
+                }) { Text(if (targets.size == 1) "删除" else "全部删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    targets.forEach { settleAudit(it.callId, "rejected") }
+                    pendingTxDeletes.removeAll(targets)
+                }) { Text("取消") }
+            }
+        )
+    }
+
+    // v1.31 D5：非自动档的订阅扫描确认弹层。
+    // 放这里而不是 MainActivity：订阅扫描要往当前会话里写本地回执，本页确认最顺。
+    // 关键修复：确认后真正执行 runSubscribe —— 原来只回一句"你说一声"，用户说了模型再调又被拒，死路。
+    val pendingSub = com.shanji.app.data.PendingConfirm.nextSubscribe(convId)
+    val subCid = convId
+    if (pendingSub != null && subCid != null) {
+        AlertDialog(
+            onDismissRequest = {
+                com.shanji.app.data.PendingConfirm.dropSubscribe(pendingSub)
+                settleAudit(pendingSub.callId, "rejected")
+            },
+            title = { Text("要扫描订阅吗？", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Text(
+                    "AI 想扫描你的账单、找出疑似订阅，并把结果写进「固定支出」。\n" +
+                        "扫描只读账单；写入的部分可以在提示条里一键撤销。",
+                    fontSize = 14.sp, lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    com.shanji.app.data.PendingConfirm.dropSubscribe(pendingSub)
+                    runSubscribe(subCid, pendingSub.callId) { text ->
+                        if (text.isNotBlank()) {
+                            items.add(ChatItem("s${System.nanoTime()}", "assistant", text))
+                            isAtBottom = true
+                        }
+                    }
+                }) { Text("开始扫描") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    com.shanji.app.data.PendingConfirm.dropSubscribe(pendingSub)
+                    settleAudit(pendingSub.callId, "rejected")
+                }) { Text("取消") }
             }
         )
     }

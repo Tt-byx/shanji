@@ -198,7 +198,7 @@ fun DuplicateScreen(onBack: () -> Unit, onEdit: (String) -> Unit) {
         selected = emptySet()
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         // 删除 + 撤销落盘收在 HomeScreen.kt 的共用件里，首页多选删除走同一份逻辑，避免两处口径跑偏
-        deleteTxsWithUndo(context, ids, "已删除 ${ids.size} 笔疑似重复账单")
+        deleteTxsWithUndo(context, ids)
     }
 
     /**

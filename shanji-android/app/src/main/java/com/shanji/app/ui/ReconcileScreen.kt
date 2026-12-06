@@ -97,19 +97,30 @@ fun ReconcileScreen(onBack: () -> Unit) {
         scope.launch {
             if (accept) {
                 val acc = AppStore.accounts.list.firstOrNull { it.id == rec.accountId }
-                if (acc != null) {
-                    withContext(Dispatchers.Main) {
-                        AppStore.store.add(
-                            newTx(
-                                type = "adjust",
-                                amount = rec.diff,
-                                merchant = "对账差额",
-                                category = "other",
-                                note = "${acc.name} 对账差额",
-                                accountId = acc.id
-                            )
-                        )
-                    }
+                if (acc == null) {
+                    // #7：账户被删了，差额没法落到任何账户 → 不能假装处理完了，保留待复核
+                    android.widget.Toast.makeText(
+                        ctx, "账户已删除，无法补差额；这条仍留在待复核", android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
+                }
+                // #7：等真实写入结果。月份已锁时 add 会被拦下，此时必须保留 pending
+                val ok = AppStore.store.addAndWait(
+                    newTx(
+                        type = "adjust",
+                        amount = rec.diff,
+                        merchant = "对账差额",
+                        category = "other",
+                        note = "${acc.name} 对账差额",
+                        accountId = acc.id
+                    )
+                )
+                if (!ok) {
+                    android.widget.Toast.makeText(
+                        ctx, "该月已结账，差额没有补上；这条仍留在待复核", android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    reload()
+                    return@launch
                 }
             }
             withContext(Dispatchers.IO) {

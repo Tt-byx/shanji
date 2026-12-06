@@ -7,6 +7,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 /**
  * 预算目标与落库（v1.30 D5 抽出）。
@@ -39,29 +42,112 @@ object BudgetApply {
     }
 }
 
-/** 一条待用户确认的预算设置（v1.30 D5：非自动档不再免确认直接落库） */
+/**
+ * 一条待用户确认的预算设置（v1.30 D5：非自动档不再免确认直接落库）。
+ * v1.31 #9/#8：带上 conversationId 并整体落盘——进程被杀不丢，切会话不错位。
+ */
+@Serializable
 data class PendingBudgetConfirm(
     val scope: String,
     val catKey: String,
     val amount: Double,
-    val callId: String = ""
+    val callId: String = "",
+    /** 发起这次建议的会话；空串 = 老数据/无会话限制 */
+    val convId: String = "",
+    val at: Long = System.currentTimeMillis()
+)
+
+/** v1.31 D5：非自动档的订阅扫描也要"先确认再扫"，不再是死路 */
+@Serializable
+data class PendingSubscribeConfirm(
+    val callId: String = "",
+    val convId: String = "",
+    val at: Long = System.currentTimeMillis()
 )
 
 /**
- * 待确认项的投递箱：ChatScreen 投递、MainActivity 渲染弹层。
+ * 待确认项的投递箱：ChatScreen 投递、MainActivity/ChatScreen 渲染弹层。
  *
  * 用全局 Compose 状态而不是把状态挂在页面上：弹层必须在"看得见"的地方组合，
  * 而 AI 动作的执行发生在 ChatScreen 内部的回调里。
+ *
+ * v1.31 #9：整个投递箱落 SharedPreferences（JSON）。原来只在内存里，
+ * 进程被系统杀掉后待确认项消失、审计永远 pending、「待办 N」常亮——审批工作台不能这样。
  */
 object PendingConfirm {
 
     val budgets = mutableStateListOf<PendingBudgetConfirm>()
+    val subscribes = mutableStateListOf<PendingSubscribeConfirm>()
+
+    private const val PREFS = "shanji_pending_confirm"
+    private const val KEY = "items_v1"
 
     private var appContext: Context? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val json = Json { ignoreUnknownKeys = true }
+
+    @Serializable
+    private data class Box(
+        val budgets: List<PendingBudgetConfirm> = emptyList(),
+        val subscribes: List<PendingSubscribeConfirm> = emptyList()
+    )
 
     fun init(context: Context) {
         appContext = context.applicationContext
+        load()
+    }
+
+    /** 启动时恢复（幂等：重复 init 不重复加） */
+    private fun load() {
+        val ctx = appContext ?: return
+        if (budgets.isNotEmpty() || subscribes.isNotEmpty()) return
+        val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null) ?: return
+        val box = runCatching { json.decodeFromString<Box>(raw) }.getOrNull() ?: return
+        // 超过 24 小时的陈年待确认项不再弹：用户早忘了当时在聊什么，弹出来只会更困惑
+        val now = System.currentTimeMillis()
+        budgets.addAll(box.budgets.filter { now - it.at < 24 * 3600_000L })
+        subscribes.addAll(box.subscribes.filter { now - it.at < 24 * 3600_000L })
+    }
+
+    private fun persist() {
+        val ctx = appContext ?: return
+        runCatching {
+            val raw = json.encodeToString(Box(budgets.toList(), subscribes.toList()))
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, raw).apply()
+        }
+    }
+
+    /* ---------------- 预算 ---------------- */
+
+    fun addBudget(b: PendingBudgetConfirm) {
+        budgets.add(b)
+        persist()
+    }
+
+    /** 取当前会话可处理的队首预算项（空 convId 兼容老数据） */
+    fun nextBudget(convId: String?): PendingBudgetConfirm? =
+        budgets.firstOrNull { it.convId.isBlank() || convId == null || it.convId == convId }
+
+    fun dropBudgetAt(index: Int) {
+        if (index in budgets.indices) {
+            budgets.removeAt(index)
+            persist()
+        }
+    }
+
+    /* ---------------- 订阅扫描 ---------------- */
+
+    fun addSubscribe(s: PendingSubscribeConfirm) {
+        subscribes.add(s)
+        persist()
+    }
+
+    fun nextSubscribe(convId: String?): PendingSubscribeConfirm? =
+        subscribes.firstOrNull { it.convId.isBlank() || convId == null || it.convId == convId }
+
+    fun dropSubscribe(s: PendingSubscribeConfirm) {
+        subscribes.removeAll { it.callId == s.callId && it.at == s.at && it.convId == s.convId }
+        persist()
     }
 
     /** 回写审计决定（失败静默：审计不能拦住用户操作） */
@@ -71,6 +157,7 @@ object PendingConfirm {
         scope.launch {
             runCatching {
                 AppDatabase.getInstance(ctx).toolCallDao().decideByCallId(callId, decision)
+                TodoBadge.bump()
             }
         }
     }

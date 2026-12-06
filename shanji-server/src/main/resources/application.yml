@@ -18,7 +18,13 @@ spring:
 
 shanji:
   jwt:
-    secret: ${JWT_SECRET:shanji-dev-secret-key-change-me-in-production-2026}
+    # v1.30 D8/N1：删除仓库里的弱默认密钥。${JWT_SECRET} 没有默认值——
+    # 环境变量没配时 Spring 解析占位符直接失败，服务起不来，而不是悄悄用一个人人可猜的密钥上线。
+    # 生成方式：openssl rand -hex 32（bootstrap-server.sh 会写进 /etc/shanji/env，权限 600）。
+    secret: ${JWT_SECRET}
+    # v1.30 D8：密钥版本号写进 JWT header 的 kid。换密钥时把 JWT_KID 一起改（v1→v2），
+    # 老 token 因 kid 不匹配立即失效，不必等 30 天有效期自然过期。
+    kid: ${JWT_KID:v1}
     expire-days: 30
   ai:
     apiKey: ${GLM_API_KEY:}

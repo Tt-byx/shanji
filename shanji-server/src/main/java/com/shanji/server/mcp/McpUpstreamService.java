@@ -199,6 +199,10 @@ public class McpUpstreamService {
                     "capabilities", Map.of(),
                     "clientInfo", Map.of("name", "shanji", "version", "1.27.2"))));
                 post(up, Map.of("jsonrpc", "2.0", "method", "notifications/initialized"));
+            } catch (IllegalArgumentException unsafe) {
+                // v1.30 D7 收尾：地址不安全是配置问题，不能被下面"宽松握手"的 ignore 吞掉，
+                // 必须原样抛给上层，让用户看到"拒绝请求"而不是"连不上上游"。
+                throw unsafe;
             } catch (Exception ignore) {
                 // 宽松：有些 server 无状态，不握手也能 list/call
             }
@@ -216,6 +220,25 @@ public class McpUpstreamService {
     }
 
     private JsonNode post(McpUpstreamEntity up, Map<String, Object> body) {
+        /*
+         * v1.30 D7 收尾：SSRF 校验必须放在真正发请求的地方，而不是只在 add() 登记时做一次。
+         *
+         * 只在登记时校验有三个绕过通道：
+         *   ① 老记录：校验代码上线前登记的 URL 从来没校验过；
+         *   ② 直接改库：有人拿到数据库就能把 url 改成 169.254.169.254 之类；
+         *   ③ TOCTOU/DNS 变化：登记时域名解析到公网 IP，之后解析到内网 IP。
+         *
+         * 因此这里在发起任何网络请求之前先校验，并且刻意放在下面的大 try 之外：
+         * assertSafeUrl 抛的是 IllegalArgumentException（用户可理解的"配置错误"），
+         * 如果落进 catch(Exception) 会被包成"连不上上游 xxx"，把安全问题伪装成网络故障，
+         * 运维就永远看不出真正原因。这里单独 catch 后加上下文再抛出，语义保持为 IllegalArgumentException。
+         */
+        try {
+            assertSafeUrl(up.getUrl());
+        } catch (IllegalArgumentException unsafe) {
+            throw new IllegalArgumentException(
+                "上游「" + up.getName() + "」地址不安全，已拒绝请求：" + unsafe.getMessage(), unsafe);
+        }
         try {
             var spec = http.post().uri(up.getUrl())
                 .header("Content-Type", "application/json")

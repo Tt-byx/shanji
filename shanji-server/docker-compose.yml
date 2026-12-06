@@ -31,7 +31,10 @@ services:
       MYSQL_DB: ${MYSQL_DB:-shanji}
       MYSQL_USER: ${MYSQL_USER:-shanji}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:-shanji123}
-      JWT_SECRET: ${JWT_SECRET:-shanji-dev-secret-key-change-me-in-production-2026}
+      # v1.30 D8：同 application.yml，禁止弱默认密钥。没设置 JWT_SECRET 时 compose 直接报错，
+      # 而不是悄悄用旧默认串起服务（那条默认串已经随源码公开，等于人人可伪造 token）。
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required, generate with: openssl rand -hex 32}
+      JWT_KID: ${JWT_KID:-v1}
     ports:
       - "${APP_PORT:-8080}:8080"
 

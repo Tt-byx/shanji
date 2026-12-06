@@ -434,17 +434,39 @@ fun HomeScreen(
                 // 关键：**分两次调用**，不是一次 setCategory(全部选中 id, 某个分类)。
                 // 批量 UPDATE 按 id 走、不区分单笔 type（见 TxStore.setCategory 的契约注释），
                 // 混着一次写就会出现「收入账单挂着餐饮分类」的脏数据，收入统计/分类占比全歪。
-                incomeCat?.let { if (incomeIds.isNotEmpty()) AppStore.store.setCategory(incomeIds, it) }
-                expenseCat?.let { if (otherIds.isNotEmpty()) AppStore.store.setCategory(otherIds, it) }
+                // v1.31 N2：按实际生效条数报，不按"选中了几条"报（锁定月会被拦）
+                var pendingWrites = 0
+                var affected = 0
+                var blocked = 0
                 val changed = mutableListOf<String>()
+                fun oneDone() {
+                    pendingWrites--
+                    if (pendingWrites > 0) return
+                    val msg = if (changed.isEmpty()) "没有可改的账单"
+                    else "已改分类：" + changed.joinToString("，")
+                    AppSnack.show(context, msg)
+                    if (blocked > 0) android.widget.Toast.makeText(
+                        context, "已结账月份的 $blocked 笔没有改动", android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    exitSelection()
+                }
                 if (incomeCat != null && incomeIds.isNotEmpty()) {
-                    changed += "收入 ${incomeIds.size} 笔→${Categories.of(incomeCat).label}"
+                    pendingWrites++
+                    AppStore.store.setCategory(incomeIds, incomeCat) { r ->
+                        affected += r.affected; blocked += r.blocked
+                        if (r.affected > 0) changed += "收入 ${r.affected} 笔→${Categories.of(incomeCat).label}"
+                        oneDone()
+                    }
                 }
                 if (expenseCat != null && otherIds.isNotEmpty()) {
-                    changed += "其他 ${otherIds.size} 笔→${Categories.of(expenseCat).label}"
+                    pendingWrites++
+                    AppStore.store.setCategory(otherIds, expenseCat) { r ->
+                        affected += r.affected; blocked += r.blocked
+                        if (r.affected > 0) changed += "其他 ${r.affected} 笔→${Categories.of(expenseCat).label}"
+                        oneDone()
+                    }
                 }
-                AppSnack.show(context, "已改分类：" + changed.joinToString("，"))
-                exitSelection()
+                if (pendingWrites == 0) exitSelection()
             },
             onDismiss = { showCategoryPicker = false }
         )
@@ -457,9 +479,15 @@ fun HomeScreen(
                 showAccountPicker = false
                 val ids = selectedTxs.map { it.id }
                 // setAccount 只动 accountId，不动 toAccountId（转账的转入账户是另一个字段）
-                AppStore.store.setAccount(ids, accountId)
-                AppSnack.show(context, "已把 ${ids.size} 笔账单改到「${AppStore.accounts.nameOf(accountId)}」")
-                exitSelection()
+                AppStore.store.setAccount(ids, accountId) { r ->
+                    if (r.affected > 0) AppSnack.show(
+                        context, "已把 ${r.affected} 笔账单改到「${AppStore.accounts.nameOf(accountId)}」"
+                    )
+                    if (r.blocked > 0) android.widget.Toast.makeText(
+                        context, "已结账月份的 ${r.blocked} 笔没有改动", android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    exitSelection()
+                }
             },
             onDismiss = { showAccountPicker = false }
         )
@@ -476,7 +504,7 @@ fun HomeScreen(
                 // #14：删除是不可逆操作，成功给一次触觉
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 // 删除 + 撤销落盘走共用件（和疑似重复页同一份逻辑）
-                deleteTxsWithUndo(context, ids, "已删除 ${ids.size} 笔账单")
+                deleteTxsWithUndo(context, ids)
             },
             onDismiss = { confirmBulkDelete = false }
         )
@@ -688,20 +716,31 @@ private fun BulkAccountDialog(
 internal fun deleteTxsWithUndo(
     context: android.content.Context,
     ids: List<String>,
-    label: String
+    /** AI 触发的删除才有：撤销时要回写 undone */
+    toolCallId: String = ""
 ) {
     if (ids.isEmpty()) return
-    AppStore.store.removeMany(ids)
-    val entry = UndoEntry(
-        kind = "txDelete",
-        label = label,
-        payload = UndoStore.encodeIds(ids)
-    )
-    UndoStore.put(context, entry)
-    AppSnack.show(context, label, "撤销") {
-        if (UndoStore.markRestored(context, entry)) {
-            ids.forEach { AppStore.store.restore(it) }
+    // v1.31 N2：等数据层给出**真实删除结果**再提示。原来先报"已删除 N 笔"再写库，
+    // 锁定月被拦下时界面在撒谎（实测：提示已删除 1 笔，库里 deleted 仍为 0）。
+    AppStore.store.removeMany(ids) { r ->
+        if (r.affected > 0) {
+            val label = if (r.affected == 1) "已删除账单" else "已删除 ${r.affected} 笔账单"
+            val entry = UndoEntry(
+                kind = "txDelete",
+                label = label,
+                payload = UndoStore.encodeIds(r.affectedIds),
+                toolCallId = toolCallId
+            )
+            UndoStore.put(context, entry)
+            AppSnack.show(context, label, "撤销") {
+                if (UndoStore.markRestored(context, entry)) {
+                    r.affectedIds.forEach { AppStore.store.restore(it) }
+                }
+            }
         }
+        if (r.blocked > 0) android.widget.Toast.makeText(
+            context, "已结账月份的 ${r.blocked} 笔没有删除", android.widget.Toast.LENGTH_LONG
+        ).show()
     }
 }
 

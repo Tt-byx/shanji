@@ -300,6 +300,8 @@ fun MainApp(nav: State<NavReq>) {
     var viewYm by rememberSaveable { mutableStateOf(java.time.YearMonth.now()) }
     // v1.29 技能运行：技能页选中提示词型技能时，把提示词递进 AI 页自动发出
     var chatAutoPrompt by remember { mutableStateOf<String?>(null) }
+    // v1.31 #9：AI 页当前会话 id——待确认预算/订阅按会话隔离，避免 A 会话的待办在 B 会话弹
+    var chatConvId by remember { mutableStateOf<String?>(null) }
 
     // Snackbar 宿主在岗标记：RecordSheet 保存后靠它决定走 Snackbar 还是降级 Toast（v1.20 原样）
     DisposableEffect(Unit) {
@@ -369,7 +371,10 @@ fun MainApp(nav: State<NavReq>) {
     // v1.22：Agent 待办角标——有 pending 时底栏 AI 上打红点；目的地一变就重算
     // （从 AI 记忆页处理完回来，红点会立刻消失）
     var todoCount by remember { mutableStateOf(0) }
-    LaunchedEffect(currentDest) {
+    // v1.31 #10：事件驱动刷新。原来只在切目的地时重算，用户在弹层里确认/取消后角标不动；
+    // 现在任何审计决定写入都会 bump TodoBadge.revision，这里立刻重算。
+    val todoRevision = com.shanji.app.data.TodoBadge.revision.value
+    LaunchedEffect(currentDest, todoRevision) {
         todoCount = withContext(Dispatchers.IO) {
             runCatching {
                 com.shanji.app.data.db.AppDatabase.getInstance(ctx).toolCallDao().recentPending(99).size
@@ -490,6 +495,7 @@ fun MainApp(nav: State<NavReq>) {
                         // v1.22：Agent 待办入口（有待办时页头显示「待办 N」）
                         todoCount = todoCount,
                         onOpenTodo = { navController.navigate(AiMemoryRoute) },
+                        onConversationChanged = { chatConvId = it },
                         onAddTx = { drafts ->
                             // 对话里说「记一笔」→ 打开记账弹层逐笔确认；
                             // C-1：多笔时第一笔先进弹层，其余排队（见 chatPresetQueue）
@@ -638,6 +644,9 @@ fun MainApp(nav: State<NavReq>) {
                 showRecord = false; editingId = null; recordType = "expense"
                 chatPresetAmount = null; chatPresetMerchant = ""; chatPresetCategory = ""
                 chatPresetDateTime = null
+                // v1.31 N3：消费即复位。原来只有小组件入口清空，AI 预填的 callId 会一直留着，
+                // 用户关掉弹层后随便记一笔，就把那条从没确认过的 AI 审计标成 accepted（审计撒谎）。
+                chatPresetCallId = ""
                 // C-1：还有排队的 AI 账单就接着弹下一笔。
                 // 必须等当前弹层的关闭动画走完（≈300ms）再置 true——同一帧先 false 再 true，
                 // ModalBottomSheet 会停在"要关又被要求开"的中间态，实测直接把主线程卡住。
@@ -662,11 +671,14 @@ fun MainApp(nav: State<NavReq>) {
 
     // v1.30 D5：AI 要改预算时的确认弹层。
     // 放在 MainActivity 顶层而不是 ChatScreen：ChatScreen 尾部那片组合实测不渲染，弹层永远看不见。
-    com.shanji.app.data.PendingConfirm.budgets.firstOrNull()?.let { b ->
+    // v1.31 #9：按当前会话取待确认项（落盘恢复的也在），找不到会话时退回显示全部
+    val pendingBudget = com.shanji.app.data.PendingConfirm.nextBudget(chatConvId)
+    pendingBudget?.let { b ->
+        val budgetIndex = com.shanji.app.data.PendingConfirm.budgets.indexOfFirst { it == b }
         androidx.compose.material3.AlertDialog(
             onDismissRequest = {
                 com.shanji.app.data.PendingConfirm.settle(b.callId, "rejected")
-                com.shanji.app.data.PendingConfirm.budgets.removeAt(0)
+                if (budgetIndex >= 0) com.shanji.app.data.PendingConfirm.dropBudgetAt(budgetIndex)
             },
             title = {
                 androidx.compose.material3.Text(
@@ -684,7 +696,7 @@ fun MainApp(nav: State<NavReq>) {
             },
             confirmButton = {
                 androidx.compose.material3.TextButton(onClick = {
-                    com.shanji.app.data.PendingConfirm.budgets.removeAt(0)
+                    if (budgetIndex >= 0) com.shanji.app.data.PendingConfirm.dropBudgetAt(budgetIndex)
                     val r = com.shanji.app.data.BudgetApply.set(b.scope, b.catKey, b.amount)
                     com.shanji.app.data.PendingConfirm.settle(b.callId, "accepted")
                     AppSnack.show(ctx, r.first.removeSuffix("（月度循环）"), "撤销") {
@@ -696,7 +708,7 @@ fun MainApp(nav: State<NavReq>) {
             dismissButton = {
                 androidx.compose.material3.TextButton(onClick = {
                     com.shanji.app.data.PendingConfirm.settle(b.callId, "rejected")
-                    com.shanji.app.data.PendingConfirm.budgets.removeAt(0)
+                    if (budgetIndex >= 0) com.shanji.app.data.PendingConfirm.dropBudgetAt(budgetIndex)
                 }) { androidx.compose.material3.Text("取消") }
             }
         )

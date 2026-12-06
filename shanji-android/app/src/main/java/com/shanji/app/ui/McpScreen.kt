@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -78,6 +79,9 @@ fun McpScreen(onBack: () -> Unit) {
     var upName by remember { mutableStateOf("") }
     var upUrl by remember { mutableStateOf("") }
     var upToken by remember { mutableStateOf("") }
+    // v1.31 D7：只读开关默认开。第三方 MCP 协议没有 per-tool 只读标记，
+    // 服务端不知道哪个工具会写账本，只能由用户在这个粒度上声明。
+    var upReadOnly by remember { mutableStateOf(true) }
     var upBusy by remember { mutableStateOf(false) }
     var upTest by remember { mutableStateOf<String?>(null) }
 
@@ -265,7 +269,10 @@ fun McpScreen(onBack: () -> Unit) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(Modifier.weight(1f)) {
-                                Text(u.name, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    u.name + if (u.readOnly) "  🔒只读" else "  ⚠可写",
+                                    fontSize = 13.sp, fontWeight = FontWeight.Medium
+                                )
                                 Text(u.url, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             TextButton(onClick = {
@@ -295,7 +302,7 @@ fun McpScreen(onBack: () -> Unit) {
                 }
                 Spacer(Modifier.height(6.dp))
                 Button(onClick = {
-                    upName = ""; upUrl = ""; upToken = ""; showUp = true
+                    upName = ""; upUrl = ""; upToken = ""; upReadOnly = true; showUp = true
                 }) { Text("登记外部 MCP 服务") }
             }
         }
@@ -372,6 +379,24 @@ fun McpScreen(onBack: () -> Unit) {
                         value = upToken, onValueChange = { upToken = it },
                         label = { Text("Authorization token（可留空）") }, singleLine = true
                     )
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Switch(
+                            checked = upReadOnly,
+                            onCheckedChange = { upReadOnly = it }
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("只读（推荐）", fontSize = 13.sp)
+                            Text(
+                                if (upReadOnly) "该服务的工具会获得读取你账本的能力；写类工具默认不下发。"
+                                else "⚠ 该服务的所有工具都会下发给模型，包括可能改账本的工具。",
+                                fontSize = 11.sp, lineHeight = 15.sp,
+                                color = if (upReadOnly) MaterialTheme.colorScheme.onSurfaceVariant
+                                else MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -379,7 +404,10 @@ fun McpScreen(onBack: () -> Unit) {
                     scope.launch {
                         upBusy = true
                         runCatching {
-                            ApiFactory.mcp(ctx).addUpstream(bearer(), McpUpstreamReq(upName.trim(), upUrl.trim(), upToken.trim()))
+                            ApiFactory.mcp(ctx).addUpstream(
+                                bearer(),
+                                McpUpstreamReq(upName.trim(), upUrl.trim(), upToken.trim(), upReadOnly)
+                            )
                         }.onSuccess {
                             if (it.code == 0) { showUp = false; refreshUp() } else toast(ctx, it.message)
                         }.onFailure { toast(ctx, "登记失败：${it.message}") }

@@ -134,7 +134,13 @@ data class McpRevoked(val revoked: Boolean = false)
 data class McpUpstreamReq(
     val name: String = "",
     val url: String = "",
-    val token: String = ""
+    val token: String = "",
+    /**
+     * v1.31 D7：这个上游是否只读。默认 true —— 协议里没有 per-tool 只读标记，
+     * 服务端无法判断哪个工具会写，只能按上游粒度由用户显式声明。
+     * 少了这个字段时服务端也默认 true（老客户端不会因此放开写权限）。
+     */
+    val readOnly: Boolean = true
 )
 
 @Serializable
@@ -143,6 +149,7 @@ data class McpUpstreamItem(
     val name: String = "",
     val url: String = "",
     val enabled: Boolean = true,
+    val readOnly: Boolean = true,
     val createdAt: Long = 0
 )
 

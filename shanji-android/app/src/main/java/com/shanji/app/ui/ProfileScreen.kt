@@ -188,6 +188,17 @@ fun ProfileScreen(
         UndoStore.clear(context)
         undoEntry = null
         if (done.isSuccess) {
+            // v1.31 D2 收尾：撤销回写审计。这里原来完全没管 toolCallId——
+            // 实测从「我的」顶部卡片点撤销，账撤销了但审计仍停在 accepted。
+            if (entry.toolCallId.isNotBlank()) {
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    runCatching {
+                        com.shanji.app.data.db.AppDatabase.getInstance(context)
+                            .toolCallDao().decideByCallId(entry.toolCallId, "undone")
+                        com.shanji.app.data.TodoBadge.bump()
+                    }
+                }
+            }
             AppSnack.show(context, "已撤销刚才这一步")
         } else {
             android.widget.Toast.makeText(
@@ -644,11 +655,23 @@ fun ProfileScreen(
                 TextButton(onClick = {
                     // A7：清空前留内存快照 → Snackbar 撤销时 replaceAll 写回（只清账单，故快照只含账单）
                     clearSnapshot = txs.toList()
-                    AppStore.store.clear()
                     confirmClear = false
-                    AppSnack.show(context, "已清空 ${clearSnapshot?.size ?: 0} 笔账单", "撤销") {
-                        clearSnapshot?.let { snap -> AppStore.store.replaceAll(snap) }
-                        clearSnapshot = null
+                    // v1.31 #14：按实际结果报。部分成功（锁定月保留）不能说成"清空失败"，
+                    // 也不能笼统说"已清空 N 笔"——要把保留的条数一起说清楚。
+                    AppStore.store.clear { r ->
+                        if (r.affected > 0) {
+                            AppSnack.show(
+                                context,
+                                if (r.blocked > 0) "已清空 ${r.affected} 笔；已结账月份 ${r.blocked} 笔保留"
+                                else "已清空 ${r.affected} 笔账单",
+                                "撤销"
+                            ) {
+                                clearSnapshot?.let { snap -> AppStore.store.replaceAll(snap) }
+                                clearSnapshot = null
+                            }
+                        } else {
+                            AppSnack.show(context, "已结账月份的 ${r.blocked} 笔账单没有清空")
+                        }
                     }
                 }) {
                     Text("清空", color = Red)
@@ -747,23 +770,32 @@ fun ProfileScreen(
             },
             confirmButton = {
                 TextButton(enabled = fresh.isNotEmpty(), onClick = {
-                    AppStore.store.addAll(fresh)
                     pendingCsv = null
-                    // A7：记下本次导入的 id，撤销 = 批量软删这批（墓碑保留，可同步传播）
-                    val importedIds = fresh.map { it.id }
-                    // v1.21：同一件事再落一份盘——Snackbar 十秒后消失、进程被杀也还能在 5 分钟内撤销
-                    val importUndo = UndoEntry(
-                        kind = "import",
-                        label = "已导入 ${importedIds.size} 笔账单",
-                        payload = UndoStore.encodeIds(importedIds)
-                    )
-                    UndoStore.put(context, importUndo)
-                    undoEntry = importUndo
-                    AppSnack.show(context, "已导入 ${importedIds.size} 笔账单", "撤销") {
-                        AppStore.store.removeMany(importedIds)
-                        // Snackbar 撤销 = 同一件事，落盘快照同步作废，否则顶部卡片还能再撤销一次
-                        UndoStore.clear(context)
-                        undoEntry = null
+                    // v1.31 N2：导入提示按**实际写进库**的条数报。原来按读取行数报，
+                    // 锁定月被跳过的那行也计入"已导入"，用户以为进去了。
+                    AppStore.store.addAll(fresh) { r ->
+                        if (r.affected > 0) {
+                            val importedIds = r.affectedIds
+                            // A7：记下本次导入的 id，撤销 = 批量软删这批（墓碑保留，可同步传播）
+                            val importUndo = UndoEntry(
+                                kind = "import",
+                                label = "已导入 ${r.affected} 笔账单",
+                                payload = UndoStore.encodeIds(importedIds)
+                            )
+                            UndoStore.put(context, importUndo)
+                            undoEntry = importUndo
+                            AppSnack.show(context, "已导入 ${r.affected} 笔账单", "撤销") {
+                                AppStore.store.removeMany(importedIds)
+                                // Snackbar 撤销 = 同一件事，落盘快照同步作废，否则顶部卡片还能再撤销一次
+                                UndoStore.clear(context)
+                                undoEntry = null
+                            }
+                        } else {
+                            AppSnack.show(context, "没有导入任何账单")
+                        }
+                        if (r.blocked > 0) android.widget.Toast.makeText(
+                            context, "已结账月份的 ${r.blocked} 行没有导入", android.widget.Toast.LENGTH_LONG
+                        ).show()
                     }
                 }) { Text("导入") }
             },

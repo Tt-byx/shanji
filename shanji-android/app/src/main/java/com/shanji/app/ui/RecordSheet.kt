@@ -446,6 +446,8 @@ fun RecordSheet(
             runCatching {
                 com.shanji.app.data.db.AppDatabase.getInstance(ctx).toolCallDao()
                     .decideByCallId(auditCallId, if (accepted) "accepted" else "rejected")
+                // v1.31 #10：审计决定变化 → 角标事件刷新
+                com.shanji.app.data.TodoBadge.bump()
             }
         }
     }
@@ -469,29 +471,20 @@ fun RecordSheet(
                 val finalMerchant = if (type == "transfer") "转账" else merchant
                 // A19：分类与类型对齐后再入库/学习（收入必须 in_*，否则统计里会冒出支出分类）
                 val finalCat = if (type == "transfer") "other" else alignCategoryToType(type, category)
-                // 学习：记住这次的 商户+金额区间+时段+账户 → 分类（下次自动带出）。
-                // A-01：分类只是兜底 other（截图没识别出、用户也没点选）时不写规则库，
-                // 否则这条脏规则会永久压掉下次 AI 的正确判断。
-                if (type != "transfer" && catConfirmed) {
-                    com.shanji.app.data.CategoryLearner.learn(
-                        ctx, finalMerchant, finalCat,
-                        amount = amount, hour = dateTime.hour, accountId = accountId
-                    )
-                }
-                // 超支提醒：计算记账前的已花额
+                // 超支提醒：计算记账前的已花额（用保存前的账面算，越线判断才准）
                 val ym = java.time.YearMonth.of(dateTime.year, dateTime.monthValue)
                 val oldTotal = com.shanji.app.data.BudgetCalc.spentTotal(store.txs, ym)
                 val oldCat = com.shanji.app.data.BudgetCalc.spentOf(store.txs, ym, finalCat)
                 val addAmt = if (type == "expense") amount else 0.0
                 // 档零#7：记住本次账户，下次新开一笔默认带出
                 prefs.edit().putString("last_account_id", accountId).apply()
-                val savedTx = if (editing == null) {
+                val txToSave = if (editing == null) {
                     newTx(
                         type, amount, finalMerchant, finalCat, note, ts, source,
                         accountId = accountId,
                         toAccountId = if (type == "transfer") toAccountId else "",
                         fee = fee
-                    ).also { store.add(it) }
+                    )
                 } else {
                     editing.copy(
                         type = type, amount = amount, merchant = finalMerchant,
@@ -499,69 +492,85 @@ fun RecordSheet(
                         accountId = accountId,
                         toAccountId = if (type == "transfer") toAccountId else "",
                         fee = fee
-                    ).also { store.update(it) }
-                }
-                // N3 留痕：AI/截图给过分类建议的新增账单，保存后记一条（建议 → 最终）。
-                // 必须落在保存之后：用户中途改过分类，记下的才是"AI 说 X、最终 Y"，
-                // accepted 由 SuggestionStore 按 建议 == 最终 自动算。
-                // 编辑已有账单不记（没有新建议可对照）；转账本来就没有分类建议。
-                if (editing == null && type != "transfer" && !aiSuggestedCategory.isNullOrBlank()) {
-                    // 用应用级 scope：下一行就是 onDismiss()，弹层的 rememberCoroutineScope
-                    // 会随组合销毁被取消，留痕会丢（用 recordAsync 而不是 scope.launch）
-                    com.shanji.app.data.SuggestionStore.recordAsync(
-                        ctx, finalMerchant, amount, aiSuggestedCategory!!, finalCat,
-                        // source=share 是分享截图进来（走视觉识别），其余是 AI 一句话解析
-                        source = aiSource ?: if (source == "share") "vision" else "parse",
-                        txId = savedTx.id
                     )
                 }
-                // v1.27.3 方向留痕（调研 §七「方向准确率单列统计」）：每一次 AI 给过方向的保存都记一行，
-                // 不论对错——分母必须包含判对的那些，否则算不出准确率。转账没有收支方向，不记。
-                aiSuggestedTypeState?.let { aiType ->
-                    if (editing == null && type != "transfer") {
-                        com.shanji.app.data.SuggestionStore.recordAsync(
-                            ctx, finalMerchant, amount, aiType, type,
-                            source = aiSource ?: if (source == "share") "vision" else "parse",
-                            txId = savedTx.id,
-                            fieldName = "direction"
+
+                /**
+                 * v1.31 N2：只有**真正写进库**之后才做善后（学习/留痕/审计 accepted/撤销提示）。
+                 * 原来 store.add/update 是异步 fire-and-forget，代码先报"已记 ¥x"再交给协程写，
+                 * 锁定月被拦下时用户看到成功、库里却没有这笔。
+                 */
+                fun afterSaved(savedTx: com.shanji.app.data.Tx) {
+                    // 学习：记住这次的 商户+金额区间+时段+账户 → 分类（下次自动带出）。
+                    // A-01：分类只是兜底 other（截图没识别出、用户也没点选）时不写规则库，
+                    // 否则这条脏规则会永久压掉下次 AI 的正确判断。
+                    if (type != "transfer" && catConfirmed) {
+                        com.shanji.app.data.CategoryLearner.learn(
+                            ctx, finalMerchant, finalCat,
+                            amount = amount, hour = dateTime.hour, accountId = accountId
                         )
                     }
-                }
-                // 刚越过预算 → Toast 提醒
-                val totalBudget = com.shanji.app.data.AppStore.budgets.total()
-                if (addAmt > 0) {
-                    val catBudget = com.shanji.app.data.AppStore.budgets.ofCategory(finalCat)
-                    if (com.shanji.app.data.BudgetCalc.justCrossed(oldCat, oldCat + addAmt, catBudget)) {
-                        android.widget.Toast.makeText(
-                            ctx, "⚠ 已超出「${com.shanji.app.data.Categories.of(finalCat).label}」预算",
-                            android.widget.Toast.LENGTH_LONG
-                        ).show()
-                    } else if (com.shanji.app.data.BudgetCalc.justCrossed(oldTotal, oldTotal + addAmt, totalBudget)) {
-                        android.widget.Toast.makeText(
-                            ctx, "⚠ 已超出本月总预算", android.widget.Toast.LENGTH_LONG
-                        ).show()
+                    // N3 留痕：AI/截图给过分类建议的新增账单，保存后记一条（建议 → 最终）。
+                    if (editing == null && type != "transfer" && !aiSuggestedCategory.isNullOrBlank()) {
+                        com.shanji.app.data.SuggestionStore.recordAsync(
+                            ctx, finalMerchant, amount, aiSuggestedCategory!!, finalCat,
+                            source = aiSource ?: if (source == "share") "vision" else "parse",
+                            txId = savedTx.id
+                        )
                     }
+                    // v1.27.3 方向留痕：每一次 AI 给过方向的保存都记一行（分母要含判对的）
+                    aiSuggestedTypeState?.let { aiType ->
+                        if (editing == null && type != "transfer") {
+                            com.shanji.app.data.SuggestionStore.recordAsync(
+                                ctx, finalMerchant, amount, aiType, type,
+                                source = aiSource ?: if (source == "share") "vision" else "parse",
+                                txId = savedTx.id,
+                                fieldName = "direction"
+                            )
+                        }
+                    }
+                    // 刚越过预算 → Toast 提醒
+                    val totalBudget = com.shanji.app.data.AppStore.budgets.total()
+                    if (addAmt > 0) {
+                        val catBudget = com.shanji.app.data.AppStore.budgets.ofCategory(finalCat)
+                        if (com.shanji.app.data.BudgetCalc.justCrossed(oldCat, oldCat + addAmt, catBudget)) {
+                            android.widget.Toast.makeText(
+                                ctx, "⚠ 已超出「${com.shanji.app.data.Categories.of(finalCat).label}」预算",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        } else if (com.shanji.app.data.BudgetCalc.justCrossed(oldTotal, oldTotal + addAmt, totalBudget)) {
+                            android.widget.Toast.makeText(
+                                ctx, "⚠ 已超出本月总预算", android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                    settleAudit(accepted = true)
+                    onDismiss()
+                    // 档零#3：保存后必须有反馈 + 可撤销（落盘 5 分钟）。
+                    val label = if (editing == null) "已记 ¥${fmtAmount(amount)} · ${finalMerchant}"
+                    else "已保存修改 · ${finalMerchant}"
+                    val entry = UndoEntry(
+                        kind = if (editing == null) "txAdd" else "txEdit",
+                        label = label,
+                        // editing 非空 = 编辑 → 存旧快照；为空 = 新增 → 存刚存的那笔
+                        payload = UndoStore.encodeTxs(listOf(editing ?: savedTx)),
+                        at = System.currentTimeMillis(),
+                        // D2 收尾（v1.31）：带上 AI 工具调用 id —— 保存后点撤销时审计要写 undone
+                        toolCallId = auditCallId
+                    )
+                    UndoStore.put(ctx, entry)
+                    AppSnack.show(
+                        ctx, label, actionLabel = "撤销",
+                        onAction = { replayUndo(ctx, store, entry) }
+                    )
                 }
-                settleAudit(accepted = true)
-                onDismiss()
-                // 档零#3：保存后必须有反馈 + 可撤销（原来弹层直接消失，用户不知道成没成）。
-                // v1.21：撤销从"仅内存快照"升级为**落盘 5 分钟**——进程被系统杀掉/用户划掉后台，
-                // 重进 App 仍能撤销（启动时由 MainActivity peek 出提示条，本文件只负责写快照）。
-                // payload 存"撤销要写回的那份数据"：新增存新账单（撤销=删掉它），编辑存旧快照（撤销=写回旧值）。
-                val label = if (editing == null) "已记 ¥${fmtAmount(amount)} · ${finalMerchant}"
-                else "已保存修改 · ${finalMerchant}"
-                val entry = UndoEntry(
-                    kind = if (editing == null) "txAdd" else "txEdit",
-                    label = label,
-                    // editing 非空 = 编辑 → 存旧快照；为空 = 新增 → 存刚存的那笔
-                    payload = UndoStore.encodeTxs(listOf(editing ?: savedTx)),
-                    at = System.currentTimeMillis()
-                )
-                UndoStore.put(ctx, entry)
-                AppSnack.show(
-                    ctx, label, actionLabel = "撤销",
-                    onAction = { replayUndo(ctx, store, entry) }
-                )
+
+                val onWritten: (Boolean) -> Unit = { ok ->
+                    if (ok) afterSaved(txToSave)
+                    else error = "该月已结账，这笔账单没有保存"
+                }
+                if (editing == null) store.add(txToSave, onWritten)
+                else store.update(txToSave, onDone = onWritten)
             }
         }
     }
@@ -946,7 +955,8 @@ fun RecordSheet(
                         kind = "txDelete",
                         label = "已删除「${target.merchant} ¥${fmtAmount(target.amount)}」",
                         payload = UndoStore.encodeTxs(listOf(target)),
-                        at = System.currentTimeMillis()
+                        at = System.currentTimeMillis(),
+                        toolCallId = auditCallId // D2 收尾：撤销删除同样要回写 undone
                     )
                     UndoStore.put(ctx, entry)
                     AppSnack.show(
@@ -1027,6 +1037,7 @@ internal fun replayUndo(ctx: android.content.Context, store: TxStore, entry: Und
             runCatching {
                 com.shanji.app.data.db.AppDatabase.getInstance(ctx)
                     .toolCallDao().decideByCallId(entry.toolCallId, "undone")
+                com.shanji.app.data.TodoBadge.bump()
             }
         }
     }

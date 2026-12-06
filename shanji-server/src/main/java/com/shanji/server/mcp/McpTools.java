@@ -127,21 +127,50 @@ public class McpTools {
     // ---------------------------------------------------------------- execute
 
     public String call(Long userId, String name, Map<String, Object> args) throws Exception {
-        String result = dispatch(userId, name, args);
-        // v1.30 D9：审计落库（失败不影响调用本身）。
-        // 记的是"谁、用哪个工具、什么参数、拿回多少字"，不存结果正文（不把用户账本再抄一份）。
+        /*
+         * v1.30 D9 收尾：审计必须覆盖「失败」的调用。
+         *
+         * 原实现把 String result = dispatch(...) 放在 try 之外，工具一抛异常
+         * （账单不存在、amount 非法、未知工具……）审计就整条不落库——
+         * 而失败的写操作恰恰最需要留痕：谁在什么时候试图改哪条账、为什么没改成。
+         *
+         * 这里改成 try/catch/finally：
+         *   - 成功：ok=1，resultLen=返回内容长度；
+         *   - 失败：ok=0，resultLen=异常消息长度，error=异常消息前 300 字，异常原样抛回；
+         *   - finally 只做审计写入，不吞异常、不改返回值。
+         * 审计写入自身失败仍然只 log.warn：审计是旁路，绝不允许它改变工具调用结果或异常。
+         */
+        String result = null;
+        boolean ok = true;
+        String error = "";
+        long at = System.currentTimeMillis();
         try {
-            auditRepo.save(com.shanji.server.ai.AiToolAuditEntity.builder()
-                .userId(userId)
-                .toolName(cut(name, 64))
-                .args(cut(safeJson(args), 500))
-                .resultLen(result == null ? 0 : result.length())
-                .at(System.currentTimeMillis())
-                .build());
+            result = dispatch(userId, name, args);
+            return result;
         } catch (Exception e) {
-            log.warn("mcp audit write failed: {}", e.toString());
+            ok = false;
+            // getMessage 可能为 null（自定义异常没带消息）：退回异常类名，至少留下「哪种失败」
+            error = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            throw e;
+        } finally {
+            // 记的是「谁、用哪个工具、什么参数、成功没有、拿回/报错多少字」，不存结果正文
+            // （不把用户账本再抄一份给审计表）。
+            try {
+                auditRepo.save(com.shanji.server.ai.AiToolAuditEntity.builder()
+                    .userId(userId)
+                    .toolName(cut(name, 64))
+                    .args(cut(safeJson(args), 500))
+                    .ok(ok ? 1 : 0)
+                    .resultLen(ok
+                        ? (result == null ? 0 : result.length())
+                        : (error == null ? 0 : error.length()))
+                    .error(cut(error, 300))
+                    .at(at)
+                    .build());
+            } catch (Exception e) {
+                log.warn("mcp audit write failed (tool={} ok={}): {}", name, ok, e.toString());
+            }
         }
-        return result;
     }
 
     private String dispatch(Long userId, String name, Map<String, Object> args) throws Exception {

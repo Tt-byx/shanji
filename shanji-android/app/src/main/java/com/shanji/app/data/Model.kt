@@ -186,6 +186,18 @@ fun newTx(
  * 对外 API（txs/add/update/remove/restore/removeMany/clear/replaceAll/exportJson/seedDemo）保持不变，
  * 内部由 tx.json 文件改为 Room；UI 调用点无需改动。
  * v1.21 新增批量写入口 setCategory/setAccount（多选后一条 UPDATE 改完，不再逐条 update）。 */
+/**
+ * v1.31 N2：批量写操作的真实结果。
+ * affected = 真正写进库的条数；blocked = 因所在月份已结账被拦下的条数。
+ * 界面必须按这个报数，不能再按"用户选了几条"报成功（假成功比失败更伤信任）。
+ */
+data class BatchOutcome(
+    val affected: Int,
+    val blocked: Int,
+    /** 真正生效的 id（撤销只该还原这些，不能把被拦下的也写回） */
+    val affectedIds: List<String> = emptyList()
+)
+
 class TxStore(context: Context) {
     private val ctx = context.applicationContext
     private val prefs = context.getSharedPreferences("shanji_flags", Context.MODE_PRIVATE)
@@ -267,18 +279,41 @@ class TxStore(context: Context) {
     /** 某笔账单所在月份是否已锁定（给 SyncManager / AccountStore / CSV 导入这些旁路入口用） */
     suspend fun isMonthLocked(ts: Long): Boolean = isLocked(ymOf(ts))
 
-    fun add(tx: Tx) {
+    /**
+     * v1.31 N2：把写操作的真实结果交回调用方。
+     *
+     * 为什么必须回调：这些函数都是 fire-and-forget 的 IO 协程，原来界面在调用**之前**就弹
+     * 「已删除/已修改 N 笔」，被月结拦下时用户看到的是假成功。现在界面等这个回调再报数。
+     * 回调切到主线程（Toast/Snackbar 只能在主线程）。
+     */
+    private suspend fun <T> deliver(value: T, cb: ((T) -> Unit)?) {
+        if (cb != null) withContext(Dispatchers.Main) { cb(value) }
+    }
+
+    fun add(tx: Tx, onDone: ((Boolean) -> Unit)? = null) {
         scope.launch {
             // v1.26：月结锁定——锁定月的账单不允许增删改
             if (isLocked(ymOf(tx.ts))) {
                 notifyLocked(ymOf(tx.ts))
+                deliver(false, onDone)
                 return@launch
             }
             dao.insert(tx.toEntity(updatedAt = SyncClock.now()))
             AppStore.notifyChanged()
+            deliver(true, onDone)
         }
     }
-    fun update(tx: Tx) {
+    /**
+     * v1.31 #7：等待写库结果的挂起版本。
+     * 对账"补差额"必须先确认 adjust 真的写进去了，才能把待复核项标 accepted；
+     * 原来 fire-and-forget → 账户已删/月份已锁时跳过写入却照样标成功，差额永远没人处理。
+     */
+    suspend fun addAndWait(tx: Tx): Boolean =
+        kotlinx.coroutines.CompletableDeferred<Boolean>().also { d ->
+            add(tx) { d.complete(it) }
+        }.await()
+
+    fun update(tx: Tx, notifyLock: Boolean = true, onDone: ((Boolean) -> Unit)? = null) {
         scope.launch {
             // v1.26 / v1.30 D4：锁定月的账单不允许增删改——**新旧月份都要校验**，
             // 否则把 11 月（已锁定）的账单日期改成 12 月就绕过去了，11 月的合计被动过。
@@ -286,27 +321,32 @@ class TxStore(context: Context) {
             val oldYm = stored?.let { ymOf(it.ts) }
             val newYm = ymOf(tx.ts)
             if (oldYm != null && oldYm != newYm && isLocked(oldYm)) {
-                notifyLocked(oldYm)
+                if (notifyLock) notifyLocked(oldYm)
+                deliver(false, onDone)
                 return@launch
             }
             if (isLocked(newYm)) {
-                notifyLocked(newYm)
+                if (notifyLock) notifyLocked(newYm)
+                deliver(false, onDone)
                 return@launch
             }
             dao.update(tx.toEntity(updatedAt = SyncClock.now()))
             AppStore.notifyChanged()
+            deliver(true, onDone)
         }
     }
-    fun remove(id: String) {
+    fun remove(id: String, notifyLock: Boolean = true, onDone: ((Boolean) -> Unit)? = null) {
         scope.launch {
             // v1.26：月结锁定——锁定月的账单不允许增删改
             val tx = dao.get(id)?.toDomain()
             if (tx != null && isLocked(ymOf(tx.ts))) {
-                notifyLocked(ymOf(tx.ts))
+                if (notifyLock) notifyLocked(ymOf(tx.ts))
+                deliver(false, onDone)
                 return@launch
             }
             dao.delete(id, SyncClock.now())
             AppStore.notifyChanged()
+            deliver(true, onDone)
         }
     }
     /** 撤销删除（A7）：把软删墓碑置回活跃——数据层早已留了墓碑，这里补上回滚入口 */
@@ -323,29 +363,36 @@ class TxStore(context: Context) {
         }
     }
     /** 批量软删（A7 导入撤销 / v1.21 多选删除）：只动给定 id，其余账单与墓碑都不受影响 */
-    fun removeMany(ids: List<String>) {
-        if (ids.isEmpty()) return
+    fun removeMany(ids: List<String>, onDone: ((BatchOutcome) -> Unit)? = null) {
+        if (ids.isEmpty()) { onDone?.invoke(BatchOutcome(0, 0)); return }
         scope.launch {
             // v1.26：月结锁定——跳过已锁定月的账单，其余照旧删
             val unlocked = ids.filter { id ->
                 dao.get(id)?.toDomain()?.let { !isLocked(ymOf(it.ts)) } ?: true
             }
-            if (unlocked.isEmpty()) return@launch
-            dao.deleteMany(unlocked, SyncClock.now())
-            AppStore.notifyChanged()
+            val blocked = ids.size - unlocked.size
+            if (unlocked.isNotEmpty()) {
+                dao.deleteMany(unlocked, SyncClock.now())
+                AppStore.notifyChanged()
+            }
+            // N2：无论删没删都要回调真实结果（原来全被拦时直接 return，界面照报成功）
+            deliver(BatchOutcome(unlocked.size, blocked, unlocked), onDone)
         }
     }
-    fun clear() {
+    fun clear(onDone: ((BatchOutcome) -> Unit)? = null) {
         scope.launch {
             // v1.30 D4：整库清空不能连带把已结账月份清掉（否则锁定月的合计直接归零）
             val lockedRows = txs.filter { isLocked(ymOf(it.ts)) }
+            val targets = txs.filter { !isLocked(ymOf(it.ts)) }.map { it.id }
             if (lockedRows.isNotEmpty()) {
-                dao.deleteMany(txs.filter { !isLocked(ymOf(it.ts)) }.map { it.id }, SyncClock.now())
+                dao.deleteMany(targets, SyncClock.now())
                 notifyLocked(ymOf(lockedRows.first().ts))
             } else {
                 dao.softClear(SyncClock.now())
             }
             AppStore.notifyChanged()
+            // #14：部分成功也要说清楚"清了几笔、留了几笔"，不能笼统说清空失败
+            deliver(BatchOutcome(targets.size, lockedRows.size, targets), onDone)
         }
     }
     fun replaceAll(list: List<Tx>) {
@@ -377,16 +424,19 @@ class TxStore(context: Context) {
      * 收入行必须给 in_* 分类、支出行给支出分类（见 [alignCategoryToType]），
      * 混选收支时请分两批调用，否则会出现"收入账单挂着餐饮分类"这种脏数据。
      */
-    fun setCategory(ids: List<String>, category: String) {
-        if (ids.isEmpty()) return
+    fun setCategory(ids: List<String>, category: String, onDone: ((BatchOutcome) -> Unit)? = null) {
+        if (ids.isEmpty()) { onDone?.invoke(BatchOutcome(0, 0)); return }
         scope.launch {
             // v1.26：月结锁定——跳过已锁定月的账单
             val unlocked = ids.filter { id ->
                 dao.get(id)?.toDomain()?.let { !isLocked(ymOf(it.ts)) } ?: true
             }
-            if (unlocked.isEmpty()) return@launch
-            dao.setCategoryMany(unlocked, category, SyncClock.now())
-            AppStore.notifyChanged()
+            val blocked = ids.size - unlocked.size
+            if (unlocked.isNotEmpty()) {
+                dao.setCategoryMany(unlocked, category, SyncClock.now())
+                AppStore.notifyChanged()
+            }
+            deliver(BatchOutcome(unlocked.size, blocked, unlocked), onDone)
         }
     }
 
@@ -395,33 +445,36 @@ class TxStore(context: Context) {
      * 只动付款/进账那一侧（accountId），不改 toAccountId——转入账户是 transfer 的专属字段，
      * 批量改账户不该把转账目标也顺手改掉。
      */
-    fun setAccount(ids: List<String>, accountId: String) {
-        if (ids.isEmpty()) return
+    fun setAccount(ids: List<String>, accountId: String, onDone: ((BatchOutcome) -> Unit)? = null) {
+        if (ids.isEmpty()) { onDone?.invoke(BatchOutcome(0, 0)); return }
         scope.launch {
             // v1.26：月结锁定——跳过已锁定月的账单
             val unlocked = ids.filter { id ->
                 dao.get(id)?.toDomain()?.let { !isLocked(ymOf(it.ts)) } ?: true
             }
-            if (unlocked.isEmpty()) return@launch
-            dao.setAccountMany(unlocked, accountId, SyncClock.now())
-            AppStore.notifyChanged()
+            val blocked = ids.size - unlocked.size
+            if (unlocked.isNotEmpty()) {
+                dao.setAccountMany(unlocked, accountId, SyncClock.now())
+                AppStore.notifyChanged()
+            }
+            deliver(BatchOutcome(unlocked.size, blocked, unlocked), onDone)
         }
     }
 
     /** 导入（CSV 等）：只新增不存在的行，不覆盖已有账单 */
-    fun addAll(list: List<Tx>) {
-        if (list.isEmpty()) return
+    fun addAll(list: List<Tx>, onDone: ((BatchOutcome) -> Unit)? = null) {
+        if (list.isEmpty()) { onDone?.invoke(BatchOutcome(0, 0)); return }
         scope.launch {
             // v1.30 D4：CSV 行自带日期，可以落在已结账月份 —— 导入也要过锁
             val blocked = list.filter { isLocked(ymOf(it.ts)) }
             val allowed = list - blocked
-            if (allowed.isEmpty()) {
-                notifyLocked(ymOf(blocked.first().ts))
-                return@launch
-            }
             if (blocked.isNotEmpty()) notifyLocked(ymOf(blocked.first().ts))
-            dao.insertAll(allowed.map { it.toEntity(updatedAt = SyncClock.now()) })
-            AppStore.notifyChanged()
+            if (allowed.isNotEmpty()) {
+                dao.insertAll(allowed.map { it.toEntity(updatedAt = SyncClock.now()) })
+                AppStore.notifyChanged()
+            }
+            // N2：导入提示要按实际写进库的条数报（锁定月被跳过的不能算进"已导入"）
+            deliver(BatchOutcome(allowed.size, blocked.size, allowed.map { it.id }), onDone)
         }
     }
     /**
