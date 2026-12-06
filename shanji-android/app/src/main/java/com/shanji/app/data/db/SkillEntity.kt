@@ -1,5 +1,6 @@
 package com.shanji.app.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.Index
@@ -45,7 +46,18 @@ data class SkillEntity(
     val lastRunAt: Long = 0,
     val createdAt: Long,
     val updatedAt: Long,
-    val deleted: Int = 0
+    val deleted: Int = 0,
+    /**
+     * 每天自动执行时刻（schedHour=-1 表示没设定时）。
+     *
+     * 为什么时刻放在技能行上而不是单独一张表：一个技能最多一条定时规则，
+     * 拆表只会多一次 join；「关掉定时」用 -1 表达，也不需要删行。
+     *
+     * @ColumnInfo(defaultValue) 必须和 MIGRATION_13_14 的 DEFAULT 一致：
+     * Room 会把实体声明的默认值和迁移后的实际 schema 对比，缺了这行升级就报校验失败。
+     */
+    @ColumnInfo(defaultValue = "-1") val schedHour: Int = -1,
+    @ColumnInfo(defaultValue = "0") val schedMinute: Int = 0
 )
 
 @Dao
@@ -53,6 +65,15 @@ interface SkillDao {
 
     @Query("SELECT * FROM skill WHERE deleted = 0 ORDER BY sortOrder ASC, createdAt ASC")
     fun observeAll(): Flow<List<SkillEntity>>
+
+    /**
+     * 一次性取当前技能列表（闹钟重排用）。
+     *
+     * 为什么不用 observeAll().first()：重排只关心「此刻该挂哪些闹钟」，
+     * Flow 需要额外拉一个 CoroutineScope 并处理收集生命周期；一次性查询语义更直白。
+     */
+    @Query("SELECT * FROM skill WHERE deleted = 0")
+    suspend fun listAll(): List<SkillEntity>
 
     /** REPLACE 而不是纯 INSERT：内置技能同步/启停回写都会命中同一个主键 */
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -67,6 +88,13 @@ interface SkillDao {
     /** 记一次执行：运行次数 + 上次时间（给「用得多 = 常用技能」排序留数据） */
     @Query("UPDATE skill SET runCount = runCount + 1, lastRunAt = :at WHERE id = :id")
     suspend fun markRun(id: String, at: Long)
+
+    /**
+     * 设定/关闭每天自动执行：hour=-1 表示关闭。
+     * 只改定时两列，不碰文案与启停——用户设置是用户的，内置技能同步不能覆盖它。
+     */
+    @Query("UPDATE skill SET schedHour = :h, schedMinute = :m, updatedAt = :at WHERE id = :id")
+    suspend fun setSchedule(id: String, h: Int, m: Int, at: Long)
 
     @Query("SELECT COUNT(*) FROM skill WHERE id = :id")
     suspend fun exists(id: String): Int

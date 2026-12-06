@@ -41,7 +41,10 @@ data class Skill(
     val sortOrder: Int = 100,
     val runCount: Int = 0,
     val lastRunAt: Long = 0,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    /** 每天自动执行的时刻；-1 = 未设定时（页面型技能恒为 -1） */
+    val schedHour: Int = -1,
+    val schedMinute: Int = 0
 )
 
 /**
@@ -132,6 +135,75 @@ object SkillSeeds {
 }
 
 /**
+ * 技能市场：现成模板，一键加到「我的技能」。
+ *
+ * 为什么市场只做「内置模板列表」而不做在线市场：模板的提示词就是本地账本上的几条固定分析，
+ * 离线可用、可审计（用户能直接读到它会查什么）；上在线市场要先有审核、版本和账号体系，
+ * 对当前阶段是纯成本。加进来的技能 == 用户自建技能，能改能停用能删除，不做特殊锁定。
+ *
+ * 与 [SkillSeeds] 的区别只在 source（market）和排序段（250）：内置技能不允许删，
+ * 市场技能是用户自己加的，必须能删，所以不能混进 builtin。
+ */
+object SkillMarket {
+
+    /**
+     * 模板提示词统一收口：约束和内置 agent 技能一致。
+     * 定时执行没人盯着，模型若不结题会拿到空回复（只能发一条空通知），
+     * 所以「工具最多 2 次 + 最后必须给文字结论」这两条在定时场景下比手动更硬。
+     */
+    private fun agent(
+        id: String, name: String, icon: String, desc: String, prompt: String, trigger: String
+    ) = Skill(
+        id = id, name = name, icon = icon, desc = desc, kind = "agent",
+        prompt = prompt + "\n要求：工具调用最多 2 次；无论数据是否齐全，最后必须用文字给出结论（别只调工具就结束）。",
+        source = "market", trigger = trigger, sortOrder = 250
+    )
+
+    val all: List<Skill> = listOf(
+        agent(
+            "mk_week_review", "每周消费复盘", "📊",
+            "按上周支出、环比上周、最大分类，给 3 条可执行的节省项",
+            "做一次每周消费复盘。先查上周（周一到周日）的总支出、笔数，和再前一周对比，" +
+                "再按分类列出上周花得最多的 3 类；然后给出 3 条具体可执行的节省项" +
+                "（每条要指明砍哪一类、大概能省多少）。不要罗列流水，数字必须来自账本。",
+            "每周日晚上给我复盘一下这周花了多少"
+        ),
+        agent(
+            "mk_bill_anomaly", "账单异常体检", "🔍",
+            "找出本月金额明显偏离历史同类均值的账单，逐笔解释为什么可疑",
+            "做一次账单异常体检。查本月每一笔支出，和该商户（或同类目）过去 6 个月的平均金额比较，" +
+                "把明显偏高（比如超过历史均值 3 倍、或金额突然多一个零）的账单逐笔列出来，" +
+                "说明原金额、历史均值、偏离倍数，并给一句判断（真涨价 / 重复扣款 / 记错金额）。",
+            "帮我查查这个月有没有记错的账单"
+        ),
+        agent(
+            "mk_subscription", "订阅续费体检", "🔁",
+            "列出近 90 天的自动续费，标注该取消 / 该降档 / 可以保留",
+            "做一次订阅续费体检。查近 90 天所有周期扣款（视频会员、云盘、软件、话费套餐等），" +
+                "按商户列出扣款金额、周期、最近一次扣款日，判断使用频率值不值（看不出来就说明依据不足），" +
+                "最后分成「该取消 / 可降档 / 值得保留」三组，并给出每月能省下的合计金额。",
+            "每月查一次有没有白交的订阅"
+        ),
+        agent(
+            "mk_big_spend", "大额支出预警", "⚠",
+            "把本月单笔超过上月日均 5 倍的支出逐笔列出，并给判断",
+            "做大额支出预警。先算上月平均每天花多少，本月凡是单笔超过这个日均 5 倍的支出，" +
+                "逐笔列出日期、商户、金额、分类，并和该分类历史常态对比，给一句判断" +
+                "（计划内 / 可疑 / 值得复盘）。最后给一条最该注意的提醒。",
+            "这个月有没有花得特别狠的几笔"
+        ),
+        agent(
+            "mk_social_ledger", "人情往来台账", "🧧",
+            "统计本月礼金 / 红包 / 请客支出与对象，给出下月预算建议",
+            "统计本月的人情往来支出。把礼金、红包、请客吃饭、送礼相关的支出一笔笔找出来，" +
+                "按对象（商户/备注里的人名或场合）汇总金额与次数，给出本月合计；" +
+                "再根据最近几个月的同样口径，给出下个月这类支出建议预留多少预算。",
+            "这个月人情花了多少，下个月该留多少"
+        )
+    )
+}
+
+/**
  * 自然语言创建技能：一句人话 → 可执行提示词。
  *
  * 不做「编译成工具序列」：把自然语言硬翻译成 DAG 的收益很低（模型本来就会规划），
@@ -195,7 +267,9 @@ class SkillStore(context: Context) {
                         s.copy(
                             enabled = cur.enabled != 0, sortOrder = cur.sortOrder,
                             runCount = cur.runCount, lastRunAt = cur.lastRunAt,
-                            createdAt = cur.createdAt
+                            createdAt = cur.createdAt,
+                            // 定时是用户设的，内置技能换文案不能把它覆盖成「未设定时」
+                            schedHour = cur.schedHour, schedMinute = cur.schedMinute
                         ).toEntity(now)
                     )
                 }
@@ -215,6 +289,26 @@ class SkillStore(context: Context) {
         scope.launch { dao.upsert(s.toEntity(now)) }
     }
 
+    /**
+     * 从技能市场添加模板：同名（trim 后）已在用就不重复添加，返回 false 让 UI 提示。
+     *
+     * 判重读内存里的 [list]（Room 观察流实时同步）而不是查库：点击回调要同步拿布尔值去弹 Toast，
+     * 做成 suspend 就得把整个点击链改成协程，收益为零。竞态窗口只有连点两下的几十毫秒，可接受。
+     * id 沿用模板 id：用户删掉（软删）后再添加会命中同一主键 REPLACE，等于把这条恢复，不会留僵尸行。
+     */
+    fun addFromMarket(s: Skill): Boolean {
+        val name = s.name.trim()
+        if (name.isBlank() || s.prompt.isBlank()) return false
+        if (list.any { it.name.trim() == name }) return false
+        val now = System.currentTimeMillis()
+        val row = s.copy(
+            id = if (s.id.isBlank()) "sk_" + UUID.randomUUID().toString().replace("-", "").take(10) else s.id,
+            name = name.take(20), source = "market", sortOrder = 250, createdAt = now
+        )
+        scope.launch { dao.upsert(row.toEntity(now)) }
+        return true
+    }
+
     fun remove(id: String) {
         val now = System.currentTimeMillis()
         scope.launch { dao.softDelete(id, now) }
@@ -222,6 +316,18 @@ class SkillStore(context: Context) {
 
     fun setEnabled(id: String, enabled: Boolean) {
         scope.launch { dao.setEnabled(id, if (enabled) 1 else 0, System.currentTimeMillis()) }
+    }
+
+    /**
+     * 设定 / 关闭每天自动执行（[hour] < 0 表示关闭）。
+     *
+     * 为什么是 suspend 而不是像上面几个方法那样自己开 scope：调用方改完必须紧接着重排闹钟，
+     * 顺序不能含糊——先落库再扫描，闹钟才排得对；自己开 scope 的话 reschedule 可能先跑、读到旧值。
+     */
+    suspend fun setSchedule(id: String, hour: Int, minute: Int) {
+        val h = if (hour in 0..23) hour else -1
+        val m = if (h >= 0 && minute in 0..59) minute else 0
+        dao.setSchedule(id, h, m, System.currentTimeMillis())
     }
 
     fun markRun(id: String) {
@@ -268,12 +374,14 @@ data class SkillShare(
 private fun SkillEntity.toSkill(): Skill = Skill(
     id = id, name = name, icon = icon, desc = desc, kind = kind, route = route,
     prompt = prompt, source = source, trigger = trigger, enabled = enabled != 0,
-    sortOrder = sortOrder, runCount = runCount, lastRunAt = lastRunAt, createdAt = createdAt
+    sortOrder = sortOrder, runCount = runCount, lastRunAt = lastRunAt, createdAt = createdAt,
+    schedHour = schedHour, schedMinute = schedMinute
 )
 
 private fun Skill.toEntity(updatedAt: Long): SkillEntity = SkillEntity(
     id = id, name = name, icon = icon, desc = desc, kind = kind, route = route,
     prompt = prompt, source = source, trigger = trigger,
     enabled = if (enabled) 1 else 0, sortOrder = sortOrder, runCount = runCount,
-    lastRunAt = lastRunAt, createdAt = createdAt, updatedAt = updatedAt, deleted = 0
+    lastRunAt = lastRunAt, createdAt = createdAt, updatedAt = updatedAt, deleted = 0,
+    schedHour = schedHour, schedMinute = schedMinute
 )

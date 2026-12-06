@@ -79,8 +79,9 @@ fun McpScreen(onBack: () -> Unit) {
     var upName by remember { mutableStateOf("") }
     var upUrl by remember { mutableStateOf("") }
     var upToken by remember { mutableStateOf("") }
-    // v1.31 D7：只读开关默认开。第三方 MCP 协议没有 per-tool 只读标记，
-    // 服务端不知道哪个工具会写账本，只能由用户在这个粒度上声明。
+    // v1.31 D7：只读开关默认开。
+    // v1.33：支持 MCP 标准的 per-tool 只读声明（tools/list 里的 annotations.readOnlyHint）——
+    // 上游标为可写时，只有工具自己声明只读的才会下发给 AI，比只看上游粒度更准。
     var upReadOnly by remember { mutableStateOf(true) }
     var upBusy by remember { mutableStateOf(false) }
     var upTest by remember { mutableStateOf<String?>(null) }
@@ -280,9 +281,24 @@ fun McpScreen(onBack: () -> Unit) {
                                     upTest = "测试中…"
                                     runCatching { ApiFactory.mcp(ctx).testUpstream(bearer(), u.id) }
                                         .onSuccess {
-                                            upTest = if (it.code == 0 && it.data != null)
-                                                "可用：${it.data.count} 个工具" + if (it.data.tools.isNotEmpty()) "（${it.data.tools.take(3).joinToString("、")}…）" else ""
-                                            else "失败：${it.message}"
+                                            upTest = if (it.code == 0 && it.data != null) {
+                                                val d = it.data
+                                                when {
+                                                    !d.ok -> "失败：" + d.error.ifBlank { it.message }
+                                                    else -> {
+                                                        val parts = mutableListOf(
+                                                            if (d.count == 0) "可用：0 个工具" else "可用：${d.count} 个工具"
+                                                        )
+                                                        if (d.hint.isNotBlank()) parts += d.hint
+                                                        if (d.tripped.isNotEmpty()) {
+                                                            parts += "已熔断 ${d.tripped.size} 个（成功率过低）"
+                                                        }
+                                                        val hinted = d.toolDetails.count { it.readOnlyHint }
+                                                        if (hinted > 0) parts += "其中 $hinted 个由工具自带只读声明"
+                                                        parts.joinToString("；")
+                                                    }
+                                                }
+                                            } else "失败：${it.message}"
                                         }
                                         .onFailure { upTest = "失败：${it.message}" }
                                 }
@@ -389,8 +405,8 @@ fun McpScreen(onBack: () -> Unit) {
                         Column(Modifier.weight(1f)) {
                             Text("只读（推荐）", fontSize = 13.sp)
                             Text(
-                                if (upReadOnly) "该服务的工具会获得读取你账本的能力；写类工具默认不下发。"
-                                else "⚠ 该服务的所有工具都会下发给模型，包括可能改账本的工具。",
+                                if (upReadOnly) "该上游的工具都会下发给 AI（按只读对待）；写类工具默认不下发。"
+                                else "⚠ 上游标为可写：只有自带 readOnlyHint=true 的工具会下发，其余一律不下发。",
                                 fontSize = 11.sp, lineHeight = 15.sp,
                                 color = if (upReadOnly) MaterialTheme.colorScheme.onSurfaceVariant
                                 else MaterialTheme.colorScheme.error

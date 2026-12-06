@@ -52,6 +52,18 @@ interface ReconcileDao {
     @Query("SELECT * FROM reconcile WHERE status = :status ORDER BY at DESC LIMIT :limit")
     suspend fun byStatus(status: String, limit: Int): List<ReconcileEntity>
 
+    /**
+     * 待复核历史可能越积越多，一次全读会把内存和首帧拖垮。
+     * 分页查询让列表每次只取一页，offset 由调用方按已加载条数传入；
+     * 排序键 at 有索引，LIMIT/OFFSET 不需要额外排序开销。
+     */
+    @Query("SELECT * FROM reconcile WHERE status = :status ORDER BY at DESC LIMIT :limit OFFSET :offset")
+    suspend fun byStatusPage(status: String, limit: Int, offset: Int): List<ReconcileEntity>
+
+    /** 队列真实总数：分页后界面上的「N 条」和「还有多少」不能只靠当前列表长度猜。 */
+    @Query("SELECT COUNT(*) FROM reconcile WHERE status = :status")
+    suspend fun countByStatus(status: String): Int
+
     @Query("UPDATE reconcile SET status = :status WHERE id = :id")
     suspend fun setStatus(id: Long, status: String): Int
 

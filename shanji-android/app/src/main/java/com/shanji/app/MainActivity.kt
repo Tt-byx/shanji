@@ -67,11 +67,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.shanji.app.data.AppStore
+import com.shanji.app.data.SkillScheduler
 import com.shanji.app.ui.AccountsScreen
 import com.shanji.app.ui.AiMemoryScreen
 import com.shanji.app.ui.ReconcileScreen
@@ -125,6 +127,13 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppStore.init(this)
+        // 技能定时：与 ProactiveAi.schedule（AppStore.init 里调）同一时机重排。
+        // AlarmManager 的闹钟重启后会丢，每次打开 App 重挂一次是最省事的兜底；
+        // 放 IO 协程是因为要读一遍技能表，不能拖慢首帧。
+        lifecycleScope.launch {
+            runCatching { SkillScheduler.rescheduleAsync(this@MainActivity) }
+                .onFailure { android.util.Log.w("SHANJI", "skill reschedule 失败: $it") }
+        }
         // 通知权限只问一次：主动式 AI 推送（周报/超支/到期）要靠它
         val asked = getSharedPreferences("shanji_flags", MODE_PRIVATE)
         if (Build.VERSION.SDK_INT >= 33 && !asked.getBoolean("notif_asked", false)) {

@@ -159,6 +159,17 @@ val MIGRATION_12_13 = object : Migration(12, 13) {
     }
 }
 
+/* DB 13 → 14：技能支持「定时自动跑」
+ * - 两列都带 DEFAULT，是因为 ALTER TABLE 在 NOT NULL 表上必须给旧行一个值；
+ *   默认 -1 = 未设定时，正是旧技能该有的语义（不能替用户凭空开一个每天执行的技能）。
+ * - 不做通知表/历史表：每次执行结果落在会话消息里（ChatStore），通知只是入口。 */
+val MIGRATION_13_14 = object : Migration(13, 14) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `skill` ADD COLUMN `schedHour` INTEGER NOT NULL DEFAULT -1")
+        db.execSQL("ALTER TABLE `skill` ADD COLUMN `schedMinute` INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
 val MIGRATION_11_12 = object : Migration(11, 12) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL(

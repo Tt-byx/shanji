@@ -156,8 +156,35 @@ data class McpUpstreamItem(
 @Serializable
 data class McpUpstreamAdded(val id: String = "", val name: String = "", val url: String = "")
 
+/** v1.33：试连时每个工具的只读来源（上游只读 / 工具自带 readOnlyHint） */
 @Serializable
-data class McpUpstreamTest(val ok: Boolean = false, val count: Int = 0, val tools: List<String> = emptyList())
+data class McpUpstreamTool(
+    val name: String = "",
+    val originalName: String = "",
+    val readOnly: Boolean = true,
+    val readOnlyHint: Boolean = false
+)
+
+@Serializable
+data class McpTrippedTool(val name: String = "", val rate: Int = 0)
+
+/**
+ * v1.33：试连结果不再是「可用：N 个工具」这一句。
+ * - ok=false + error：连不上/上游报错，原因原样透出（v1.31 遗留：被拒和空目录原来长得一样）；
+ * - hint：面向用户的一句话解释为什么是 0 个工具；
+ * - toolDetails：每个工具是否只读、只读是来自上游声明还是工具自带 readOnlyHint。
+ */
+@Serializable
+data class McpUpstreamTest(
+    val ok: Boolean = false,
+    val count: Int = 0,
+    val tools: List<String> = emptyList(),
+    val toolDetails: List<McpUpstreamTool> = emptyList(),
+    val error: String = "",
+    val hint: String = "",
+    val readOnlyUpstream: Boolean = true,
+    val tripped: List<McpTrippedTool> = emptyList()
+)
 
 interface McpApi {
     @POST("api/mcp/tokens")

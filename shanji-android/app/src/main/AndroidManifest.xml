@@ -60,6 +60,13 @@
             android:name=".data.AiAlarmReceiver"
             android:exported="false" />
 
+        <!-- 技能定时：AlarmManager 闹钟 → 自动跑一次 AI 技能 → 通知。
+             与 AiAlarmReceiver 保持一致：只由本应用的显式 Intent（指定 component + skillId extra）触发，
+             因此不声明 intent-filter——加了反而会让外部应用能用同名 action 唤起它。 -->
+        <receiver
+            android:name=".data.SkillAlarmReceiver"
+            android:exported="false" />
+
         <!-- 桌面小组件：本月/今日支出 + 预算进度 -->
         <receiver
             android:name=".ui.widget.ShanjiWidgetProvider"

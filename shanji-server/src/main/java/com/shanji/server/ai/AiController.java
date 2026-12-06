@@ -34,6 +34,8 @@ public class AiController {
     private final AiTaskService taskService;
     /** v1.29 读类工具审计（工具调用可追溯） */
     private final AiToolAuditRepo auditRepo;
+    /** v1.33 外部 MCP 工具健康度/熔断（成功率代替采纳率） */
+    private final AiToolHealthService health;
 
     /** 自然语言/语音记账解析 */
     @PostMapping("/parse")
@@ -222,6 +224,61 @@ public class AiController {
             .limit(n)
             .map(e -> new ToolAuditRow(e.getId(), e.getToolName(), e.getArgs(), e.getResultLen(), e.getAt()))
             .toList());
+    }
+
+    /**
+     * 外部 MCP 工具健康度（v1.33）。
+     *
+     * <p>外部工具是服务端自动执行的只读工具，用户没有「采纳/拒绝」动作，所以用成功率代替采纳率；
+     * {@code rate} 是窗口内成功百分比，{@code tripped=true} 表示该工具已熔断、不再下发给模型。
+     * 未登录返回空 tools（与 tool-audit 一致：不是错误，只是没有可归属的用户）。
+     */
+    @GetMapping("/tool-health")
+    public ApiResponse<java.util.Map<String, Object>> toolHealth() {
+        var data = new java.util.LinkedHashMap<String, Object>();
+        data.put("windowDays", AiToolHealthService.WINDOW_DAYS);
+        data.put("minCalls", AiToolHealthService.MIN_CALLS);
+        data.put("minRate", AiToolHealthService.MIN_RATE);
+        var auth = org.springframework.security.core.context.SecurityContextHolder
+            .getContext().getAuthentication();
+        var tools = new java.util.ArrayList<java.util.Map<String, Object>>();
+        if (auth != null && auth.getPrincipal() instanceof Long userId) {
+            for (var h : health.external(userId).values()) {
+                var row = new java.util.LinkedHashMap<String, Object>();
+                row.put("name", h.name());
+                row.put("calls", h.calls());
+                row.put("ok", h.ok());
+                row.put("error", h.error());
+                row.put("rate", h.rate());
+                row.put("tripped", h.tripped());
+                row.put("resetAt", h.resetAt());
+                row.put("lastAt", h.lastAt());
+                tools.add(row);
+            }
+        }
+        data.put("tools", tools);
+        return ApiResponse.ok(data);
+    }
+
+    /**
+     * 手动恢复被熔断的工具（v1.33）。
+     *
+     * <p>恢复只把统计窗口起点推到当前时刻，不删历史审计：作用域是"重新开始统计"，
+     * 不是把失败记录抹掉后继续拿旧数据判死刑。
+     */
+    @PostMapping("/tool-health/{name}/reset")
+    public ApiResponse<java.util.Map<String, Object>> resetTool(@PathVariable String name) {
+        var auth = org.springframework.security.core.context.SecurityContextHolder
+            .getContext().getAuthentication();
+        if (auth == null || !(auth.getPrincipal() instanceof Long userId)) {
+            return ApiResponse.error(401, "未登录");
+        }
+        // 工具名会进审计表与状态表（VARCHAR(64)），空/超长的不是合法工具名，不该落库
+        if (name == null || name.isBlank() || name.length() > 64) {
+            return ApiResponse.error(400, "工具名不合法");
+        }
+        health.reset(userId, name);
+        return ApiResponse.ok(java.util.Map.of("reset", true, "name", name));
     }
 
     /** delta 可能含换行：按 SSE 规范拆成多行 data，客户端用 \n 拼回 */

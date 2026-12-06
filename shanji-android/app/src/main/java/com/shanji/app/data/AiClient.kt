@@ -18,6 +18,7 @@ import com.shanji.app.data.net.AiParseReq
 import com.shanji.app.data.net.AiSearchPlan
 import com.shanji.app.data.net.AiSearchPlanReq
 import com.shanji.app.data.net.AiToolAuditRow
+import com.shanji.app.data.net.AiToolHealthData
 import com.shanji.app.data.net.AiVisionReq
 import com.shanji.app.data.net.ApiFactory
 import com.shanji.app.data.net.SubscribeScanReq
@@ -192,6 +193,26 @@ object AiClient {
                 val resp = ApiFactory.ai(context).toolAudit(bearer(context), limit)
                 if (resp.code != 0) emptyList() else resp.data ?: emptyList()
             }.getOrDefault(emptyList())
+        }
+
+    /**
+     * v1.33 外部 MCP 工具健康度：服务端审计聚合（成功率 + 熔断状态）。
+     * 未登录 / 没登记外部上游时服务端返回空列表，这里按"没有"处理，不报错（工具健康度不是主链路）。
+     */
+    suspend fun externalToolHealth(context: Context): AiToolHealthData? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val resp = ApiFactory.ai(context).toolHealth(bearer(context))
+                if (resp.code != 0) null else resp.data
+            }.getOrNull()
+        }
+
+    /** v1.33 恢复被熔断的外部工具：成功返回 true（失败不打扰主流程，调用方自己给提示） */
+    suspend fun resetExternalTool(context: Context, name: String): Boolean =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                ApiFactory.ai(context).resetTool(bearer(context), name).code == 0
+            }.getOrDefault(false)
         }
 
     suspend fun classifyBatch(

@@ -55,6 +55,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** 待复核队列每页条数：固定一页一查，历史积压时也能快速出首屏。 */
+private const val PAGE = 20
+
 /**
  * v1.26 账务底座（调研 §三 机会 4）：账户对账。
  *
@@ -81,10 +84,76 @@ fun ReconcileScreen(onBack: () -> Unit) {
     // v1.32 P2：本月复核率指标（已处理 / 本月总条数）
     var monthTotal by remember { mutableStateOf(0) }
     var monthDone by remember { mutableStateOf(0) }
+    // 待复核分页：pendingTotal 是数据库里的真实总数，loadedCount 是当前列表已加载条数。
+    // 两者分开存，标题用真实总数，列表底部用差值算「还有多少」，不会把「没加载」误当成「没有」。
+    var pendingTotal by remember { mutableStateOf(0) }
+    var loadedCount by remember { mutableStateOf(0) }
+    var pendingLoading by remember { mutableStateOf(false) }
     // 批量动作：true=全部补差额，false=全部标记已知，null=关闭
     var batchAccept by remember { mutableStateOf<Boolean?>(null) }
     // 账单版本：写完 adjust 后账面余额要立刻跟着变
     val txVersion = AppStore.version.value
+
+    /**
+     * 重新加载待复核列表（分页版）。
+     *
+     * 为什么要保留原进度：用户可能已经手动点过「加载更多」，复核一条就缩回第一页会很突兀；
+     * 目标条数取 max(PAGE, 已加载条数) 且不超过真实总数，从第 0 页按 offset 逐页回填，最后按 id 去重。
+     * 若处理完一轮后当前列表清空、但 pendingTotal 仍 > 0（说明后面还有历史），
+     * 自动补拉第 0 页，让下一批直接顶上来——不能让用户面对空列表干等。
+     */
+    suspend fun reloadPendingList() {
+        val dao = AppDatabase.getInstance(ctx).reconcileDao()
+        pendingTotal = withContext(Dispatchers.IO) {
+            runCatching { dao.countByStatus("pending") }.getOrDefault(0)
+        }
+        val target = maxOf(PAGE, loadedCount).coerceAtMost(pendingTotal)
+        val loaded = mutableListOf<ReconcileEntity>()
+        var offset = 0
+        while (offset < target) {
+            val page = withContext(Dispatchers.IO) {
+                runCatching { dao.byStatusPage("pending", PAGE, offset) }.getOrDefault(emptyList())
+            }
+            if (page.isEmpty()) break
+            loaded += page
+            offset += page.size
+        }
+        pendingList = loaded.distinctBy { it.id }
+        loadedCount = pendingList.size
+        if (pendingList.isEmpty() && pendingTotal > 0) {
+            val page = withContext(Dispatchers.IO) {
+                runCatching { dao.byStatusPage("pending", PAGE, 0) }.getOrDefault(emptyList())
+            }
+            pendingList = page
+            loadedCount = page.size
+        }
+    }
+
+    /**
+     * 「加载更多」按钮：offset 用当前已加载条数，追加后按 id 去重。
+     * pendingLoading 防连点——同一页点两次虽然去重能挡住重复展示，但会白跑两次 IO。
+     */
+    fun loadMorePending() {
+        if (pendingLoading || loadedCount >= pendingTotal) return
+        pendingLoading = true
+        scope.launch {
+            try {
+                val dao = AppDatabase.getInstance(ctx).reconcileDao()
+                val offset = loadedCount
+                val page = withContext(Dispatchers.IO) {
+                    runCatching { dao.byStatusPage("pending", PAGE, offset) }.getOrDefault(emptyList())
+                }
+                pendingList = (pendingList + page).distinctBy { it.id }
+                loadedCount = pendingList.size
+                // 翻页期间队列可能被别处写入改变，顺手校准总数，按钮上的「还有 X 条」才不说谎
+                pendingTotal = withContext(Dispatchers.IO) {
+                    runCatching { dao.countByStatus("pending") }.getOrDefault(pendingTotal)
+                }
+            } finally {
+                pendingLoading = false
+            }
+        }
+    }
 
     fun reload() {
         scope.launch {
@@ -92,9 +161,8 @@ fun ReconcileScreen(onBack: () -> Unit) {
             records = withContext(Dispatchers.IO) {
                 runCatching { dao.recent(20) }.getOrDefault(emptyList())
             }
-            pendingList = withContext(Dispatchers.IO) {
-                runCatching { dao.byStatus("pending", 20) }.getOrDefault(emptyList())
-            }
+            // 待复核队列改为分页加载：真实总数 + 当前页 + 本月复核率一起刷新
+            reloadPendingList()
             val ymNow = java.time.YearMonth.now().toString()
             monthTotal = withContext(Dispatchers.IO) {
                 runCatching { dao.countByYm(ymNow) }.getOrDefault(0)
@@ -255,7 +323,7 @@ fun ReconcileScreen(onBack: () -> Unit) {
                     )
                     Text(
                         "已处理 $monthDone / 共 $monthTotal 条" +
-                            if (pendingList.isNotEmpty()) " · 待复核 ${pendingList.size} 条（含历史）" else " · 无待复核",
+                            if (pendingTotal > 0) " · 待复核 $pendingTotal 条（含历史）" else " · 无待复核",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -358,14 +426,16 @@ fun ReconcileScreen(onBack: () -> Unit) {
         }
 
         // v1.30 复核队列：能复核才算"队列"，否则只是三行死 DAO
-        if (pendingList.isNotEmpty()) {
+        // 用 pendingTotal 判断而不是当前列表：总数 > 0 但第一页还没回来时，区块也要先占位
+        if (pendingTotal > 0 || pendingList.isNotEmpty()) {
             Spacer(Modifier.height(18.dp))
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("待复核（${pendingList.size} 条）", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                // 标题用数据库真实总数：分页只影响「显示多少」，不影响「总共多少」
+                Text("待复核（${pendingTotal} 条）", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 // v1.32 P2：批量处理。按钮只负责弹确认，真正执行走 resolveAll 的逐条结果计数。
                 Row {
                     TextButton(onClick = { batchAccept = true }) {
@@ -376,6 +446,12 @@ fun ReconcileScreen(onBack: () -> Unit) {
                     }
                 }
             }
+            // 让用户随时知道「看到的」和「总共的」差多少，避免以为队列已经清空
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "已显示 $loadedCount / $pendingTotal",
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Spacer(Modifier.height(4.dp))
             Text(
                 "解释不了的差额留在这里，你可以补一笔 adjust 把它对齐，或标记为已知。差额绝不悄悄改账。",
@@ -409,6 +485,20 @@ fun ReconcileScreen(onBack: () -> Unit) {
                             }
                         }
                     }
+                }
+            }
+            // 列表底部：还有没加载的历史时给明确入口，点一次只追加一页，不重复拉已加载部分
+            if (loadedCount < pendingTotal) {
+                TextButton(
+                    onClick = { loadMorePending() },
+                    enabled = !pendingLoading,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        if (pendingLoading) "加载中…"
+                        else "加载更多（还有 ${pendingTotal - loadedCount} 条）",
+                        fontSize = 13.sp
+                    )
                 }
             }
         }
@@ -455,14 +545,22 @@ fun ReconcileScreen(onBack: () -> Unit) {
 
         // v1.32 P2：批量动作二次确认（一次处理多条，先说清会影响多少条）
         batchAccept?.let { accept ->
+            // 安全边界：批量只遍历 pendingList（已加载部分），绝不偷偷动未加载的历史。
+            // 文案必须把「已加载 M / 总数 N / 还差 N-M」说清楚，避免用户以为一键清空了整个队列。
+            val remaining = (pendingTotal - loadedCount).coerceAtLeast(0)
+            val boundaryText = "本次只处理已加载的 $loadedCount 条" +
+                if (remaining > 0) "，剩余 $remaining 条需先加载更多。" else "。"
+            val actionText = if (accept)
+                "会逐条补一笔 adjust；账户已删除或该月已结账的条目会保留在队列，不会被清掉。"
+            else
+                "只改状态、不动账；以后仍可在最近对账里看到这些记录。"
             AlertDialog(
                 onDismissRequest = { batchAccept = null },
                 title = { Text(if (accept) "全部补差额？" else "全部标记已知？") },
                 text = {
                     Text(
-                        "共 ${pendingList.size} 条待复核。" +
-                            if (accept) "会逐条补一笔 adjust；账户已删除或该月已结账的条目会保留在队列，不会被清掉。"
-                            else "只改状态、不动账；以后仍可在最近对账里看到这些记录。",
+                        "待复核共 $pendingTotal 条，当前已显示 $loadedCount 条。" +
+                            boundaryText + actionText,
                         fontSize = 14.sp, lineHeight = 20.sp
                     )
                 },

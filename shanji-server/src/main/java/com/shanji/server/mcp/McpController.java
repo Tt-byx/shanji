@@ -132,6 +132,11 @@ public class McpController {
                         node.put("title", t.title());
                         node.put("description", t.description());
                         node.set("inputSchema", M.valueToTree(t.inputSchema()));
+                        // v1.33：MCP 标准的 per-tool 只读声明。没有这个字段，任何 MCP client
+                        // （包括闪记自己把别的上游接进来时）都只能靠"上游整体只读"这种粗粒度判断。
+                        var ann = M.createObjectNode();
+                        ann.put("readOnlyHint", tools.isReadOnly(t.name()));
+                        node.set("annotations", ann);
                         arr.add(node);
                     }
                     result.set("tools", arr);

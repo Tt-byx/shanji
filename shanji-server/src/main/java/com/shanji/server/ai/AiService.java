@@ -900,6 +900,10 @@ public class AiService {
                 var toolMsg = new java.util.LinkedHashMap<String, Object>();
                 toolMsg.put("role", "tool");
                 toolMsg.put("tool_call_id", c.id());
+                // v1.33：外部工具失败时审计也要落 ok=0——原来 catch 只把错误拼进 result，
+                // 审计仍按 ok 默认值 1 入库，导致成功率永远算不出来、熔断也就无从触发。
+                boolean callOk = true;
+                String callError = "";
                 String result;
                 var upTool = upCat.byName().get(c.name());
                 if (upTool != null) {
@@ -908,6 +912,8 @@ public class AiService {
                         result = mcpUpstream.call(upTool, c.arguments());
                     } catch (Exception e) {
                         log.warn("mcp upstream tool {} failed: {}", c.name(), e.toString());
+                        callOk = false;
+                        callError = e.getMessage() == null ? e.toString() : e.getMessage();
                         result = "外部工具调用失败：" + e.getMessage();
                     }
                 } else {
@@ -927,6 +933,8 @@ public class AiService {
                             .toolName(cut(c.name(), 64))
                             .args(cut(rawArgs(c.arguments()), 500))
                             .resultLen(result == null ? 0 : result.length())
+                            .ok(callOk ? 1 : 0)
+                            .error(cut(callError, 300))
                             .at(System.currentTimeMillis())
                             .build());
                     } catch (Exception e) {

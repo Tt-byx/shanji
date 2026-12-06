@@ -121,6 +121,21 @@ object SyncManager {
     /** 上次自动同步时间（A17）：只用于限流，不参与同步水位（水位是 lastSyncAt） */
     fun lastAutoSyncAt(context: Context): Long = prefs(context).getLong("lastAutoSyncAt", 0)
 
+    /**
+     * v1.33：本地尚未推送到云端的账单笔数，供预算跑道标注「含 N 笔未同步账单」。
+     *
+     * 未登录时直接返回 0：没有云端账号就没有「云端数字」可比，
+     * 这时候提示「未同步」只会让用户误以为丢了数据，反而制造焦虑。
+     * 查询失败也按 0 兜底——这只是提示，不能因为一次读库失败影响记账主流程。
+     * 只数 deleted=0 的行：软删墓碑同样 dirty=1，但它已经不在账本里，算进去会多报。
+     */
+    suspend fun pendingDirty(context: Context): Int = withContext(Dispatchers.IO) {
+        if (!isLoggedIn(context)) return@withContext 0
+        runCatching {
+            AppDatabase.getInstance(context).txDao().countDirtyActive()
+        }.getOrDefault(0)
+    }
+
     private fun saveSession(context: Context, token: String, username: String) {
         prefs(context).edit()
             .putString("token", token)

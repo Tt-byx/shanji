@@ -143,6 +143,35 @@ data class AiDupCand(
     val category: String = "other"
 )
 
+/**
+ * v1.33：服务端「外部 MCP 工具健康度」一行。
+ *
+ * 外部工具由服务端自动执行，用户没有「采纳 / 拒绝」这一拍，
+ * 所以这里用**成功率**（ok / calls）代替采纳率：成功率长期过低就熔断（模型看不到该工具）。
+ */
+@Serializable
+data class AiExternalToolHealth(
+    val name: String = "",
+    val calls: Int = 0,
+    val ok: Int = 0,
+    val error: Int = 0,
+    val rate: Int = 100,
+    val tripped: Boolean = false,
+    val resetAt: Long = 0,
+    val lastAt: Long = 0
+)
+
+@Serializable
+data class AiToolHealthData(
+    val windowDays: Int = 30,
+    val minCalls: Int = 5,
+    val minRate: Int = 60,
+    val tools: List<AiExternalToolHealth> = emptyList()
+)
+
+@Serializable
+data class AiToolResetData(val reset: Boolean = false, val name: String = "")
+
 /** v1.29 服务端读类工具审计的一行（服务端直跑的 query_tx/trend 等） */
 @Serializable
 data class AiToolAuditRow(
@@ -300,6 +329,22 @@ interface AiApi {
         @Header("Authorization") bearer: String?,
         @Query("limit") limit: Int = 20
     ): AiResponse<List<AiToolAuditRow>>
+
+    /**
+     * v1.33 外部 MCP 工具健康度：服务端审计按工具聚合（成功率 + 熔断状态）。
+     * 没登录就返回空列表（不是错误）。
+     */
+    @GET("api/ai/tool-health")
+    suspend fun toolHealth(
+        @Header("Authorization") bearer: String?
+    ): AiResponse<AiToolHealthData>
+
+    /** v1.33 恢复被熔断的外部工具（清掉熔断标记，从当前时间重新统计） */
+    @POST("api/ai/tool-health/{name}/reset")
+    suspend fun resetTool(
+        @Header("Authorization") bearer: String?,
+        @Path("name") name: String
+    ): AiResponse<AiToolResetData>
 
     /** 语义化搜索查询计划（N4）：只拿查询条件，过滤在本地做 */
     @POST("api/ai/search-plan")

@@ -53,6 +53,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -81,6 +82,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import com.shanji.app.data.AiClient
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.Categories
+import com.shanji.app.data.SyncManager
 import com.shanji.app.data.Tx
 import com.shanji.app.data.TxStore
 import com.shanji.app.data.UndoEntry
@@ -679,13 +681,19 @@ fun RecordSheet(
                 val hintYm = java.time.YearMonth.of(dateTime.year, dateTime.monthValue)
                 // 编辑已有账单时，原金额已在"已花"里，先剔掉再算，否则会重复扣一次
                 val baseline = store.txs.filter { it.id != editing?.id }
+                // v1.33：只在支出跑道分支查未同步笔数——收入/转账没有预算跑道，查了是白跑 IO。
+                // produceState 跟随弹层组合生命周期，关闭即取消；查询失败按 0，不影响下面的预算计算。
+                val unsynced by produceState(initialValue = 0) {
+                    value = SyncManager.pendingDirty(ctx)
+                }
                 BudgetRunway(
                     totalBudget = AppStore.budgets.total(),
                     totalSpent = com.shanji.app.data.BudgetCalc.spentTotal(baseline, hintYm),
                     catLabel = Categories.of(category).label,
                     catBudget = AppStore.budgets.ofCategory(category),
                     catSpent = com.shanji.app.data.BudgetCalc.spentOf(baseline, hintYm, category),
-                    amount = parseInputMoney(amountText) ?: 0.0
+                    amount = parseInputMoney(amountText) ?: 0.0,
+                    unsynced = unsynced
                 )
             }
 
@@ -993,6 +1001,9 @@ fun RecordSheet(
  *
  * 没有预算就不显示——不能凭空造一个"建议预算"来制造焦虑；
  * 有预算时按"剩余额度 - 本次金额"给即时反馈，超支用红色，但**绝不拦保存**。
+ *
+ * v1.33：unsynced > 0 表示本地还有未推送云端的账单，跑道只按本机账本算，
+ * 因此在提示下方补一行「含 N 笔未同步账单，数字以本机为准」，让用户知道与云端可能不一致。
  */
 @Composable
 private fun BudgetRunway(
@@ -1001,12 +1012,22 @@ private fun BudgetRunway(
     catLabel: String,
     catBudget: Double,
     catSpent: Double,
-    amount: Double
+    amount: Double,
+    /** 本地 dirty=1 的账单笔数；默认 0 = 不显示提示（未登录/无未同步时都走这个默认） */
+    unsynced: Int = 0
 ) {
     if (totalBudget <= 0 && catBudget <= 0) return
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp)) {
         if (totalBudget > 0) BudgetRunwayLine("本月总预算", totalBudget - totalSpent, amount)
         if (catBudget > 0) BudgetRunwayLine("${catLabel}预算", catBudget - catSpent, amount)
+        // 只加提示、不拦保存、不改金额：数字口径的知情权交给用户，决定权仍在他手里
+        if (unsynced > 0) {
+            Text(
+                "含 $unsynced 笔未同步账单，数字以本机为准",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 

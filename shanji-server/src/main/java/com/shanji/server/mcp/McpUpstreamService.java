@@ -3,6 +3,7 @@ package com.shanji.server.mcp;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.shanji.server.ai.AiDtos;
+import com.shanji.server.ai.AiToolHealthService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -27,6 +28,8 @@ public class McpUpstreamService {
     private static final String PROTOCOL = "2025-06-18";
 
     private final McpUpstreamRepo repo;
+    /** v1.33 外部工具健康度/熔断：只依赖 repo，不反向依赖 AiService，无循环依赖 */
+    private final AiToolHealthService health;
     private final ObjectMapper M = new ObjectMapper();
     /** 上游是第三方：连接 2s、读 4s，慢就跳过，不拖住对话 */
     private final RestClient http = buildClient();
@@ -38,11 +41,25 @@ public class McpUpstreamService {
         return RestClient.builder().requestFactory(f).build();
     }
 
+    /**
+     * 下发到模型的一个外部工具。
+     *
+     * @param readOnly 语义不变：能下发出去的工具都是只读的（服务端替用户执行，不能有写操作）
+     * @param readOnlyHint 工具自己声明的 MCP 标准 {@code annotations.readOnlyHint}，
+     *                     用于试连接口向用户解释"为什么它出现在/没出现在列表里"
+     */
     public record UpTool(String fullName, String originalName, String upstreamId,
                          String upstreamName, String description, Map<String, Object> schema,
-                         boolean readOnly) {}
+                         boolean readOnly, boolean readOnlyHint) {}
 
-    public record Catalog(List<AiDtos.Tool> tools, Map<String, UpTool> byName) {}
+    /**
+     * 一次 catalog 的结果。
+     *
+     * @param errors 上游 id → 拉 tools/list 的报错（试连接口直接展示给用户，不再只写日志）
+     * @param tripped fullName → 成功率，表示该工具已被熔断、没有下发
+     */
+    public record Catalog(List<AiDtos.Tool> tools, Map<String, UpTool> byName,
+                          Map<String, String> errors, Map<String, String> tripped) {}
 
     public List<McpUpstreamEntity> list(Long userId) {
         return repo.findByUserIdOrderByCreatedAtDesc(userId);
@@ -77,6 +94,8 @@ public class McpUpstreamService {
     public Catalog catalog(Long userId) {
         var tools = new ArrayList<AiDtos.Tool>();
         var byName = new LinkedHashMap<String, UpTool>();
+        var errors = new LinkedHashMap<String, String>();
+        var tripped = new LinkedHashMap<String, String>();
         var ups = repo.findByUserIdAndEnabled(userId, 1);
         for (var up : ups) {
             try {
@@ -86,13 +105,24 @@ public class McpUpstreamService {
                 for (var t : arr) {
                     String original = t.path("name").asText("");
                     if (original.isBlank()) continue;
-                    // D7 ③：非只读上游的工具不下发——服务端没有能力替用户确认写操作，
-                    // 静默执行第三方写工具是最糟的一种"Agent 自把自为"。
-                    if (up.getReadOnly() != 1) continue;
+                    // v1.33 per-tool 只读来自 MCP 标准 annotations.readOnlyHint：
+                    // 比"只看上游整体是不是只读"更准——同一个上游可以既有读工具也有写工具，
+                    // 逐个工具判断才能既覆盖只读上游，又放过在可写上游里明确声明只读的工具。
+                    boolean hint = t.path("annotations").path("readOnlyHint").asBoolean(false);
+                    // D7 ③：上游非只读且工具自己也没声明只读 → 不下发。
+                    // 服务端没有能力替用户确认写操作，静默执行第三方写工具是最糟的一种"Agent 自把自为"。
+                    if (up.getReadOnly() != 1 && !hint) continue;
                     String suffix = original.replaceAll("[^a-zA-Z0-9_-]", "_");
                     String full = "mcp_" + up.getId().substring(Math.max(0, up.getId().length() - 6)) + "_" + suffix;
                     if (full.length() > 64) full = full.substring(0, 64);
                     if (byName.containsKey(full)) continue;
+                    // v1.33 熔断：成功率过低的工具不下发。模型看不到就不会再调用，
+                    // 失败率不会继续恶化；用户处理完问题后在 App 里手动恢复。
+                    var h = health.evaluateAndTrip(userId, full);
+                    if (h.tripped()) {
+                        tripped.put(full, h.rate() + "");
+                        continue;
+                    }
                     Map<String, Object> schema;
                     try {
                         schema = t.has("inputSchema")
@@ -104,7 +134,7 @@ public class McpUpstreamService {
                     }
                     // D7 ②：外部描述先截断再入库（防止超长文本挤爆上下文）
                     var upTool = new UpTool(full, original, up.getId(), up.getName(),
-                        cut(t.path("description").asText(""), 160), schema, true);
+                        cut(t.path("description").asText(""), 160), schema, true, hint);
                     byName.put(full, upTool);
                     var fn = new LinkedHashMap<String, Object>();
                     fn.put("name", full);
@@ -114,10 +144,13 @@ public class McpUpstreamService {
                     tools.add(new AiDtos.Tool("function", fn));
                 }
             } catch (Exception e) {
+                // v1.33：单个上游拉不到工具只影响它自己，失败原因留给试连接口展示给用户——
+                // 以前只写日志，用户在 App 里只能看到"0 个工具"，不知道是连不上还是没声明只读。
+                errors.put(up.getId(), e.toString());
                 log.warn("mcp upstream {} tools/list failed: {}", up.getName(), e.toString());
             }
         }
-        return new Catalog(tools, byName);
+        return new Catalog(tools, byName, errors, tripped);
     }
 
     public String call(UpTool tool, Map<String, Object> args) {

@@ -72,6 +72,23 @@ interface TxDao {
     @Query("SELECT * FROM txs WHERE dirty = 1")
     suspend fun listDirty(): List<TxEntity>
 
+    /**
+     * v1.33：预消费提示要标「含 N 笔未同步账单」。
+     * 只需要计数，不能复用 listDirty() 把整行都读出来——记账弹层每次打开都查一次，
+     * 账单上万时整表映射成对象的代价远大于一个 COUNT。
+     */
+    @Query("SELECT COUNT(*) FROM txs WHERE dirty = 1")
+    suspend fun countDirty(): Int
+
+    /**
+     * v1.33：预消费提示用——只数**还会出现在账本里**的未同步行。
+     *
+     * 软删墓碑也是 dirty=1（删除要同步给云端），但它已经不是"账单"，算进"含 N 笔未同步账单"
+     * 会让用户看到一笔根本不存在的账单。所以这里显式排除 deleted=1。
+     */
+    @Query("SELECT COUNT(*) FROM txs WHERE dirty = 1 AND deleted = 0")
+    suspend fun countDirtyActive(): Int
+
     @Query("UPDATE txs SET dirty = 0 WHERE id IN (:ids)")
     suspend fun clearDirty(ids: List<String>)
 

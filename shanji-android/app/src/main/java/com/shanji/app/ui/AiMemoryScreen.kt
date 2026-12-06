@@ -99,6 +99,12 @@ fun AiMemoryScreen(onBack: () -> Unit) {
     var toolHealth by remember { mutableStateOf<List<com.shanji.app.data.ToolHealth.Stat>>(emptyList()) }
     // 开关状态存在 SharedPreferences 里，不在 Compose 状态树中；用版本号强制行重组
     var healthRevision by remember { mutableStateOf(0) }
+    // v1.33：外部 MCP 工具健康度（服务端熔断，客户端只读展示 + 恢复）
+    var externalHealth by remember {
+        mutableStateOf<com.shanji.app.data.ToolHealth.ExternalHealth?>(null)
+    }
+    /** 正在恢复的外部工具名（按钮置灰用，避免连点） */
+    var resetting by remember { mutableStateOf<String?>(null) }
 
     // v1.22：AI 权限分级（auto/suggest/preview/disabled），默认 suggest（每次确认）
     var permPolicy by remember {
@@ -118,6 +124,8 @@ fun AiMemoryScreen(onBack: () -> Unit) {
         // 进页面时先跑一次自动评估：样本够、采纳率低的工具直接关掉（模型下一轮就看不到）
         com.shanji.app.data.ToolHealth.refresh(context)
         toolHealth = com.shanji.app.data.ToolHealth.stats(context)
+        // v1.33：外部工具健康度要联网问服务端（客户端看不到外部工具的调用），失败保持 null 不显示
+        externalHealth = com.shanji.app.data.ToolHealth.external(context)
     }
 
     // v1.22 Agent 待办：所有 userDecision = pending 的工具调用（跨会话，不再只是对话里的逐笔弹窗）
@@ -128,6 +136,7 @@ fun AiMemoryScreen(onBack: () -> Unit) {
         scope.launch {
             com.shanji.app.data.ToolHealth.refresh(context)
             toolHealth = com.shanji.app.data.ToolHealth.stats(context)
+            externalHealth = com.shanji.app.data.ToolHealth.external(context)
             healthRevision++ // prefs 变化不在 state 里，必须显式触发
         }
     }
@@ -375,9 +384,11 @@ fun AiMemoryScreen(onBack: () -> Unit) {
         item { SectionTitle("工具健康度") }
         item {
             Text(
-                "按采纳率（同意 ÷ 已决定）自动关工具：样本 ≥ ${com.shanji.app.data.ToolHealth.MIN_SAMPLE} 且 " +
-                    "采纳率 < ${com.shanji.app.data.ToolHealth.THRESHOLD}% 时，模型下一轮将看不到该工具。" +
-                    "关闭只影响之后的新请求，不会改已发生的账。",
+                "按采纳率（同意 ÷ 已决定）自动开合：样本 ≥ ${com.shanji.app.data.ToolHealth.MIN_SAMPLE} 且 " +
+                    "采纳率 < ${com.shanji.app.data.ToolHealth.THRESHOLD}% → 下一轮不再下发给模型；" +
+                    "关闭之后的新样本 ≥ ${com.shanji.app.data.ToolHealth.RESTORE_SAMPLE} 次且采纳率回升到 " +
+                    "${com.shanji.app.data.ToolHealth.RESTORE_THRESHOLD}% → 自动重新打开（两个方向都只看新样本，" +
+                    "所以不会来回抖）。手动关闭的永不自动开。",
                 fontSize = 11.sp, lineHeight = 16.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 6.dp)
@@ -389,6 +400,10 @@ fun AiMemoryScreen(onBack: () -> Unit) {
             }
             val auto = remember(s, healthRevision) {
                 com.shanji.app.data.ToolHealth.isAutoDisabled(context, s.name)
+            }
+            // 手动恢复后处于观察期（还没回归自动评估）
+            val observing = remember(s, healthRevision, disabled) {
+                !disabled && com.shanji.app.data.ToolHealth.restoredAt(context, s.name) > 0
             }
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -409,6 +424,12 @@ fun AiMemoryScreen(onBack: () -> Unit) {
                             if (auto) "已按采纳率自动关闭" else "已手动关闭",
                             fontSize = 11.sp, color = Red
                         )
+                    } else if (observing) {
+                        // 手动恢复不是永久放行：观察期合格后回归自动评估（v1.33）
+                        Text(
+                            "观察期：再 ${com.shanji.app.data.ToolHealth.RESTORE_SAMPLE} 次决定合格即回归自动评估",
+                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
                 TextButton(onClick = {
@@ -416,6 +437,75 @@ fun AiMemoryScreen(onBack: () -> Unit) {
                     reloadHealth()
                 }) {
                     Text(if (disabled) "恢复" else "关闭", fontSize = 12.sp)
+                }
+            }
+        }
+
+        // v1.33：外部 MCP 工具的健康度。外部工具在服务端执行（客户端看不到调用），
+        // 所以"采纳率"不适用——用成功率熔断，这里只负责展示与手动恢复。
+        item { SectionTitle("外部 MCP 工具") }
+        item {
+            val win = externalHealth?.windowDays ?: 30
+            val minCalls = externalHealth?.minCalls ?: 5
+            val minRate = externalHealth?.minRate ?: 60
+            Text(
+                "外部工具由服务端自动执行，没有「同意/拒绝」这一拍，因此按成功率熔断：" +
+                    "近 $win 天调用 ≥ $minCalls 次且成功率 < $minRate% 时，服务端不再把它下发给模型。" +
+                    "恢复后会从当前时间重新统计。",
+                fontSize = 11.sp, lineHeight = 16.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 6.dp)
+            )
+        }
+        val extTools = externalHealth?.tools.orEmpty()
+        if (extTools.isEmpty()) {
+            item {
+                Text(
+                    "还没有可统计的外部工具：先在「MCP 接入」里登记外部服务，且该服务的工具要声明只读" +
+                        "（readOnlyHint）或把上游标为只读，才会交给 AI 调用。",
+                    fontSize = 11.sp, lineHeight = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+            }
+        } else {
+            items(extTools) { t ->
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        // 工具名是 mcp_<上游6位>_<原名>，原文展示便于和 MCP 管理页对上
+                        Text(t.name, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            if (t.calls == 0) "还没有调用" else "成功率 ${t.rate}%（${t.ok}/${t.calls} 次成功）",
+                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (t.tripped) {
+                            Text("已熔断 · 成功率过低，当前不再下发给模型", fontSize = 11.sp, color = Red)
+                        } else if (t.calls >= 0 && t.resetAt > 0) {
+                            Text("已恢复 · 从恢复时刻重新统计", fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (t.tripped) {
+                        TextButton(
+                            enabled = resetting == null,
+                            onClick = {
+                                resetting = t.name
+                                scope.launch {
+                                    val ok = com.shanji.app.data.ToolHealth.resetExternal(context, t.name)
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        if (ok) "已恢复该外部工具" else "恢复失败，检查登录与网络",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                    reloadHealth()
+                                    resetting = null
+                                }
+                            }
+                        ) { Text(if (resetting == t.name) "恢复中…" else "恢复", fontSize = 12.sp) }
+                    }
                 }
             }
         }

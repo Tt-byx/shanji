@@ -42,6 +42,25 @@ public class McpTools {
 
     public record ToolDef(String name, String title, String description, Map<String, Object> inputSchema) {}
 
+    /**
+     * v1.33：哪些工具是只读的（MCP 标准 {@code annotations.readOnlyHint}）。
+     *
+     * <p>为什么要声明：客户端（包括闪记自己作为 MCP client 时）无法从工具名推断会不会写账本，
+     * 而上游粒度的"只读"又太粗——一个上游里读写混合是常态。按标准把 per-tool 只读声明出来，
+     * 客户端才敢只下发读工具，写工具继续留给人工确认。
+     *
+     * <p>用白名单而不是黑名单：以后新增工具默认按"可写"对待，漏声明只会更保守，
+     * 不会因为忘记登记而把写权限放开。
+     */
+    private static final java.util.Set<String> READ_ONLY_TOOLS = java.util.Set.of(
+        "query_transactions", "spending_trend", "monthly_summary",
+        "list_accounts", "list_budgets", "list_fixed_expenses");
+
+    /** 给 tools/list 用：这个工具是不是只读（不在这份白名单里的一律按可写处理） */
+    public boolean isReadOnly(String name) {
+        return READ_ONLY_TOOLS.contains(name);
+    }
+
     private static Map<String, Object> schema(String type, Map<String, Object> props, List<String> required) {
         var m = new LinkedHashMap<String, Object>();
         m.put("type", type);

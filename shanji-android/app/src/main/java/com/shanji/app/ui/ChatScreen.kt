@@ -1375,16 +1375,23 @@ fun ChatScreen(
                 ChatStore.buildMemory(ctx, cid)
             }
             android.util.Log.d("SHANJI", "send: memory 构建完成 msgs=${mem.size}")
-            // v1.32 P2：每轮发送前评估一次工具健康度（样本够且采纳率 <70% → 自动关），
-            // 关掉的工具不再发给模型；只在真有关闭动作时提示一次，避免每轮都打扰。
-            val newlyDisabled = withContext(Dispatchers.IO) {
+            // v1.33：每轮发送前评估一次工具健康度——低采纳自动关，回升自动恢复（阈值 70/75 迟滞）。
+            // 只在真有开关动作时提示一次，避免每轮都打扰；观察期结束不打扰（那是后台过渡）。
+            val health = withContext(Dispatchers.IO) {
                 com.shanji.app.data.ToolHealth.refresh(ctx)
             }
-            if (newlyDisabled.isNotEmpty()) {
+            if (health.hasNews) {
+                val news = buildList {
+                    if (health.newlyDisabled.isNotEmpty()) {
+                        add("已按采纳率自动关闭：" + health.newlyDisabled.joinToString("、"))
+                    }
+                    if (health.restored.isNotEmpty()) {
+                        add("已自动恢复：" + health.restored.joinToString("、") + "（采纳率回升）")
+                    }
+                }
                 android.widget.Toast.makeText(
                     ctx,
-                    "已按采纳率自动关闭：" + newlyDisabled.joinToString("、") +
-                        "（可在 AI 助手 → 工具健康度里恢复）",
+                    news.joinToString("；") + "（可在 AI 助手 → 工具健康度里查看）",
                     android.widget.Toast.LENGTH_LONG
                 ).show()
             }
