@@ -54,11 +54,16 @@ interface ReconcileDao {
 
     /**
      * 待复核历史可能越积越多，一次全读会把内存和首帧拖垮。
-     * 分页查询让列表每次只取一页，offset 由调用方按已加载条数传入；
-     * 排序键 at 有索引，LIMIT/OFFSET 不需要额外排序开销。
+     *
+     * v1.34 深翻页优化：原来的 LIMIT/OFFSET 在 offset 很大时要先扫过前面所有行，
+     * 数据量上来后越翻越慢；现在用 `(at,id)` 键集游标——只取"排在游标之后"的行，
+     * 每页代价恒定。id 是自增主键，at 相同时靠 id 保证顺序稳定、不重不漏。
      */
-    @Query("SELECT * FROM reconcile WHERE status = :status ORDER BY at DESC LIMIT :limit OFFSET :offset")
-    suspend fun byStatusPage(status: String, limit: Int, offset: Int): List<ReconcileEntity>
+    @Query(
+        "SELECT * FROM reconcile WHERE status = :status AND (at < :at OR (at = :at AND id < :id)) " +
+            "ORDER BY at DESC, id DESC LIMIT :limit"
+    )
+    suspend fun byStatusBefore(status: String, at: Long, id: Long, limit: Int): List<ReconcileEntity>
 
     /** 队列真实总数：分页后界面上的「N 条」和「还有多少」不能只靠当前列表长度猜。 */
     @Query("SELECT COUNT(*) FROM reconcile WHERE status = :status")

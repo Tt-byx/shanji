@@ -241,7 +241,15 @@ object ToolHealth {
         val rate: Int,
         val tripped: Boolean,
         val resetAt: Long,
-        val lastAt: Long
+        val lastAt: Long,
+        /** v1.34：连续熔断次数（自上次手动恢复算起） */
+        val tripCount: Int = 0,
+        val trippedAt: Long = 0,
+        /** 预计自动重试的时刻；0 = 未熔断 */
+        val autoRestoreAt: Long = 0,
+        /** 本次拉取刚好触发了自动恢复（只在该次响应为 true） */
+        val autoRestored: Boolean = false,
+        val tripReason: String = ""
     )
 
     /** 外部工具健康度（含窗口口径，UI 用来说明"近 N 天、低于多少熔断"） */
@@ -262,7 +270,10 @@ object ToolHealth {
             tools = data?.tools.orEmpty().map {
                 ExternalStat(
                     name = it.name, calls = it.calls, ok = it.ok, error = it.error,
-                    rate = it.rate, tripped = it.tripped, resetAt = it.resetAt, lastAt = it.lastAt
+                    rate = it.rate, tripped = it.tripped, resetAt = it.resetAt, lastAt = it.lastAt,
+                    tripCount = it.tripCount, trippedAt = it.trippedAt,
+                    autoRestoreAt = it.autoRestoreAt, autoRestored = it.autoRestored,
+                    tripReason = it.tripReason
                 )
             }
         )

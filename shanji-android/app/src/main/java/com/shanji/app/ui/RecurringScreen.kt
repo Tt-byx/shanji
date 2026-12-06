@@ -120,6 +120,9 @@ fun RecurringScreen(onBack: () -> Unit) {
             Text("固定支出", fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
 
+        // v1.34：固定支出/订阅改过但还没同步时，先标明数字口径
+        PendingSyncHint(PendingSyncKind.FIXED)
+
         // v1.26 订阅体检：年费 / 疑似不用 / 涨价（纯本地规则；只给结论，不代劳取消）
         run {
             val insights = com.shanji.app.data.SubscriptionCheck.all(rules, AppStore.store.txs)

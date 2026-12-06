@@ -158,7 +158,13 @@ data class AiExternalToolHealth(
     val rate: Int = 100,
     val tripped: Boolean = false,
     val resetAt: Long = 0,
-    val lastAt: Long = 0
+    val lastAt: Long = 0,
+    // v1.34 熔断自动恢复：连续熔断次数、预计自动重试时刻、本次拉取是否刚发生自动恢复
+    val tripCount: Int = 0,
+    val trippedAt: Long = 0,
+    val autoRestoreAt: Long = 0,
+    val autoRestored: Boolean = false,
+    val tripReason: String = ""
 )
 
 @Serializable

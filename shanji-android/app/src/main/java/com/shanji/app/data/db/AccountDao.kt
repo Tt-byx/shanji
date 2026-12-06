@@ -23,6 +23,13 @@ interface AccountDao {
     @Query("SELECT COUNT(*) FROM accounts WHERE deleted = 0")
     suspend fun count(): Int
 
+    /**
+     * v1.34 未同步账户数：上次成功同步之后本地又改过的活跃行。
+     * updatedAt 与 lastSyncAt 都走 SyncClock 的同一时基，所以可以直接比大小。
+     */
+    @Query("SELECT COUNT(*) FROM accounts WHERE deleted = 0 AND updatedAt > :since")
+    suspend fun countUnsyncedSince(since: Long): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(list: List<AccountEntity>)
 

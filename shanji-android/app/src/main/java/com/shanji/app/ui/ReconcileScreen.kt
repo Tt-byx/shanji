@@ -89,18 +89,24 @@ fun ReconcileScreen(onBack: () -> Unit) {
     var pendingTotal by remember { mutableStateOf(0) }
     var loadedCount by remember { mutableStateOf(0) }
     var pendingLoading by remember { mutableStateOf(false) }
+    // v1.34 键集游标：上一页最后一条的 (at,id)，下一页从它之后取；初始 MAX_VALUE = 从最新一条开始
+    var cursorAt by remember { mutableStateOf(Long.MAX_VALUE) }
+    var cursorId by remember { mutableStateOf(Long.MAX_VALUE) }
     // 批量动作：true=全部补差额，false=全部标记已知，null=关闭
     var batchAccept by remember { mutableStateOf<Boolean?>(null) }
     // 账单版本：写完 adjust 后账面余额要立刻跟着变
     val txVersion = AppStore.version.value
 
     /**
-     * 重新加载待复核列表（分页版）。
+     * 重新加载待复核列表（键集分页版，v1.34）。
      *
      * 为什么要保留原进度：用户可能已经手动点过「加载更多」，复核一条就缩回第一页会很突兀；
-     * 目标条数取 max(PAGE, 已加载条数) 且不超过真实总数，从第 0 页按 offset 逐页回填，最后按 id 去重。
+     * 目标条数取 max(PAGE, 已加载条数) 且不超过真实总数，从最新一条按 (at,id) 游标逐页回填。
      * 若处理完一轮后当前列表清空、但 pendingTotal 仍 > 0（说明后面还有历史），
      * 自动补拉第 0 页，让下一批直接顶上来——不能让用户面对空列表干等。
+     *
+     * 用游标而不是 OFFSET：offset 越大数据库越要先数过前面所有行，历史积压后"加载更多"会越来越慢；
+     * 游标每页只扫 LIMIT 行，翻到多深都是同一量级。
      */
     suspend fun reloadPendingList() {
         val dao = AppDatabase.getInstance(ctx).reconcileDao()
@@ -109,28 +115,37 @@ fun ReconcileScreen(onBack: () -> Unit) {
         }
         val target = maxOf(PAGE, loadedCount).coerceAtMost(pendingTotal)
         val loaded = mutableListOf<ReconcileEntity>()
-        var offset = 0
-        while (offset < target) {
+        var pageAt = Long.MAX_VALUE
+        var pageId = Long.MAX_VALUE
+        while (loaded.size < target) {
             val page = withContext(Dispatchers.IO) {
-                runCatching { dao.byStatusPage("pending", PAGE, offset) }.getOrDefault(emptyList())
+                runCatching { dao.byStatusBefore("pending", pageAt, pageId, PAGE) }.getOrDefault(emptyList())
             }
             if (page.isEmpty()) break
             loaded += page
-            offset += page.size
+            val last = page.last()
+            pageAt = last.at
+            pageId = last.id
         }
         pendingList = loaded.distinctBy { it.id }
         loadedCount = pendingList.size
+        cursorAt = pageAt
+        cursorId = pageId
         if (pendingList.isEmpty() && pendingTotal > 0) {
             val page = withContext(Dispatchers.IO) {
-                runCatching { dao.byStatusPage("pending", PAGE, 0) }.getOrDefault(emptyList())
+                runCatching { dao.byStatusBefore("pending", Long.MAX_VALUE, Long.MAX_VALUE, PAGE) }
+                    .getOrDefault(emptyList())
             }
             pendingList = page
             loadedCount = page.size
+            val last = page.lastOrNull()
+            cursorAt = last?.at ?: Long.MAX_VALUE
+            cursorId = last?.id ?: Long.MAX_VALUE
         }
     }
 
     /**
-     * 「加载更多」按钮：offset 用当前已加载条数，追加后按 id 去重。
+     * 「加载更多」按钮：从上一页最后一条的 (at,id) 之后继续取。
      * pendingLoading 防连点——同一页点两次虽然去重能挡住重复展示，但会白跑两次 IO。
      */
     fun loadMorePending() {
@@ -139,12 +154,16 @@ fun ReconcileScreen(onBack: () -> Unit) {
         scope.launch {
             try {
                 val dao = AppDatabase.getInstance(ctx).reconcileDao()
-                val offset = loadedCount
                 val page = withContext(Dispatchers.IO) {
-                    runCatching { dao.byStatusPage("pending", PAGE, offset) }.getOrDefault(emptyList())
+                    runCatching { dao.byStatusBefore("pending", cursorAt, cursorId, PAGE) }
+                        .getOrDefault(emptyList())
                 }
                 pendingList = (pendingList + page).distinctBy { it.id }
                 loadedCount = pendingList.size
+                page.lastOrNull()?.let { last ->
+                    cursorAt = last.at
+                    cursorId = last.id
+                }
                 // 翻页期间队列可能被别处写入改变，顺手校准总数，按钮上的「还有 X 条」才不说谎
                 pendingTotal = withContext(Dispatchers.IO) {
                     runCatching { dao.countByStatus("pending") }.getOrDefault(pendingTotal)
@@ -452,6 +471,21 @@ fun ReconcileScreen(onBack: () -> Unit) {
                 "已显示 $loadedCount / $pendingTotal",
                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            // v1.34：加载更多放在进度下面而不是 20 张卡片之后。
+            // 列表长时用户要滑很久才看得到入口，深翻页等于没有入口；按钮紧跟进度，第一屏就能点。
+            if (loadedCount < pendingTotal) {
+                TextButton(
+                    onClick = { loadMorePending() },
+                    enabled = !pendingLoading,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        if (pendingLoading) "加载中…"
+                        else "加载更多（还有 ${pendingTotal - loadedCount} 条）",
+                        fontSize = 13.sp
+                    )
+                }
+            }
             Spacer(Modifier.height(4.dp))
             Text(
                 "解释不了的差额留在这里，你可以补一笔 adjust 把它对齐，或标记为已知。差额绝不悄悄改账。",
@@ -487,20 +521,7 @@ fun ReconcileScreen(onBack: () -> Unit) {
                     }
                 }
             }
-            // 列表底部：还有没加载的历史时给明确入口，点一次只追加一页，不重复拉已加载部分
-            if (loadedCount < pendingTotal) {
-                TextButton(
-                    onClick = { loadMorePending() },
-                    enabled = !pendingLoading,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        if (pendingLoading) "加载中…"
-                        else "加载更多（还有 ${pendingTotal - loadedCount} 条）",
-                        fontSize = 13.sp
-                    )
-                }
-            }
+            // 列表底部不再放「加载更多」：入口已上移到进度行下方，避免长列表底部既难找又容易被裁掉
         }
 
         // 最近对账记录

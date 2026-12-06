@@ -66,6 +66,34 @@ data class PendingSubscribeConfirm(
 )
 
 /**
+ * v1.34：AI 改账待确认项（原先是 ChatScreen 里的内存对象）。
+ *
+ * [tx] 是进入待确认态时的整行快照，确认时仍按库里当前值叠加字段（见 ChatScreen 的字段级逻辑），
+ * 快照只用于展示与撤销时回填旧值。Tx 本身 @Serializable，所以整个队列可以直接进 SharedPreferences。
+ */
+@Serializable
+data class PendingTxPatch(
+    val tx: Tx,
+    val category: String? = null,
+    val amount: Double? = null,
+    val merchant: String? = null,
+    val callId: String = "",
+    val convId: String = "",
+    /** 同一笔的重复建议合并时，后来的 callId 也要一起回写审计 */
+    val extraCallIds: List<String> = emptyList(),
+    val at: Long = System.currentTimeMillis()
+)
+
+/** v1.34：AI 删账待确认项（落盘原因同 [PendingTxPatch]） */
+@Serializable
+data class PendingTxDelete(
+    val tx: Tx,
+    val callId: String = "",
+    val convId: String = "",
+    val at: Long = System.currentTimeMillis()
+)
+
+/**
  * 待确认项的投递箱：ChatScreen 投递、MainActivity/ChatScreen 渲染弹层。
  *
  * 用全局 Compose 状态而不是把状态挂在页面上：弹层必须在"看得见"的地方组合，
@@ -78,9 +106,14 @@ object PendingConfirm {
 
     val budgets = mutableStateListOf<PendingBudgetConfirm>()
     val subscribes = mutableStateListOf<PendingSubscribeConfirm>()
+    /** v1.34：改账/删账队列也放进全局投递箱，切页/切会话/杀进程都不丢 */
+    val txUpdates = mutableStateListOf<PendingTxPatch>()
+    val txDeletes = mutableStateListOf<PendingTxDelete>()
 
     private const val PREFS = "shanji_pending_confirm"
     private const val KEY = "items_v1"
+    /** 超过 24 小时的待确认项不再弹：用户早忘了当时在聊什么，弹出来只会更困惑 */
+    private const val MAX_AGE_MS = 24 * 3600_000L
 
     private var appContext: Context? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -89,7 +122,10 @@ object PendingConfirm {
     @Serializable
     private data class Box(
         val budgets: List<PendingBudgetConfirm> = emptyList(),
-        val subscribes: List<PendingSubscribeConfirm> = emptyList()
+        val subscribes: List<PendingSubscribeConfirm> = emptyList(),
+        // 新字段必须有默认值：老版本 App 落下的 JSON 里没有这两个键，反序列化不能因此失败
+        val txUpdates: List<PendingTxPatch> = emptyList(),
+        val txDeletes: List<PendingTxDelete> = emptyList()
     )
 
     fun init(context: Context) {
@@ -100,19 +136,32 @@ object PendingConfirm {
     /** 启动时恢复（幂等：重复 init 不重复加） */
     private fun load() {
         val ctx = appContext ?: return
-        if (budgets.isNotEmpty() || subscribes.isNotEmpty()) return
+        if (budgets.isNotEmpty() || subscribes.isNotEmpty() ||
+            txUpdates.isNotEmpty() || txDeletes.isNotEmpty()
+        ) return
         val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null) ?: return
         val box = runCatching { json.decodeFromString<Box>(raw) }.getOrNull() ?: return
-        // 超过 24 小时的陈年待确认项不再弹：用户早忘了当时在聊什么，弹出来只会更困惑
         val now = System.currentTimeMillis()
-        budgets.addAll(box.budgets.filter { now - it.at < 24 * 3600_000L })
-        subscribes.addAll(box.subscribes.filter { now - it.at < 24 * 3600_000L })
+        fun fresh(at: Long) = now - at < MAX_AGE_MS
+        // 过期项直接丢弃前先把对应审计结掉：否则审计会永远停在 pending，待办角标常亮
+        box.budgets.filterNot { fresh(it.at) }.forEach { settle(it.callId, "rejected") }
+        box.subscribes.filterNot { fresh(it.at) }.forEach { settle(it.callId, "rejected") }
+        box.txUpdates.filterNot { fresh(it.at) }.forEach { p ->
+            (listOf(p.callId) + p.extraCallIds).forEach { settle(it, "rejected") }
+        }
+        box.txDeletes.filterNot { fresh(it.at) }.forEach { settle(it.callId, "rejected") }
+        budgets.addAll(box.budgets.filter { fresh(it.at) })
+        subscribes.addAll(box.subscribes.filter { fresh(it.at) })
+        txUpdates.addAll(box.txUpdates.filter { fresh(it.at) })
+        txDeletes.addAll(box.txDeletes.filter { fresh(it.at) })
     }
 
     private fun persist() {
         val ctx = appContext ?: return
         runCatching {
-            val raw = json.encodeToString(Box(budgets.toList(), subscribes.toList()))
+            val raw = json.encodeToString(
+                Box(budgets.toList(), subscribes.toList(), txUpdates.toList(), txDeletes.toList())
+            )
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, raw).apply()
         }
     }
@@ -147,6 +196,46 @@ object PendingConfirm {
 
     fun dropSubscribe(s: PendingSubscribeConfirm) {
         subscribes.removeAll { it.callId == s.callId && it.at == s.at && it.convId == s.convId }
+        persist()
+    }
+
+    /* ---------------- 改账 / 删账 ---------------- */
+
+    /**
+     * 投递一条改账建议；同一笔、同会话、同目标字段的重复建议合并到队首那条。
+     *
+     * @return true = 合并进了已有项（调用方据此把审计写成"已合并"而不是再记一条 new）
+     */
+    fun addTxUpdate(p: PendingTxPatch): Boolean {
+        val idx = txUpdates.indexOfFirst {
+            it.tx.id == p.tx.id && it.convId == p.convId &&
+                it.category == p.category && it.amount == p.amount && it.merchant == p.merchant
+        }
+        if (idx >= 0) {
+            val e = txUpdates[idx]
+            txUpdates[idx] = e.copy(
+                extraCallIds = (e.extraCallIds + p.callId).filter { it.isNotBlank() }.distinct()
+            )
+            persist()
+            return true
+        }
+        txUpdates.add(p)
+        persist()
+        return false
+    }
+
+    fun dropTxUpdates(items: List<PendingTxPatch>) {
+        txUpdates.removeAll(items.toSet())
+        persist()
+    }
+
+    fun addTxDelete(d: PendingTxDelete) {
+        txDeletes.add(d)
+        persist()
+    }
+
+    fun dropTxDeletes(items: List<PendingTxDelete>) {
+        txDeletes.removeAll(items.toSet())
         persist()
     }
 

@@ -451,7 +451,7 @@ fun AiMemoryScreen(onBack: () -> Unit) {
             Text(
                 "外部工具由服务端自动执行，没有「同意/拒绝」这一拍，因此按成功率熔断：" +
                     "近 $win 天调用 ≥ $minCalls 次且成功率 < $minRate% 时，服务端不再把它下发给模型。" +
-                    "恢复后会从当前时间重新统计。",
+                    "熔断后按 1/2/4/8/16/24 小时冷却自动重试，也可手动恢复；恢复后从当前时间重新统计。",
                 fontSize = 11.sp, lineHeight = 16.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 6.dp)
@@ -482,7 +482,23 @@ fun AiMemoryScreen(onBack: () -> Unit) {
                             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (t.tripped) {
-                            Text("已熔断 · 成功率过低，当前不再下发给模型", fontSize = 11.sp, color = Red)
+                            val retry = if (t.autoRestoreAt > 0) {
+                                " · 将于 " + java.time.Instant.ofEpochMilli(t.autoRestoreAt)
+                                    .atZone(java.time.ZoneId.systemDefault())
+                                    .format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm")) +
+                                    " 自动重试"
+                            } else ""
+                            Text("已熔断 · 成功率过低，当前不再下发给模型$retry", fontSize = 11.sp, color = Red)
+                            if (t.tripCount > 1) {
+                                Text(
+                                    "连续第 ${t.tripCount} 次熔断：重试间隔逐次拉长，最长 24 小时",
+                                    fontSize = 10.sp, lineHeight = 14.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else if (t.autoRestored) {
+                            Text("已自动恢复 · 从此刻重新统计（冷却期结束）", fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else if (t.calls >= 0 && t.resetAt > 0) {
                             Text("已恢复 · 从恢复时刻重新统计", fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)

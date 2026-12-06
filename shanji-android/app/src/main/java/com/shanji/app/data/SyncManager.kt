@@ -18,6 +18,21 @@ import kotlinx.coroutines.yield
 data class SyncReport(val pushed: Int, val pulled: Int)
 
 /**
+ * v1.34：本地尚未同步到云端的各类数据笔数。
+ *
+ * 账单看 dirty 位；账户/预算/固定支出每次同步都全量推，没有 dirty 位，
+ * 所以统一用「本地 updatedAt > 上次成功同步水位」判断——两者都走 SyncClock 同一时基。
+ */
+data class PendingSync(
+    val txs: Int = 0,
+    val accounts: Int = 0,
+    val budgets: Int = 0,
+    val fixeds: Int = 0
+) {
+    val total: Int get() = txs + accounts + budgets + fixeds
+}
+
+/**
  * 登录 + 云同步：
  * 同步顺序固定 push(dirty 行 + 账户 + 预算) → pull(since=lastSyncAt) → LWW 合并 → dirty 清零。
  * 合并规则：远端 updatedAt 严格大于本地才覆盖（本地更新则保留）。
@@ -46,6 +61,17 @@ object SyncManager {
 
     /** 同步互斥：自动同步与「立即同步」按钮可能撞在同一刻，并发同步会互相踩水位/脏标记 */
     private val syncLock = Mutex()
+
+    /**
+     * v1.34：同步/登出后让「未同步提示」重新取数。
+     * 账户/预算/固定支出的行本身没变（只是水位变了），Room 的 Flow 不会重新发射，
+     * 所以需要一个显式的版本号让 UI 的 LaunchedEffect 重算。
+     */
+    val revision = androidx.compose.runtime.mutableStateOf(0)
+
+    private fun bumpRevision() {
+        revision.value = revision.value + 1
+    }
 
     /** autoSync 的静默执行作用域（失败只写日志，不惊动用户） */
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -136,6 +162,26 @@ object SyncManager {
         }.getOrDefault(0)
     }
 
+    /**
+     * v1.34：账户/预算/固定支出的未同步笔数（已登录才统计，口径见 [PendingSync]）。
+     *
+     * 只数 deleted=0 的活跃行：软删墓碑已经不在界面上，算进去只会让提示数字虚高。
+     * 查询失败按 0 兜底——这是提示，不能影响页面主流程。
+     */
+    suspend fun pendingAll(context: Context): PendingSync = withContext(Dispatchers.IO) {
+        if (!isLoggedIn(context)) return@withContext PendingSync()
+        val since = lastSyncAt(context)
+        runCatching {
+            val db = AppDatabase.getInstance(context)
+            PendingSync(
+                txs = db.txDao().countDirtyActive(),
+                accounts = db.accountDao().countUnsyncedSince(since),
+                budgets = db.budgetDao().countUnsyncedSince(since),
+                fixeds = db.recurringDao().countUnsyncedSince(since)
+            )
+        }.getOrDefault(PendingSync())
+    }
+
     private fun saveSession(context: Context, token: String, username: String) {
         prefs(context).edit()
             .putString("token", token)
@@ -153,6 +199,8 @@ object SyncManager {
             .apply()
         // A15：上一个账号校准出的服务端时基不能带进下一个账号（不同后端实例/账号可能不同源）
         SyncClock.reset()
+        // 未同步提示随登录态消失/重现
+        bumpRevision()
     }
 
     /** 注册并登录；失败抛出的 message 已是人话（见 friendlyError） */
@@ -299,6 +347,8 @@ object SyncManager {
         if (dirty.isNotEmpty()) db.txDao().clearDirty(dirty.map { it.id })
 
         AppStore.notifyChanged()
+        // 水位变了但行没变，主动通知「未同步提示」重算（否则刚同步完还挂着旧数字）
+        bumpRevision()
         return SyncReport(dirty.size, pulledTxs)
     }
 

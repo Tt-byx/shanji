@@ -129,27 +129,12 @@ private data class ChatItem(
     val streaming: Boolean = false  // 生成中：尾部显示闪烁光标 ▍
 )
 
-/** tx_update 待确认（A-04/B-3）：目标账单 + 要改的字段（null = 不动该字段）；Tx 不可变，tx 即撤销时回写的旧值 */
-private data class TxPatch(
-    val tx: com.shanji.app.data.Tx,
-    val category: String?,
-    val amount: Double?,
-    val merchant: String?,
-    /** D3（v1.30）：模型给这次改动的 tool_call id —— 回写审计必须按它定位，不能按"最近一条 pending" */
-    val callId: String = "",
-    /** v1.31 #8：这条待确认属于哪个会话——切会话后 A 的改动不能在 B 弹出来并落库 */
-    val convId: String = "",
-    /** v1.31 #5：同一笔的重复建议并入一条时，把后来的 callId 也带上，确认/撤销时一起回写 */
-    val extraCallIds: List<String> = emptyList()
-)
-
-/** D2/D3（v1.30）：待确认的删账 + 它对应的 tool_call id（撤销/确认都要能回写审计） */
-private data class PendingDelete(
-    val tx: com.shanji.app.data.Tx,
-    val callId: String = "",
-    /** v1.31 #8：同 TxPatch，按会话隔离 */
-    val convId: String = ""
-)
+/**
+ * v1.34：改账/删账待确认项已迁到 [com.shanji.app.data.PendingConfirm] 并落 SharedPreferences，
+ * 这里保留短别名，页面内代码不用到处写全限定名。
+ */
+private typealias TxPatch = com.shanji.app.data.PendingTxPatch
+private typealias PendingDelete = com.shanji.app.data.PendingTxDelete
 
 
 /** DeepSeek 偶发把换行转成字面 &#10;（可能跨 chunk），显示/入库前统一还原 */
@@ -468,11 +453,11 @@ fun ChatScreen(
     // U3：删除会话/消息先确认，误触不再直接丢整段对话
     var confirmDelConv by remember { mutableStateOf<com.shanji.app.data.db.ConversationEntity?>(null) }
     var confirmDelMsg by remember { mutableStateOf<ChatItem?>(null) }
-    // A-04/B-3：AI 改账/删账必须先弹确认再落库（写操作不能只凭模型一句话执行）；
-    // Tx 是不可变 data class，进入待确认态时旧值已随对象留好，撤销直接回写。
-    // C-1：一次可能来多笔同类动作 —— 用队列逐笔确认（队首弹窗，确认/取消后 removeAt(0)，下一条自动接上）
-    val pendingTxUpdates = remember { mutableStateListOf<TxPatch>() }
-    val pendingTxDeletes = remember { mutableStateListOf<PendingDelete>() }
+    // A-04/B-3：AI 改账/删账必须先弹确认再落库（写操作不能只凭模型一句话执行）。
+    // v1.34：队列本身在 PendingConfirm（SharedPreferences 落盘），这里直接引用全局状态，
+    // 切 Tab 后 ChatScreen 被销毁重建、甚至进程被杀，待确认项都还在。
+    val pendingTxUpdates = com.shanji.app.data.PendingConfirm.txUpdates
+    val pendingTxDeletes = com.shanji.app.data.PendingConfirm.txDeletes
     // D5（v1.30）：预算确认项投递到全局投递箱，由 MainActivity 渲染弹层（这里渲染不出来）
     var renameText by remember { mutableStateOf("") }
     // 长按气泡 → 底部操作表（复制 / 删除）
@@ -1171,21 +1156,14 @@ fun ChatScreen(
                         } else {
                             // #5：完全相同的重复建议直接并入队首那条，不重复弹两层；
                             // 但两条 tool_call 的 id 都要留着，确认/撤销时一起回写审计。
-                            val dupIdx = pendingTxUpdates.indexOfFirst {
-                                it.tx.id == old.id && it.convId == cid &&
-                                    it.category == patch.category && it.amount == patch.amount &&
-                                    it.merchant == patch.merchant
-                            }
-                            if (dupIdx >= 0) {
-                                val e = pendingTxUpdates[dupIdx]
-                                pendingTxUpdates[dupIdx] = e.copy(extraCallIds = e.extraCallIds + upd.id)
+                            // v1.34：并入/入队与落盘由 PendingConfirm 统一负责。
+                            if (com.shanji.app.data.PendingConfirm.addTxUpdate(patch)) {
                                 audit(
                                     upd,
                                     "改账单 ${old.merchant}：与已有建议相同，已合并（等确认）",
                                     amt ?: 0.0, decision = "pending"
                                 )
                             } else {
-                                pendingTxUpdates.add(patch)
                                 audit(
                                     upd,
                                     "改账单 ${old.merchant}：分类=${catKey ?: "-"} 金额=${amt ?: "-"}（等确认）",
@@ -1226,7 +1204,7 @@ fun ChatScreen(
                         }
                     }
                 } else {
-                    pendingTxDeletes.add(PendingDelete(old, del.id, cid)) // 待确认：等用户点确认（不进 follow-up）
+                    com.shanji.app.data.PendingConfirm.addTxDelete(PendingDelete(old, del.id, cid)) // 待确认：等用户点确认（不进 follow-up）
                     audit(
                         del,
                         "删账单 ${old.merchant} ¥${fmtAmount(old.amount)}（等确认）",
@@ -1910,7 +1888,7 @@ fun ChatScreen(
         AlertDialog(
             onDismissRequest = {
                 patches.forEach { p -> (listOf(p.callId) + p.extraCallIds).forEach { settleAudit(it, "rejected") } }
-                pendingTxUpdates.removeAll(patches)
+                com.shanji.app.data.PendingConfirm.dropTxUpdates(patches)
             },
             title = {
                 Text(
@@ -1940,7 +1918,7 @@ fun ChatScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    pendingTxUpdates.removeAll(patches)
+                    com.shanji.app.data.PendingConfirm.dropTxUpdates(patches)
                     var remaining = patches.size
                     var ok = 0
                     var blocked = 0
@@ -2003,7 +1981,7 @@ fun ChatScreen(
             dismissButton = {
                 TextButton(onClick = {
                     patches.forEach { p -> (listOf(p.callId) + p.extraCallIds).forEach { settleAudit(it, "rejected") } }
-                    pendingTxUpdates.removeAll(patches)
+                    com.shanji.app.data.PendingConfirm.dropTxUpdates(patches)
                 }) { Text("取消") }
             }
         )
@@ -2018,7 +1996,7 @@ fun ChatScreen(
         AlertDialog(
             onDismissRequest = {
                 targets.forEach { settleAudit(it.callId, "rejected") }
-                pendingTxDeletes.removeAll(targets)
+                com.shanji.app.data.PendingConfirm.dropTxDeletes(targets)
             },
             title = {
                 Text(
@@ -2040,7 +2018,7 @@ fun ChatScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    pendingTxDeletes.removeAll(targets)
+                    com.shanji.app.data.PendingConfirm.dropTxDeletes(targets)
                     var remaining = targets.size
                     var ok = 0
                     var blocked = 0
@@ -2076,7 +2054,7 @@ fun ChatScreen(
             dismissButton = {
                 TextButton(onClick = {
                     targets.forEach { settleAudit(it.callId, "rejected") }
-                    pendingTxDeletes.removeAll(targets)
+                    com.shanji.app.data.PendingConfirm.dropTxDeletes(targets)
                 }) { Text("取消") }
             }
         )

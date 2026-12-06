@@ -19,6 +19,10 @@ interface BudgetDao {
     @Query("SELECT * FROM budgets")
     suspend fun listAllWithDeleted(): List<BudgetEntity>
 
+    /** v1.34 未同步预算项数（口径同 AccountDao.countUnsyncedSince） */
+    @Query("SELECT COUNT(*) FROM budgets WHERE deleted = 0 AND updatedAt > :since")
+    suspend fun countUnsyncedSince(since: Long): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(budget: BudgetEntity)
 

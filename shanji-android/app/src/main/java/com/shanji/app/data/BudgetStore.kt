@@ -41,6 +41,8 @@ class BudgetStore(context: Context) {
                 withContext(Dispatchers.Main) {
                     list.clear()
                     list.addAll(entities.map { it.toDomain() })
+                    // v1.34：预算改动后刷新「未同步预算」提示（预算卡也靠它重算）
+                    AppStore.version.value++
                 }
             }
         }

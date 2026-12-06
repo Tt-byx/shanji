@@ -6,6 +6,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 @Slf4j
 @RestControllerAdvice
@@ -42,6 +43,18 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> handleIntegrity(org.springframework.dao.DataIntegrityViolationException e) {
         log.warn("data integrity violation: {}", e.getMostSpecificCause().getMessage());
         return ResponseEntity.badRequest().body(ApiResponse.error(400, "有数据超出长度限制，改短一点再试"));
+    }
+
+    /**
+     * 没有匹配到任何接口/静态资源（Spring Boot 3.2+ 抛 {@link NoResourceFoundException}）。
+     *
+     * <p>典型场景：POST /api/ai/tool-health/ 漏了工具名，或路径拼错。这类请求本来就是 404，
+     * 但它是 Exception 的子类，不单独处理会被下面的兜底处理器当成 500，误导客户端与排障。
+     */
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNoResource(NoResourceFoundException e) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+            .body(ApiResponse.error(404, "接口不存在"));
     }
 
     @ExceptionHandler(Exception.class)

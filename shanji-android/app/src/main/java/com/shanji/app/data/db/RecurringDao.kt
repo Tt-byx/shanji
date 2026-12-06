@@ -27,6 +27,10 @@ interface RecurringDao {
     @Query("SELECT * FROM recurring")
     suspend fun listAllWithDeleted(): List<RecurringEntity>
 
+    /** v1.34 未同步固定支出项数（口径同 AccountDao.countUnsyncedSince） */
+    @Query("SELECT COUNT(*) FROM recurring WHERE deleted = 0 AND updatedAt > :since")
+    suspend fun countUnsyncedSince(since: Long): Int
+
     @Query("SELECT * FROM recurring WHERE id = :id")
     suspend fun get(id: String): RecurringEntity?
 

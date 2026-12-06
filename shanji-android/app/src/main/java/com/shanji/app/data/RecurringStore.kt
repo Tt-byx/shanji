@@ -68,6 +68,8 @@ class RecurringStore(context: Context) {
                 withContext(Dispatchers.Main) {
                     list.clear()
                     list.addAll(entities.map { it.toDomain() })
+                    // v1.34：固定支出改动后刷新「未同步固定支出」提示
+                    AppStore.version.value++
                 }
             }
         }
@@ -91,7 +93,7 @@ class RecurringStore(context: Context) {
                         category = s.category, accountId = s.accountId, dayOfMonth = s.dayOfMonth,
                         enabled = if (s.enabled) 1 else 0, lastRunDate = "",
                         cycle = s.cycle, dueMonth = s.dueMonth, autoRecord = 0,
-                        source = s.source, updatedAt = System.currentTimeMillis(), deleted = 0
+                        source = s.source, updatedAt = SyncClock.now(), deleted = 0
                     )
                 })
                 // G10：老版把 29~31 号压成了 28 号（数据不可还原），提示用户核对一次
@@ -139,7 +141,7 @@ class RecurringStore(context: Context) {
     /** 撤销恢复（A7）：以恢复前快照整体回滚——快照外的固定支出软删（墓碑供同步传播），快照内覆盖写回 */
     fun replaceAll(items: List<Recurring>) {
         scope.launch {
-            val now = System.currentTimeMillis()
+            val now = SyncClock.now()
             val entities = items.map { it.toEntity(now) }
             val keep = entities.mapTo(HashSet()) { it.id }
             dao.listAll().forEach { if (it.id !in keep) dao.softDelete(it.id, now) }
@@ -152,11 +154,11 @@ class RecurringStore(context: Context) {
     }
 
     fun remove(id: String) {
-        scope.launch { dao.softDelete(id, System.currentTimeMillis()) }
+        scope.launch { dao.softDelete(id, SyncClock.now()) }
     }
 
     fun markRun(id: String, date: String) {
-        scope.launch { dao.markRun(id, date, System.currentTimeMillis()) }
+        scope.launch { dao.markRun(id, date, SyncClock.now()) }
     }
 
     /** 直接读库（不依赖 Flow 加载时机），供调度器使用：只有 autoRecord=1 的规则才生成账单 */

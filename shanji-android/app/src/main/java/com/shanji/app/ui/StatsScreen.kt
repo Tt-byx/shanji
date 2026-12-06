@@ -412,6 +412,8 @@ fun StatsScreen(onCalendar: () -> Unit = {}, onReview: () -> Unit = {}) {
         // 本月预算卡（仅月视图）。A20 的按月快照 / 上月结转 / 可调提醒阈值都在 BudgetCard 里收口，
         // 本页只负责在月视图把它挂上去——预算只有一套口径，避免两处各算一遍。
         if (!isWeek) BudgetCard(ym)
+        // v1.34：预算改过但还没同步时，预算数字以本机为准
+        if (!isWeek) PendingSyncHint(PendingSyncKind.BUDGET)
 
         // v1.29 预消费拦截（调研 §三 机会 6）：超支预提醒 + 本月还能花多少。
         // 放在预算卡下面：预算卡讲"用了多少"，这张卡讲"还来不来得及"。

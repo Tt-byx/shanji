@@ -227,10 +227,15 @@ public class AiController {
     }
 
     /**
-     * 外部 MCP 工具健康度（v1.33）。
+     * 外部 MCP 工具健康度（v1.33，v1.34 增加自动恢复字段）。
      *
      * <p>外部工具是服务端自动执行的只读工具，用户没有「采纳/拒绝」动作，所以用成功率代替采纳率；
      * {@code rate} 是窗口内成功百分比，{@code tripped=true} 表示该工具已熔断、不再下发给模型。
+     *
+     * <p>自动恢复字段（v1.34，只增不改，老客户端可继续忽略）：
+     * {@code tripCount} 连续熔断次数、{@code trippedAt} 本次熔断时刻、
+     * {@code autoRestoreAt} 预计自动恢复时刻（未熔断为 0）、
+     * {@code autoRestored} 本次请求是否刚刚执行了自动恢复。
      * 未登录返回空 tools（与 tool-audit 一致：不是错误，只是没有可归属的用户）。
      */
     @GetMapping("/tool-health")
@@ -253,6 +258,12 @@ public class AiController {
                 row.put("tripped", h.tripped());
                 row.put("resetAt", h.resetAt());
                 row.put("lastAt", h.lastAt());
+                // v1.34：熔断原因与自动恢复信息；旧字段保持原样，老客户端可安全忽略新字段
+                row.put("tripReason", h.tripReason());
+                row.put("tripCount", h.tripCount());
+                row.put("trippedAt", h.trippedAt());
+                row.put("autoRestoreAt", h.autoRestoreAt());
+                row.put("autoRestored", h.autoRestored());
                 tools.add(row);
             }
         }

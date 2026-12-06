@@ -158,6 +158,9 @@ fun AccountsScreen(
             IosTextButton("对账") { onReconcile() }
         }
 
+        // v1.34：改过账户/余额但还没同步到云端时，先告诉用户数字口径
+        PendingSyncHint(PendingSyncKind.ACCOUNT)
+
         // 总览卡：总资产 / 总负债 / 净值（净值做视觉主体——它才是"我现在有多少钱"的答案）
         Card(
             shape = RoundedCornerShape(16.dp),

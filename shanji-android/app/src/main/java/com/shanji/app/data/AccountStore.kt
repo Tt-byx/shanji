@@ -34,6 +34,8 @@ class AccountStore(context: Context) {
                 withContext(Dispatchers.Main) {
                     list.clear()
                     list.addAll(entities.map { it.toDomain() })
+                    // v1.34：账户改动后让「未同步账户」提示与相关统计重新取数
+                    AppStore.version.value++
                 }
             }
         }
