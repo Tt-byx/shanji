@@ -49,14 +49,26 @@ object AiTools {
         """{"type":"function","function":{"name":"subscribe_scan","description":"识别并加入固定支出/订阅（会直接入库，用户可撤销）","parameters":{"type":"object","properties":{}}}}"""
     )
 
-    /** 懒解析一次，避免每个请求重复 parse */
-    val schema: List<JsonElement> by lazy { SCHEMA_RAW.map { Json.parseToJsonElement(it) } }
+    /** 懒解析一次（名字 + schema），避免每个请求重复 parse */
+    private val schemaPairs: List<Pair<String, JsonElement>> by lazy {
+        SCHEMA_RAW.map { raw ->
+            val el = Json.parseToJsonElement(raw)
+            val fn = ((el as JsonObject)["function"] as JsonObject)["name"] as JsonPrimitive
+            fn.content to el
+        }
+    }
 
     /** 是否走工具模式；改 false 即整体回退到 #ACT# 文本协议（服务端两条都支持） */
     private val TOOL_MODE = true
 
-    /** 请求要带的 tools；返回 null = 走老 #ACT# 协议 */
-    fun requestTools(): List<JsonElement>? = if (TOOL_MODE) schema else null
+    /**
+     * 请求要带的 tools；返回 null = 走老 #ACT# 协议。
+     *
+     * v1.32 P2：按 [disabled] 过滤——采纳率低的工具不再发给模型（真关，不是只做 UI 标注）。
+     * disabled 为空时行为与旧版完全一致。
+     */
+    fun requestTools(disabled: Set<String> = emptySet()): List<JsonElement>? =
+        if (TOOL_MODE) schemaPairs.filter { it.first !in disabled }.map { it.second } else null
 
     /**
      * 解析服务端 act 事件。两种形态统一成同一份动作列表：

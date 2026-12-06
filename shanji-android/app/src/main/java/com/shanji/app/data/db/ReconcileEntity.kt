@@ -58,6 +58,13 @@ interface ReconcileDao {
     @Query("SELECT COUNT(*) FROM reconcile WHERE status = 'pending'")
     suspend fun countPending(): Int
 
+    /** v1.32 P2：本月复核率 = 已处理 / 本月总条数 */
+    @Query("SELECT COUNT(*) FROM reconcile WHERE ym = :ym")
+    suspend fun countByYm(ym: String): Int
+
+    @Query("SELECT COUNT(*) FROM reconcile WHERE ym = :ym AND status = :status")
+    suspend fun countByYmStatus(ym: String, status: String): Int
+
     @Query("DELETE FROM reconcile")
     suspend fun clear()
 }

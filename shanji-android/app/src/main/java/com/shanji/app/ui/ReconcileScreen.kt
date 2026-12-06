@@ -15,6 +15,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -77,6 +78,11 @@ fun ReconcileScreen(onBack: () -> Unit) {
     // v1.30：差额复核队列——调研 §七 要求"解释不了的差额进复核队列"，
     // 之前只有 schema 没有状态机（pending 永不写入），这里把它做成真的队列。
     var pendingList by remember { mutableStateOf<List<ReconcileEntity>>(emptyList()) }
+    // v1.32 P2：本月复核率指标（已处理 / 本月总条数）
+    var monthTotal by remember { mutableStateOf(0) }
+    var monthDone by remember { mutableStateOf(0) }
+    // 批量动作：true=全部补差额，false=全部标记已知，null=关闭
+    var batchAccept by remember { mutableStateOf<Boolean?>(null) }
     // 账单版本：写完 adjust 后账面余额要立刻跟着变
     val txVersion = AppStore.version.value
 
@@ -89,52 +95,83 @@ fun ReconcileScreen(onBack: () -> Unit) {
             pendingList = withContext(Dispatchers.IO) {
                 runCatching { dao.byStatus("pending", 20) }.getOrDefault(emptyList())
             }
+            val ymNow = java.time.YearMonth.now().toString()
+            monthTotal = withContext(Dispatchers.IO) {
+                runCatching { dao.countByYm(ymNow) }.getOrDefault(0)
+            }
+            monthDone = withContext(Dispatchers.IO) {
+                runCatching {
+                    dao.countByYmStatus(ymNow, "accepted") + dao.countByYmStatus(ymNow, "ignored")
+                }.getOrDefault(0)
+            }
         }
     }
 
-    /** 复核一条 pending：补一笔 adjust 对齐，或标记已知 */
+    /**
+     * 复核一条 pending（挂起版）：补一笔 adjust 对齐，或标记已知。
+     * 返回 true = 状态真的写成功；false = 账户已删/月份已锁/写库失败，调用方必须保留 pending。
+     * v1.32 P2：抽成可等待的返回值，单条和批量才能共用同一套"不假成功"逻辑。
+     */
+    suspend fun resolveOne(rec: ReconcileEntity, accept: Boolean): Boolean {
+        if (accept) {
+            val acc = AppStore.accounts.list.firstOrNull { it.id == rec.accountId } ?: return false
+            // 等真实写入结果。月份已锁时 add 会被拦下，此时必须保留 pending
+            val ok = AppStore.store.addAndWait(
+                newTx(
+                    type = "adjust",
+                    amount = rec.diff,
+                    merchant = "对账差额",
+                    category = "other",
+                    note = "${acc.name} 对账差额",
+                    accountId = acc.id
+                )
+            )
+            if (!ok) return false
+        }
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                AppDatabase.getInstance(ctx).reconcileDao()
+                    .setStatus(rec.id, if (accept) "accepted" else "ignored") > 0
+            }.getOrDefault(false)
+        }
+    }
+
+    /** 复核一条 pending（UI 入口） */
     fun resolve(rec: ReconcileEntity, accept: Boolean) {
         scope.launch {
-            if (accept) {
-                val acc = AppStore.accounts.list.firstOrNull { it.id == rec.accountId }
-                if (acc == null) {
-                    // #7：账户被删了，差额没法落到任何账户 → 不能假装处理完了，保留待复核
-                    android.widget.Toast.makeText(
-                        ctx, "账户已删除，无法补差额；这条仍留在待复核", android.widget.Toast.LENGTH_LONG
-                    ).show()
-                    return@launch
-                }
-                // #7：等真实写入结果。月份已锁时 add 会被拦下，此时必须保留 pending
-                val ok = AppStore.store.addAndWait(
-                    newTx(
-                        type = "adjust",
-                        amount = rec.diff,
-                        merchant = "对账差额",
-                        category = "other",
-                        note = "${acc.name} 对账差额",
-                        accountId = acc.id
-                    )
-                )
-                if (!ok) {
-                    android.widget.Toast.makeText(
-                        ctx, "该月已结账，差额没有补上；这条仍留在待复核", android.widget.Toast.LENGTH_LONG
-                    ).show()
-                    reload()
-                    return@launch
-                }
+            val ok = resolveOne(rec, accept)
+            android.widget.Toast.makeText(
+                ctx,
+                when {
+                    ok && accept -> "已补一笔对账差额"
+                    ok -> "已标记为已知"
+                    accept -> "这条没补成：账户已删除或该月已结账，仍留在待复核"
+                    else -> "标记失败，仍留在待复核"
+                },
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+            reload()
+        }
+    }
+
+    /**
+     * v1.32 P2：批量复核。逐条走 [resolveOne]，失败的保留 pending 并计数——
+     * 批量不是"一键清空队列"，而是"能处理的都处理，处理不了的如实留下"。
+     */
+    fun resolveAll(accept: Boolean) {
+        val targets = pendingList.toList()
+        if (targets.isEmpty()) return
+        scope.launch {
+            var ok = 0
+            var failed = 0
+            for (rec in targets) {
+                if (resolveOne(rec, accept)) ok++ else failed++
             }
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    AppDatabase.getInstance(ctx).reconcileDao()
-                        .setStatus(rec.id, if (accept) "accepted" else "ignored")
-                }
-            }
-            withContext(Dispatchers.Main) {
-                android.widget.Toast.makeText(
-                    ctx, if (accept) "已补一笔对账差额" else "已标记为已知",
-                    android.widget.Toast.LENGTH_SHORT
-                ).show()
-            }
+            android.widget.Toast.makeText(
+                ctx,
+                "已处理 $ok 条" + if (failed > 0) "，$failed 条未能处理（账户已删/月份已结账），仍在待复核" else "",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
             reload()
         }
     }
@@ -191,6 +228,36 @@ fun ReconcileScreen(onBack: () -> Unit) {
                 PillChip(acc.name, acc.id == accountId) {
                     accountId = acc.id
                     result = null
+                }
+            }
+        }
+
+        // v1.32 P2：本月复核率。只有 pending 状态可信之后，这个比例才有意义——
+        // 已处理 = accepted + ignored，分母 = 本月全部对账记录；待复核条数单独列出（含历史）。
+        Spacer(Modifier.height(14.dp))
+        Card(
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                if (monthTotal == 0) {
+                    Text(
+                        "本月还没有对账记录",
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    val pct = (monthDone * 100.0 / monthTotal).toInt()
+                    Text(
+                        "本月复核率 $pct%",
+                        fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                        color = if (pct >= 90) Green else Red
+                    )
+                    Text(
+                        "已处理 $monthDone / 共 $monthTotal 条" +
+                            if (pendingList.isNotEmpty()) " · 待复核 ${pendingList.size} 条（含历史）" else " · 无待复核",
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -293,7 +360,22 @@ fun ReconcileScreen(onBack: () -> Unit) {
         // v1.30 复核队列：能复核才算"队列"，否则只是三行死 DAO
         if (pendingList.isNotEmpty()) {
             Spacer(Modifier.height(18.dp))
-            Text("待复核（${pendingList.size} 条）", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("待复核（${pendingList.size} 条）", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                // v1.32 P2：批量处理。按钮只负责弹确认，真正执行走 resolveAll 的逐条结果计数。
+                Row {
+                    TextButton(onClick = { batchAccept = true }) {
+                        Text("全部补差额", fontSize = 12.sp)
+                    }
+                    TextButton(onClick = { batchAccept = false }) {
+                        Text("全部标记已知", fontSize = 12.sp)
+                    }
+                }
+            }
             Spacer(Modifier.height(4.dp))
             Text(
                 "解释不了的差额留在这里，你可以补一笔 adjust 把它对齐，或标记为已知。差额绝不悄悄改账。",
@@ -369,6 +451,32 @@ fun ReconcileScreen(onBack: () -> Unit) {
                     }
                 }
             }
+        }
+
+        // v1.32 P2：批量动作二次确认（一次处理多条，先说清会影响多少条）
+        batchAccept?.let { accept ->
+            AlertDialog(
+                onDismissRequest = { batchAccept = null },
+                title = { Text(if (accept) "全部补差额？" else "全部标记已知？") },
+                text = {
+                    Text(
+                        "共 ${pendingList.size} 条待复核。" +
+                            if (accept) "会逐条补一笔 adjust；账户已删除或该月已结账的条目会保留在队列，不会被清掉。"
+                            else "只改状态、不动账；以后仍可在最近对账里看到这些记录。",
+                        fontSize = 14.sp, lineHeight = 20.sp
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val a = accept
+                        batchAccept = null
+                        resolveAll(a)
+                    }) { Text("开始处理") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { batchAccept = null }) { Text("取消") }
+                }
+            )
         }
 
         Spacer(Modifier.height(96.dp))

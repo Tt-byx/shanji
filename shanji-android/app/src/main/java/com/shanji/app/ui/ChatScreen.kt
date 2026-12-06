@@ -715,10 +715,14 @@ fun ChatScreen(
             // 上一轮回复已由 ChatStreamManager 以 messageId 幂等落库，这里只补工具结果
             withContext(Dispatchers.IO) { ChatStore.append(ctx, cid, "user", "[系统] $resultText") }
             val mem = withContext(Dispatchers.IO) { ChatStore.buildMemory(ctx, cid) }
+            // v1.32 P2：被自动/手动关掉的工具不再下发
+            val disabledTools = withContext(Dispatchers.IO) {
+                com.shanji.app.data.ToolHealth.disabled(ctx)
+            }
             val req = AiChatReq(
                 capMemory(mem).map { AiChatMsg(it.first, it.second) },
                 monthContext(viewYm), persona,
-                if (more) AiTools.requestTools() else null
+                if (more) AiTools.requestTools(disabledTools) else null
             )
             runCatching { ChatStreamManager.start(ctx, cid, req, allowAct = more) }
                 .onSuccess {
@@ -1371,10 +1375,29 @@ fun ChatScreen(
                 ChatStore.buildMemory(ctx, cid)
             }
             android.util.Log.d("SHANJI", "send: memory 构建完成 msgs=${mem.size}")
+            // v1.32 P2：每轮发送前评估一次工具健康度（样本够且采纳率 <70% → 自动关），
+            // 关掉的工具不再发给模型；只在真有关闭动作时提示一次，避免每轮都打扰。
+            val newlyDisabled = withContext(Dispatchers.IO) {
+                com.shanji.app.data.ToolHealth.refresh(ctx)
+            }
+            if (newlyDisabled.isNotEmpty()) {
+                android.widget.Toast.makeText(
+                    ctx,
+                    "已按采纳率自动关闭：" + newlyDisabled.joinToString("、") +
+                        "（可在 AI 助手 → 工具健康度里恢复）",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
+            val disabledTools = withContext(Dispatchers.IO) {
+                com.shanji.app.data.ToolHealth.disabled(ctx)
+            }
+            val toolDefs = AiTools.requestTools(disabledTools)
+            // 留一行可核查日志：自动关工具到底关没关，看这里就能确认（验收/排障都用得上）
+            android.util.Log.d("SHANJI", "AI tools disabled=$disabledTools count=${toolDefs?.size ?: -1}")
             // v1.25：首轮声明工具集 → 模型用 tool_calls 而不是正文 #ACT#（二轮不传，避免动作循环）
             val req = AiChatReq(
                 capMemory(mem).map { AiChatMsg(it.first, it.second) },
-                monthContext(viewYm), persona, AiTools.requestTools()
+                monthContext(viewYm), persona, toolDefs
             )
             runCatching { ChatStreamManager.start(ctx, cid, req) }
                 .onSuccess { startPending = false } // 气泡与增量由快照同步负责

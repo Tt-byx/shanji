@@ -58,6 +58,10 @@ interface ToolCallDao {
     @Query("SELECT * FROM tool_calls ORDER BY at DESC LIMIT :limit")
     suspend fun recent(limit: Int): List<ToolCallEntity>
 
+    /** v1.32 P2：工具健康度统计要全量（本地表很小，几百行级别） */
+    @Query("SELECT * FROM tool_calls")
+    suspend fun all(): List<ToolCallEntity>
+
     /** v1.22 Agent 待办：所有 userDecision=pending 的工具调用，按时间倒序 */
     @Query("SELECT * FROM tool_calls WHERE userDecision = 'pending' ORDER BY at DESC LIMIT :limit")
     suspend fun recentPending(limit: Int): List<ToolCallEntity>

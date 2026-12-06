@@ -95,6 +95,10 @@ fun AiMemoryScreen(onBack: () -> Unit) {
     var toolLog by remember { mutableStateOf<List<ToolCallEntity>>(emptyList()) }
     // v1.29：服务端读类工具审计（客户端拿不到这批调用，由服务端落库后回查）
     var serverLog by remember { mutableStateOf<List<AiToolAuditRow>>(emptyList()) }
+    // v1.32 P2：工具健康度（写类工具的采纳率与开关状态）
+    var toolHealth by remember { mutableStateOf<List<com.shanji.app.data.ToolHealth.Stat>>(emptyList()) }
+    // 开关状态存在 SharedPreferences 里，不在 Compose 状态树中；用版本号强制行重组
+    var healthRevision by remember { mutableStateOf(0) }
 
     // v1.22：AI 权限分级（auto/suggest/preview/disabled），默认 suggest（每次确认）
     var permPolicy by remember {
@@ -111,11 +115,22 @@ fun AiMemoryScreen(onBack: () -> Unit) {
             runCatching { com.shanji.app.data.db.AppDatabase.getInstance(context).toolCallDao().recent(20) }.getOrDefault(emptyList())
         }
         serverLog = com.shanji.app.data.AiClient.toolAudit(context, 20)
+        // 进页面时先跑一次自动评估：样本够、采纳率低的工具直接关掉（模型下一轮就看不到）
+        com.shanji.app.data.ToolHealth.refresh(context)
+        toolHealth = com.shanji.app.data.ToolHealth.stats(context)
     }
 
     // v1.22 Agent 待办：所有 userDecision = pending 的工具调用（跨会话，不再只是对话里的逐笔弹窗）
     var todoList by remember { mutableStateOf<List<ToolCallEntity>>(emptyList()) }
     val scope = rememberCoroutineScope()
+
+    fun reloadHealth() {
+        scope.launch {
+            com.shanji.app.data.ToolHealth.refresh(context)
+            toolHealth = com.shanji.app.data.ToolHealth.stats(context)
+            healthRevision++ // prefs 变化不在 state 里，必须显式触发
+        }
+    }
 
     fun reloadTodo() {
         scope.launch(Dispatchers.IO) {
@@ -353,6 +368,56 @@ fun AiMemoryScreen(onBack: () -> Unit) {
                 )
             }
             items(recent) { s -> SuggestionRow(s) }
+        }
+
+        // v1.32 P2：工具健康度。这不是"看板数字"——样本够且采纳率 <70% 的工具，
+        // 下一轮请求真的不再下发给模型；用户在这里可以手动恢复/关闭。
+        item { SectionTitle("工具健康度") }
+        item {
+            Text(
+                "按采纳率（同意 ÷ 已决定）自动关工具：样本 ≥ ${com.shanji.app.data.ToolHealth.MIN_SAMPLE} 且 " +
+                    "采纳率 < ${com.shanji.app.data.ToolHealth.THRESHOLD}% 时，模型下一轮将看不到该工具。" +
+                    "关闭只影响之后的新请求，不会改已发生的账。",
+                fontSize = 11.sp, lineHeight = 16.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 6.dp)
+            )
+        }
+        items(toolHealth) { s ->
+            val disabled = remember(s, healthRevision) {
+                com.shanji.app.data.ToolHealth.disabled(context).contains(s.name)
+            }
+            val auto = remember(s, healthRevision) {
+                com.shanji.app.data.ToolHealth.isAutoDisabled(context, s.name)
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(s.label, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        when {
+                            s.total == 0 -> "还没有调用样本"
+                            s.lowSample -> "样本 ${s.sample}/${com.shanji.app.data.ToolHealth.MIN_SAMPLE} 次，暂不评估"
+                            else -> "采纳率 ${s.rate}%（${s.accepted}/${s.sample} 次已决定）"
+                        },
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (disabled) {
+                        Text(
+                            if (auto) "已按采纳率自动关闭" else "已手动关闭",
+                            fontSize = 11.sp, color = Red
+                        )
+                    }
+                }
+                TextButton(onClick = {
+                    com.shanji.app.data.ToolHealth.setEnabled(context, s.name, disabled)
+                    reloadHealth()
+                }) {
+                    Text(if (disabled) "恢复" else "关闭", fontSize = 12.sp)
+                }
+            }
         }
 
         item { SectionTitle("AI 权限") }

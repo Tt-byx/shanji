@@ -673,6 +673,22 @@ fun RecordSheet(
                 ) { idx -> switchType(listOf("expense", "income", "transfer")[idx]) }
             }
 
+            // v1.32 P2：预消费即时反馈。填金额时就告诉你"这笔记完还剩多少 / 会不会超支"，
+            // 不等保存后才弹超支 Toast。只建议不代劳：不拦保存、不改金额，决定权仍在用户。
+            if (type == "expense") {
+                val hintYm = java.time.YearMonth.of(dateTime.year, dateTime.monthValue)
+                // 编辑已有账单时，原金额已在"已花"里，先剔掉再算，否则会重复扣一次
+                val baseline = store.txs.filter { it.id != editing?.id }
+                BudgetRunway(
+                    totalBudget = AppStore.budgets.total(),
+                    totalSpent = com.shanji.app.data.BudgetCalc.spentTotal(baseline, hintYm),
+                    catLabel = Categories.of(category).label,
+                    catBudget = AppStore.budgets.ofCategory(category),
+                    catSpent = com.shanji.app.data.BudgetCalc.spentOf(baseline, hintYm, category),
+                    amount = parseInputMoney(amountText) ?: 0.0
+                )
+            }
+
             /* 商户 / 事项 */
             if (type != "transfer") {
                 IosGroup {
@@ -970,6 +986,43 @@ fun RecordSheet(
             }
         )
     }
+}
+
+/**
+ * v1.32 P2：预消费余额提示（纯展示，不参与校验）。
+ *
+ * 没有预算就不显示——不能凭空造一个"建议预算"来制造焦虑；
+ * 有预算时按"剩余额度 - 本次金额"给即时反馈，超支用红色，但**绝不拦保存**。
+ */
+@Composable
+private fun BudgetRunway(
+    totalBudget: Double,
+    totalSpent: Double,
+    catLabel: String,
+    catBudget: Double,
+    catSpent: Double,
+    amount: Double
+) {
+    if (totalBudget <= 0 && catBudget <= 0) return
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp)) {
+        if (totalBudget > 0) BudgetRunwayLine("本月总预算", totalBudget - totalSpent, amount)
+        if (catBudget > 0) BudgetRunwayLine("${catLabel}预算", catBudget - catSpent, amount)
+    }
+}
+
+@Composable
+private fun BudgetRunwayLine(label: String, before: Double, amount: Double) {
+    val after = before - amount
+    val text = when {
+        amount <= 0 -> "${label}还剩 ¥${fmtAmount(before)}"
+        after >= 0 -> "这笔记完，${label}还剩 ¥${fmtAmount(after)}"
+        else -> "这笔记完，${label}将超支 ¥${fmtAmount(-after)}"
+    }
+    Text(
+        text,
+        fontSize = 12.sp,
+        color = if (amount > 0 && after < 0) Red else MaterialTheme.colorScheme.onSurfaceVariant
+    )
 }
 
 /**
