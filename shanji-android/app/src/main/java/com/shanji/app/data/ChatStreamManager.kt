@@ -269,7 +269,9 @@ object ChatStreamManager {
             text.isNotBlank() -> Status.DONE                    // 正常完成 或 断线已有部分内容
             snap.act != null -> Status.DONE                     // 只有动作行没正文：空泡交给二轮，不占位
             else -> {
-                text = "没听懂，换个说法试试"                     // 空回复：占位只展示不入库
+                // v1.29：空回复多半是「模型只调工具没结题」而不是「没听懂」——
+                // 别把工具循环耗尽的锅甩给用户的表达，文案改成可执行的下一步。
+                text = "这次没得出结论，再问一句试试"             // 空回复：占位只展示不入库
                 Status.DONE
             }
         }

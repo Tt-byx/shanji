@@ -415,7 +415,10 @@ fun ChatScreen(
     onEditTx: (id: String) -> Unit = {},
     // v1.22：Agent 待办入口（待办数 > 0 时页头显示「待办 N」）
     todoCount: Int = 0,
-    onOpenTodo: () -> Unit = {}
+    onOpenTodo: () -> Unit = {},
+    /** v1.29 技能运行：外部递进来的提示词，会话就绪后自动发出一次 */
+    autoPrompt: String? = null,
+    onAutoPromptConsumed: () -> Unit = {}
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -566,6 +569,16 @@ fun ChatScreen(
         }.sumOf { it.amount }
         sb.append("[今天] $today $weekCn · 今日已花¥${fmtAmount(todaySpend)}")
             .append(" · 本月已花¥${fmtAmount(Ledger.monthSummary(txs, now).expense)}\n")
+
+        // v1.29 预消费拦截（调研 §三 机会 6）：把「当前节奏 + 还能花多少」注入上下文。
+        // 模型才能回答「照这样花月底会超吗」「这个月还能花多少」——这类数不该让用户自己算。
+        run {
+            val monthExpense = Ledger.monthSummary(txs, now).expense
+            if (monthExpense > 0) {
+                val fc = com.shanji.app.data.SpendForecast.of(now, monthExpense, AppStore.budgets.total())
+                sb.append("[节奏] ").append(com.shanji.app.data.SpendForecast.aiLine(fc)).append('\n')
+            }
+        }
         val accounts = AppStore.accounts.list
         if (accounts.isNotEmpty()) {
             // 账户余额与账户页同源（Ledger.accountBalance），AI 报的数就是用户看到的数
@@ -769,7 +782,23 @@ fun ChatScreen(
      * A-08：扫描是真异步（秒级到十几秒），结果通过 [onDone] 回填「本轮唯一的那条 follow-up」；
      * 已经用本地气泡给出确定性回执（入库成功）时回传空串，别让 AI 再复述一遍。
      */
-    fun runSubscribe(cid: String, onDone: (String) -> Unit) {
+    /**
+     * v1.29：撤销工具执行 → 审计行改成 undone。
+     *
+     * 定义在 composable 级而不是 handleAct 里：runSubscribe（异步扫描）的撤销回调也要用。
+     * 失败静默——审计写不进去，绝不能反过来拦住用户撤销。
+     */
+    fun markUndone(callId: String) {
+        if (callId.isBlank()) return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                com.shanji.app.data.db.AppDatabase.getInstance(ctx)
+                    .toolCallDao().decideByCallId(callId, "undone")
+            }
+        }
+    }
+
+    fun runSubscribe(cid: String, actId: String = "", onDone: (String) -> Unit) {
         // U12：识别要真调 AI（秒级到十几秒），期间给「想一下」指示，别让界面像卡死
         startPending = true
         scope.launch {
@@ -811,6 +840,7 @@ fun ChatScreen(
             withContext(Dispatchers.IO) { ChatStore.append(ctx, cid, "assistant", receipt) }
             AppSnack.show(ctx, "已加入固定支出 ${fresh.size} 项", "撤销") {
                 fresh.forEach { AppStore.recurring.remove(it.id) }
+                markUndone(actId)
             }
             onDone("") // 回执已在本地气泡给出，二轮不用 AI 再说一遍
         }
@@ -970,7 +1000,8 @@ fun ChatScreen(
             )
             if (undo != null) {
                 budgetMsgs.add(text)
-                budgetUndos.add(undo)
+                val actId = it.id
+                budgetUndos.add { undo(); markUndone(actId) }
             }
         }
         when {
@@ -991,7 +1022,7 @@ fun ChatScreen(
             asyncUsed = true
             val subAct = actions.first { it.fn == "subscribe" }
             audit(subAct, "识别固定支出（扫描中）", decision = "accepted")
-            runSubscribe(cid) { text ->
+            runSubscribe(cid, subAct.id) { text ->
                 if (text.isNotBlank()) results.add("subscribe → $text")
                 pendingAsync--
                 flush()
@@ -1236,6 +1267,16 @@ fun ChatScreen(
                     withContext(Dispatchers.IO) { ChatStore.append(ctx, cid, "error", msg) }
                 }
         }
+    }
+
+    // v1.29 技能运行：技能页把提示词递进来，等会话就绪（convId 非空）且不忙时自动发出一次。
+    // 只发一次：发完立刻清掉外部状态，用户再切页面不会重复触发。
+    LaunchedEffect(autoPrompt, convId) {
+        val p = autoPrompt
+        if (p.isNullOrBlank() || convId == null || busy || input.isNotBlank()) return@LaunchedEffect
+        input = p
+        onAutoPromptConsumed()
+        send()
     }
 
     // ===== 初始：恢复未完成任务（规则5：杀进程/断线回来续传），再打开最近会话 =====

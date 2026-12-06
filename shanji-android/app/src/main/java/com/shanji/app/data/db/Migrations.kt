@@ -139,6 +139,26 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
 /* DB 9 → 10：月结锁定（v1.26 账务底座） */
 /* DB 10 → 11：对账差额复核队列（v1.26 账务底座） */
 /* DB 11 → 12：目标实体（v1.26） */
+/* DB 12 → 13：Agent 技能 / Playbook（v1.29，调研 §三 机会 5）
+ * - skill：内置技能（页面/提示词两种）+ 用户自建 + 导入的分享技能；
+ * - 不做云同步：技能是流程配置，丢了可重建，且分享走文本而不是账号。 */
+val MIGRATION_12_13 = object : Migration(12, 13) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `skill` (" +
+                "`id` TEXT NOT NULL, `name` TEXT NOT NULL, `icon` TEXT NOT NULL, " +
+                "`desc` TEXT NOT NULL, `kind` TEXT NOT NULL, `route` TEXT NOT NULL, " +
+                "`prompt` TEXT NOT NULL, `source` TEXT NOT NULL, `trigger` TEXT NOT NULL, " +
+                "`enabled` INTEGER NOT NULL, `sortOrder` INTEGER NOT NULL, " +
+                "`runCount` INTEGER NOT NULL, `lastRunAt` INTEGER NOT NULL, " +
+                "`createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, " +
+                "`deleted` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_skill_source` ON `skill` (`source`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_skill_sortOrder` ON `skill` (`sortOrder`)")
+    }
+}
+
 val MIGRATION_11_12 = object : Migration(11, 12) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL(

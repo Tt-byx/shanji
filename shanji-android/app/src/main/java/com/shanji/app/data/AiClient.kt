@@ -17,6 +17,7 @@ import com.shanji.app.data.net.AiParseData
 import com.shanji.app.data.net.AiParseReq
 import com.shanji.app.data.net.AiSearchPlan
 import com.shanji.app.data.net.AiSearchPlanReq
+import com.shanji.app.data.net.AiToolAuditRow
 import com.shanji.app.data.net.AiVisionReq
 import com.shanji.app.data.net.ApiFactory
 import com.shanji.app.data.net.SubscribeScanReq
@@ -184,6 +185,15 @@ object AiClient {
      * 服务端只回白名单分类，调用方按 index 写回自己那份账单列表。
      * rules = 本机已学规则摘要（与 parse 同格式），让 AI 优先遵循用户习惯。
      */
+    /** v1.29 服务端读类工具审计：未登录时服务端返回空列表（不是错误） */
+    suspend fun toolAudit(context: Context, limit: Int = 20): List<AiToolAuditRow> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val resp = ApiFactory.ai(context).toolAudit(bearer(context), limit)
+                if (resp.code != 0) emptyList() else resp.data ?: emptyList()
+            }.getOrDefault(emptyList())
+        }
+
     suspend fun classifyBatch(
         context: Context,
         items: List<AiClassifyItem>,

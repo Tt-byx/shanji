@@ -81,6 +81,7 @@ sealed interface TabRoute : Route {
 
 // v1.27 MCP 接入：生成/吊销外部 Agent token + 配置片段（我的 → MCP 接入）
 @Serializable data object McpRoute : Route
+@Serializable data object SkillRoute : Route
 
 // v1.26 月度复盘：一次点击出上月整份复盘（统计 → 复盘）
 @Serializable data object MonthlyReviewRoute : Route

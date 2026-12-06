@@ -74,7 +74,9 @@ fun ProfileScreen(
     // v1.26 目标实体
     onGoals: () -> Unit = {},
     // v1.27 MCP 接入（外部 Agent）
-    onMcp: () -> Unit = {}
+    onMcp: () -> Unit = {},
+    /** v1.29 Agent 技能库 */
+    onSkills: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -447,6 +449,9 @@ fun ProfileScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.background)
                 // v1.27：把账本接进 Claude Code / Cursor（MCP Server）
                 MenuItem("MCP 接入（外部 Agent）") { onMcp() }
+
+        // v1.29 Agent 技能：内置技能一键跑 + 自己建 + 导入导出的分享技能
+        MenuItem("Agent 技能（一键跑流程）") { onSkills() }
                 HorizontalDivider(color = MaterialTheme.colorScheme.background)
                 // H7：10 个菜单一屏放不下，导出/导入/恢复/清空收进「数据」二级页
                 MenuItem("数据管理") { showData = true }

@@ -999,6 +999,15 @@ internal fun resolveAiDateTime(date: String, time: String, current: LocalDateTim
  */
 internal fun replayUndo(ctx: android.content.Context, store: TxStore, entry: UndoEntry) {
     if (!UndoStore.markRestored(ctx, entry)) return
+    // v1.29：撤销 = 用户否掉了这次工具执行 → 审计行标 undone（可追溯要覆盖"翻案"这一步）
+    if (entry.toolCallId.isNotBlank()) {
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching {
+                com.shanji.app.data.db.AppDatabase.getInstance(ctx)
+                    .toolCallDao().decideByCallId(entry.toolCallId, "undone")
+            }
+        }
+    }
     val target = UndoStore.decodeTxs(entry.payload).firstOrNull() ?: return
     when (entry.kind) {
         "txAdd" -> store.remove(target.id)

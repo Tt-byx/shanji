@@ -54,6 +54,7 @@ import com.shanji.app.data.CategoryLearner
 import com.shanji.app.data.SuggestionStore
 import com.shanji.app.data.db.AiSuggestionEntity
 import com.shanji.app.data.db.ToolCallEntity
+import com.shanji.app.data.net.AiToolAuditRow
 import com.shanji.app.data.fmtAmount
 import com.shanji.app.ui.common.ChipFlow
 import com.shanji.app.ui.common.EmptyState
@@ -92,6 +93,8 @@ fun AiMemoryScreen(onBack: () -> Unit) {
     var recent by remember { mutableStateOf<List<AiSuggestionEntity>>(emptyList()) }
     // v1.25 地基 D：工具调用审计记录（最近 20 条）
     var toolLog by remember { mutableStateOf<List<ToolCallEntity>>(emptyList()) }
+    // v1.29：服务端读类工具审计（客户端拿不到这批调用，由服务端落库后回查）
+    var serverLog by remember { mutableStateOf<List<AiToolAuditRow>>(emptyList()) }
 
     // v1.22：AI 权限分级（auto/suggest/preview/disabled），默认 suggest（每次确认）
     var permPolicy by remember {
@@ -107,6 +110,7 @@ fun AiMemoryScreen(onBack: () -> Unit) {
         toolLog = withContext(Dispatchers.IO) {
             runCatching { com.shanji.app.data.db.AppDatabase.getInstance(context).toolCallDao().recent(20) }.getOrDefault(emptyList())
         }
+        serverLog = com.shanji.app.data.AiClient.toolAudit(context, 20)
     }
 
     // v1.22 Agent 待办：所有 userDecision = pending 的工具调用（跨会话，不再只是对话里的逐笔弹窗）
@@ -421,6 +425,20 @@ fun AiMemoryScreen(onBack: () -> Unit) {
             items(toolLog) { t -> ToolCallRow(t) }
         }
 
+        // v1.29：读类工具在服务端直跑，客户端看不到——服务端落库后在这里回查，
+        // 加上上面「工具调用记录」（写类，回客户端执行），才是完整的 100% 可追溯。
+        item { SectionTitle("服务端替你跑的查询") }
+        if (serverLog.isEmpty()) {
+            item {
+                EmptyState(
+                    title = "还没有服务端查询记录",
+                    hint = "AI 查账时读类工具在服务端直跑，会记在这里"
+                )
+            }
+        } else {
+            items(serverLog) { r -> ServerToolRow(r) }
+        }
+
         item {
             Text(
                 "这条记录只在本机，用来让你看见 AI 到底猜得准不准；不上传云端。",
@@ -690,6 +708,8 @@ private fun ToolCallRow(t: ToolCallEntity) {
                 "pending" -> Text("待确认", fontSize = 12.sp, color = Amber)
                 "rejected" -> Text("已取消", fontSize = 12.sp, color = Red)
                 "accepted" -> Text("已采纳", fontSize = 12.sp, color = Green)
+                // v1.29：用户撤销了这次执行（撤销路径也要在审计里留痕）
+                "undone" -> Text("已撤销", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -704,3 +724,35 @@ private fun catLabel(key: String): String {
 private fun fmtSuggestionTime(ms: Long): String = java.time.Instant.ofEpochMilli(ms)
     .atZone(java.time.ZoneId.systemDefault())
     .format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm"))
+
+/**
+ * v1.29：服务端读类工具审计的一行。
+ *
+ * 只展示「什么时候、用什么工具、带了什么参数、拿回多少字」——
+ * 审计要的是可追溯，不是把查询结果再存一份（那等于把账单抄到服务端日志里）。
+ */
+@Composable
+private fun ServerToolRow(r: AiToolAuditRow) {
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text(
+                "${fmtSuggestionTime(r.at)} · ${r.tool}",
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (r.args.isBlank() || r.args == "{}") "参数：无" else "参数：${r.args.take(120)}",
+                fontSize = 12.sp, lineHeight = 17.sp
+            )
+            Text(
+                "返回 ${r.resultLen} 字",
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}

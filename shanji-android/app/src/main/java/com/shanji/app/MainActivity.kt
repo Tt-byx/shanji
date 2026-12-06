@@ -77,6 +77,7 @@ import com.shanji.app.ui.AiMemoryScreen
 import com.shanji.app.ui.ReconcileScreen
 import com.shanji.app.ui.GoalScreen
 import com.shanji.app.ui.McpScreen
+import com.shanji.app.ui.SkillScreen
 import com.shanji.app.ui.MonthlyReviewScreen
 import com.shanji.app.ui.nav.MonthlyReviewRoute
 import com.shanji.app.ui.AppSnack
@@ -101,6 +102,7 @@ import com.shanji.app.ui.nav.RecurringRoute
 import com.shanji.app.ui.nav.ReconcileRoute
 import com.shanji.app.ui.nav.GoalRoute
 import com.shanji.app.ui.nav.McpRoute
+import com.shanji.app.ui.nav.SkillRoute
 import com.shanji.app.ui.nav.Route
 import com.shanji.app.ui.nav.SearchRoute
 import com.shanji.app.ui.nav.TabRoute
@@ -293,6 +295,8 @@ fun MainApp(nav: State<NavReq>) {
     // 挂在外层才能让任意目的地读到同一份；rememberSaveable 另外保证进程被回收重建后月份不跳回本月
     // （跳回本月会让用户以为历史账丢了）。
     var viewYm by rememberSaveable { mutableStateOf(java.time.YearMonth.now()) }
+    // v1.29 技能运行：技能页选中提示词型技能时，把提示词递进 AI 页自动发出
+    var chatAutoPrompt by remember { mutableStateOf<String?>(null) }
 
     // Snackbar 宿主在岗标记：RecordSheet 保存后靠它决定走 Snackbar 还是降级 Toast（v1.20 原样）
     DisposableEffect(Unit) {
@@ -501,7 +505,10 @@ fun MainApp(nav: State<NavReq>) {
                             }
                         },
                         // 溯源明细点一笔 → 直接进编辑弹层
-                        onEditTx = { id -> editingId = id; showRecord = true }
+                        onEditTx = { id -> editingId = id; showRecord = true },
+                        // v1.29：技能页递进来的提示词，AI 页就绪后自动发送
+                        autoPrompt = chatAutoPrompt,
+                        onAutoPromptConsumed = { chatAutoPrompt = null }
                     )
                 }
                 composable<TabRoute.Accounts> {
@@ -522,7 +529,9 @@ fun MainApp(nav: State<NavReq>) {
                         // v1.26 目标实体
                         onGoals = { navController.navigate(GoalRoute) },
                         // v1.27 MCP 接入
-                        onMcp = { navController.navigate(McpRoute) }
+                        onMcp = { navController.navigate(McpRoute) },
+                        // v1.29 Agent 技能
+                        onSkills = { navController.navigate(SkillRoute) }
                     )
                 }
 
@@ -564,6 +573,25 @@ fun MainApp(nav: State<NavReq>) {
                 // v1.27 MCP 接入（子页面，返回回「我的」）
                 composable<McpRoute> {
                     McpScreen(onBack = { navController.popBackStack() })
+                }
+                // v1.29 Agent 技能（子页面，返回回「我的」）
+                composable<SkillRoute> {
+                    SkillScreen(
+                        onBack = { navController.popBackStack() },
+                        // 页面型技能：直接跳专用页（一次点击，不走 AI，零等待）
+                        onRunPage = { route ->
+                            when (route) {
+                                "monthly_review" -> navController.navigate(MonthlyReviewRoute)
+                                "recurring" -> navController.navigate(RecurringRoute)
+                                "reconcile" -> navController.navigate(ReconcileRoute)
+                            }
+                        },
+                        // 提示词型技能：切到 AI 页自动发出（服务端 tool loop 多步执行）
+                        onRunAgent = { prompt ->
+                            chatAutoPrompt = prompt
+                            navController.navigateToTab(TabRoute.Chat)
+                        }
+                    )
                 }
                 // v1.26 月度复盘（子页面，返回回「统计」）
                 composable<MonthlyReviewRoute> {

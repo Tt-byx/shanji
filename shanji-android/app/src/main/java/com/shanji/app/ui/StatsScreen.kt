@@ -65,6 +65,7 @@ import com.shanji.app.data.CatShare
 import com.shanji.app.data.Categories
 import com.shanji.app.data.Ledger
 import com.shanji.app.data.MonthlyReportStore
+import com.shanji.app.data.SpendForecast
 import com.shanji.app.data.Summary
 import com.shanji.app.data.TrendPoint
 import com.shanji.app.data.Tx
@@ -79,6 +80,7 @@ import com.shanji.app.ui.theme.Amber
 import com.shanji.app.ui.theme.Green
 import com.shanji.app.ui.theme.Primary
 import com.shanji.app.ui.theme.PrimarySoft
+import com.shanji.app.ui.theme.Red
 import kotlinx.coroutines.launch
 import java.time.YearMonth
 
@@ -410,6 +412,10 @@ fun StatsScreen(onCalendar: () -> Unit = {}, onReview: () -> Unit = {}) {
         // 本月预算卡（仅月视图）。A20 的按月快照 / 上月结转 / 可调提醒阈值都在 BudgetCard 里收口，
         // 本页只负责在月视图把它挂上去——预算只有一套口径，避免两处各算一遍。
         if (!isWeek) BudgetCard(ym)
+
+        // v1.29 预消费拦截（调研 §三 机会 6）：超支预提醒 + 本月还能花多少。
+        // 放在预算卡下面：预算卡讲"用了多少"，这张卡讲"还来不来得及"。
+        if (!isWeek) SpendForecastCard(ym, view.summary.expense)
 
         // 总览卡：周/月切换时内容交叉淡入淡出（220ms，与 nav 代理的页面转场时长一致）。
         // targetState 用整份 view（不是 range），见 StatsView 注释。
@@ -822,6 +828,70 @@ private fun BarChart(points: List<TrendPoint>) {
                     p.label, fontSize = 10.sp,
                     color = if (p.isCurrent) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline
                 )
+            }
+        }
+    }
+}
+
+/**
+ * v1.29 预消费拦截卡（调研 §三 机会 6）：超支预提醒 + 本月还能花多少。
+ *
+ * 只讲两件事：照当前节奏月底大概花到哪、以及在预算里还剩多少可花。
+ * 不做「预计你会失控」的判断——预测只是"保持当前速度"的外推，语气要克制，
+ * 否则用户每次打开统计页都在被吓唬，最后关掉的不是超支而是这个 App。
+ */
+@Composable
+private fun SpendForecastCard(ym: YearMonth, spent: Double) {
+    if (spent <= 0.0) return
+    val budget = AppStore.budgets.total()
+    val r = androidx.compose.runtime.remember(ym, spent, budget) {
+        SpendForecast.of(ym, spent, budget)
+    }
+    val warn = r.shouldWarn
+    val tint = if (warn) Red else Green
+    Column(
+        Modifier.fillMaxWidth().padding(top = 12.dp)
+            .background(
+                MaterialTheme.colorScheme.surface,
+                RoundedCornerShape(16.dp)
+            )
+            .padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "预消费提醒", fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                if (r.budget > 0) "预算 ¥${fmtAmount(r.budget)}" else "未设总预算",
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            SpendForecast.line(r),
+            fontSize = 14.sp, fontWeight = FontWeight.Medium,
+            color = if (warn) tint else MaterialTheme.colorScheme.onSurface
+        )
+        if (r.budget > 0) {
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text("本月还能花", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "¥" + fmtAmount(r.remain.coerceAtLeast(0.0)),
+                        fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                        color = if (r.remain <= 0) Red else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("日均可用（剩 ${r.daysLeft} 天）", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "¥" + fmtAmount(r.dailyAllow),
+                        fontSize = 17.sp, fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
     }

@@ -36,7 +36,13 @@ data class UndoEntry(
     /** 可重放的 JSON，由调用方解释 */
     val payload: String,
     /** 生成时刻（毫秒）：5 分钟过期判断 + 幂等标识（同一毫秒内两条快照靠 kind/label 区分） */
-    val at: Long = System.currentTimeMillis()
+    val at: Long = System.currentTimeMillis(),
+    /**
+     * v1.29：这条撤销对应的工具调用 id（AI 执行的动作才有）。
+     * 撤销时要把审计行改成 undone —— 否则"可追溯"只追溯了执行、没追溯翻案。
+     * 默认空串：老的 JSON 快照没有这个字段也能读（Json ignoreUnknownKeys + 默认值）。
+     */
+    val toolCallId: String = ""
 )
 
 /**

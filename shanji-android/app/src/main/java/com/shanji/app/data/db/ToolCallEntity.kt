@@ -15,7 +15,8 @@ import androidx.room.Query
  *   两者不同就说明 schema 校验/客户端收口改过参数，这一点是排查幻觉的关键；
  * - [affectedAmount] 只对写类工具有意义（add_tx / update_tx / set_budget）；
  * - [undoHandle] 复用已有 UndoStore 的句柄，没有就是空串；
- * - [userDecision]：pending（待确认）/ accepted（已采纳）/ rejected（已驳回）/ auto（自动执行，读类）。
+ * - [userDecision]：pending（待确认）/ accepted（已采纳）/ rejected（已驳回）/ auto（自动执行，读类）
+ *   / undone（用户撤销了这次执行）。
  *
  * 为什么不存原文、不存备注：审计是为了「可追溯」，不是为了存隐私；
  * 摘要截断到 200 字，够定位即可。
@@ -88,4 +89,13 @@ interface ToolCallDao {
     /** v1.22 Agent 待办：按 id 改「用户决定」（待办页采纳/驳回用） */
     @Query("UPDATE tool_calls SET userDecision = :decision WHERE id = :id")
     suspend fun decide(id: Long, decision: String): Int
+
+    /**
+     * v1.29：按模型给的 tool_call id 回填决定。
+     *
+     * 用户点了「撤销」就是在说"这次工具执行我不要了"——审计行必须跟着变，
+     * 否则「工具调用可追溯率 100%」在撤销路径上就断了（行还留在 accepted，真相却已被推翻）。
+     */
+    @Query("UPDATE tool_calls SET userDecision = :decision WHERE toolCallId = :callId AND toolCallId != ''")
+    suspend fun decideByCallId(callId: String, decision: String): Int
 }

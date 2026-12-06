@@ -32,6 +32,8 @@ public class AiController {
 
     private final AiService aiService;
     private final AiTaskService taskService;
+    /** v1.29 读类工具审计（工具调用可追溯） */
+    private final AiToolAuditRepo auditRepo;
 
     /** 自然语言/语音记账解析 */
     @PostMapping("/parse")
@@ -197,6 +199,29 @@ public class AiController {
 
     private void write(java.io.OutputStream out, String s) throws java.io.IOException {
         out.write(s.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * v1.29 读类工具审计：服务端替用户跑过的工具调用（服务端直跑的那部分）。
+     *
+     * 写类工具回客户端执行、由客户端 tool_calls 表落账，两边合起来才是 100% 可追溯。
+     * 未登录（没带 JWT）直接返回空列表：这不是错误，只是没有可归属的用户。
+     */
+    public record ToolAuditRow(long id, String tool, String args, int resultLen, long at) {}
+
+    @GetMapping("/tool-audit")
+    public ApiResponse<java.util.List<ToolAuditRow>> toolAudit(
+            @RequestParam(defaultValue = "20") int limit) {
+        var auth = org.springframework.security.core.context.SecurityContextHolder
+            .getContext().getAuthentication();
+        if (auth == null || !(auth.getPrincipal() instanceof Long userId)) {
+            return ApiResponse.ok(java.util.List.of());
+        }
+        int n = Math.max(1, Math.min(limit, 50));
+        return ApiResponse.ok(auditRepo.findTop50ByUserIdOrderByAtDesc(userId).stream()
+            .limit(n)
+            .map(e -> new ToolAuditRow(e.getId(), e.getToolName(), e.getArgs(), e.getResultLen(), e.getAt()))
+            .toList());
     }
 
     /** delta 可能含换行：按 SSE 规范拆成多行 data，客户端用 \n 拼回 */

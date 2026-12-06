@@ -800,10 +800,13 @@ public class AiService {
 
     private final AiToolRunner toolRunner;
     private final com.shanji.server.mcp.McpUpstreamService mcpUpstream;
+    private final AiToolAuditRepo auditRepo;
 
-    public AiService(AiToolRunner toolRunner, com.shanji.server.mcp.McpUpstreamService mcpUpstream) {
+    public AiService(AiToolRunner toolRunner, com.shanji.server.mcp.McpUpstreamService mcpUpstream,
+                     AiToolAuditRepo auditRepo) {
         this.toolRunner = toolRunner;
         this.mcpUpstream = mcpUpstream;
+        this.auditRepo = auditRepo;
     }
 
     /** v1.28：服务端读类工具预跑的最大轮数（每轮一次非流式模型调用） */
@@ -910,6 +913,21 @@ public class AiService {
                 // 写类工具仍回客户端执行，由客户端 tool_calls 表落审计行（含可撤销句柄）。
                 log.info("audit read-tool user={} tool={} args={} -> {} chars",
                     userId, c.name(), cut(rawArgs(c.arguments()), 120), result == null ? 0 : result.length());
+                // 同一件事再落一行库：日志只有运维看得到，表能让 App 把"服务端替你跑了什么"展示给用户。
+                // 审计写入失败绝不允许影响对话本身。
+                if (userId != null) {
+                    try {
+                        auditRepo.save(AiToolAuditEntity.builder()
+                            .userId(userId)
+                            .toolName(cut(c.name(), 64))
+                            .args(cut(rawArgs(c.arguments()), 500))
+                            .resultLen(result == null ? 0 : result.length())
+                            .at(System.currentTimeMillis())
+                            .build());
+                    } catch (Exception e) {
+                        log.warn("audit write failed: {}", e.toString());
+                    }
+                }
                 toolMsg.put("content", result);
                 msgs.add(toolMsg);
             }

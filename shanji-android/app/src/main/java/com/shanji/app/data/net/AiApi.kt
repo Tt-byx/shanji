@@ -143,6 +143,16 @@ data class AiDupCand(
     val category: String = "other"
 )
 
+/** v1.29 服务端读类工具审计的一行（服务端直跑的 query_tx/trend 等） */
+@Serializable
+data class AiToolAuditRow(
+    val id: Long = 0,
+    val tool: String = "",
+    val args: String = "",
+    val resultLen: Int = 0,
+    val at: Long = 0
+)
+
 @Serializable
 data class AiDuplicateScanReq(val candidates: List<AiDupCand>)
 
@@ -283,6 +293,13 @@ interface AiApi {
         @Header("Authorization") bearer: String?,
         @Body req: AiClassifyReq
     ): AiResponse<AiClassifyData>
+
+    /** v1.29 读类工具审计：服务端替用户直接跑过的工具调用（可追溯的另一半） */
+    @GET("api/ai/tool-audit")
+    suspend fun toolAudit(
+        @Header("Authorization") bearer: String?,
+        @Query("limit") limit: Int = 20
+    ): AiResponse<List<AiToolAuditRow>>
 
     /** 语义化搜索查询计划（N4）：只拿查询条件，过滤在本地做 */
     @POST("api/ai/search-plan")
