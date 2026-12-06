@@ -29,6 +29,15 @@ public class McpUpstreamEntity {
     @Column(nullable = false)
     private int enabled;
 
+    /**
+     * v1.30 D7：这个上游是不是只读的（1 = 只读，0 = 允许写）。
+     *
+     * 默认 1：不能假设第三方 MCP 的工具都是读的。非只读的上游工具**不下发给模型**——
+     * 客户端没有代它执行的能力，服务端也不能替用户按写操作。
+     */
+    @Column(name = "read_only", nullable = false)
+    private int readOnly = 1;
+
     @Column(name = "created_at", nullable = false)
     private long createdAt;
 }

@@ -22,7 +22,8 @@ public class McpUpstreamApiController {
 
     private final McpUpstreamService service;
 
-    public record AddReq(String name, String url, String token) {}
+    /** v1.30 D7：readOnly 默认 true——不确定是不是只读的第三方工具，一律当只读处理 */
+    public record AddReq(String name, String url, String token, Boolean readOnly) {}
 
     @GetMapping
     public ApiResponse<List<Map<String, Object>>> list(Authentication auth) {
@@ -34,6 +35,7 @@ public class McpUpstreamApiController {
             row.put("name", e.getName());
             row.put("url", e.getUrl());
             row.put("enabled", e.getEnabled() == 1);
+            row.put("readOnly", e.getReadOnly() == 1);
             row.put("createdAt", e.getCreatedAt());
             out.add(row);
         }
@@ -43,11 +45,19 @@ public class McpUpstreamApiController {
     @PostMapping
     public ApiResponse<Map<String, Object>> add(Authentication auth, @RequestBody AddReq req) {
         Long userId = (Long) auth.getPrincipal();
-        var e = service.add(userId, req.name(), req.url(), req.token());
+        com.shanji.server.mcp.McpUpstreamEntity e;
+        try {
+            e = service.add(userId, req.name(), req.url(), req.token(),
+                req.readOnly() == null || req.readOnly());
+        } catch (IllegalArgumentException bad) {
+            // v1.30 D7：SSRF/参数校验属于"用户填错了"，回 400 带原因，不要 500 让人以为是服务器炸了
+            return ApiResponse.error(400, bad.getMessage());
+        }
         var row = new LinkedHashMap<String, Object>();
         row.put("id", e.getId());
         row.put("name", e.getName());
         row.put("url", e.getUrl());
+        row.put("readOnly", e.getReadOnly() == 1);
         return ApiResponse.ok(row);
     }
 

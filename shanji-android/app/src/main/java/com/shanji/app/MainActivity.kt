@@ -281,6 +281,9 @@ fun MainApp(nav: State<NavReq>) {
     var recordType by remember { mutableStateOf("expense") }
     // 对话「记一笔」预填
     var chatPresetAmount by remember { mutableStateOf<Double?>(null) }
+    // D2（v1.30）：这条预填对应的 tool_call id —— 保存/取消都要回写审计，
+    // 否则 add_tx 的 pending 行永远消不掉，首页「待办 N」角标常亮。
+    var chatPresetCallId by remember { mutableStateOf("") }
     var chatPresetMerchant by remember { mutableStateOf("") }
     var chatPresetCategory by remember { mutableStateOf("") }
     // 首页「记一笔」继承浏览月份的时间预填（当前月 = null → 用现在）
@@ -330,6 +333,7 @@ fun MainApp(nav: State<NavReq>) {
             // 桌面小组件金额区/今日支出的「记一笔」：协议里没有对应页面，按小组件注释的约定
             // 直接把记账弹层弹出来（v1.20 的 MainActivity 其实没接这条，点组件金额是没反应的）
             chatPresetAmount = null
+        chatPresetCallId = ""
             chatPresetMerchant = ""
             chatPresetCategory = ""
             chatPresetDateTime = null // 小组件记账按「现在」，不继承浏览月份
@@ -492,6 +496,7 @@ fun MainApp(nav: State<NavReq>) {
                             val first = drafts.firstOrNull()
                             if (first != null) {
                                 chatPresetAmount = first.amount
+                                chatPresetCallId = first.callId
                                 chatPresetMerchant = first.merchant
                                 chatPresetCategory = first.category
                                 chatPresetDateTime = null // AI 记账按「现在」，不继承浏览月份
@@ -620,6 +625,7 @@ fun MainApp(nav: State<NavReq>) {
         RecordSheet(
             editing = editingId?.let { id -> AppStore.store.txs.firstOrNull { it.id == id } },
             initialType = recordType,
+            auditCallId = chatPresetCallId,
             presetAmount = chatPresetAmount,
             presetMerchant = chatPresetMerchant,
             presetCategory = chatPresetCategory,
@@ -641,6 +647,7 @@ fun MainApp(nav: State<NavReq>) {
                     uiScope.launch {
                         delay(400)
                         chatPresetAmount = next.amount
+                        chatPresetCallId = next.callId
                         chatPresetMerchant = next.merchant
                         chatPresetCategory = next.category
                         chatPresetDateTime = null
@@ -652,6 +659,49 @@ fun MainApp(nav: State<NavReq>) {
             }
         )
     }
+
+    // v1.30 D5：AI 要改预算时的确认弹层。
+    // 放在 MainActivity 顶层而不是 ChatScreen：ChatScreen 尾部那片组合实测不渲染，弹层永远看不见。
+    com.shanji.app.data.PendingConfirm.budgets.firstOrNull()?.let { b ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = {
+                com.shanji.app.data.PendingConfirm.settle(b.callId, "rejected")
+                com.shanji.app.data.PendingConfirm.budgets.removeAt(0)
+            },
+            title = {
+                androidx.compose.material3.Text(
+                    "要改预算吗？",
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                )
+            },
+            text = {
+                androidx.compose.material3.Text(
+                    com.shanji.app.data.BudgetApply.label(b.scope, b.catKey) +
+                        " → ¥" + com.shanji.app.data.fmtAmount(b.amount) + "（月度循环）\n" +
+                        "确认后立刻生效；改了预算，超支提醒也会跟着变。提示条可撤销。",
+                    fontSize = 14.sp, lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    com.shanji.app.data.PendingConfirm.budgets.removeAt(0)
+                    val r = com.shanji.app.data.BudgetApply.set(b.scope, b.catKey, b.amount)
+                    com.shanji.app.data.PendingConfirm.settle(b.callId, "accepted")
+                    AppSnack.show(ctx, r.first.removeSuffix("（月度循环）"), "撤销") {
+                        r.second?.invoke()
+                        com.shanji.app.data.PendingConfirm.settle(b.callId, "undone")
+                    }
+                }) { androidx.compose.material3.Text("改预算") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    com.shanji.app.data.PendingConfirm.settle(b.callId, "rejected")
+                    com.shanji.app.data.PendingConfirm.budgets.removeAt(0)
+                }) { androidx.compose.material3.Text("取消") }
+            }
+        )
+    }
+
 }
 
 // （v1.21：原先的 UnderConstruction 占位页已随 R2-A/R2-B 上线移除，

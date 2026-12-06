@@ -32,6 +32,8 @@ public class McpTools {
     private final AccountRepo accountRepo;
     private final BudgetRepo budgetRepo;
     private final FixedRepo fixedRepo;
+    /** v1.30 D9：/mcp 的读写调用也要落审计，否则"可追溯率 100%"在对外开放这条路上不成立 */
+    private final com.shanji.server.ai.AiToolAuditRepo auditRepo;
     private final ObjectMapper json = new ObjectMapper();
 
     private static final ZoneId ZONE = ZoneId.systemDefault();
@@ -125,6 +127,24 @@ public class McpTools {
     // ---------------------------------------------------------------- execute
 
     public String call(Long userId, String name, Map<String, Object> args) throws Exception {
+        String result = dispatch(userId, name, args);
+        // v1.30 D9：审计落库（失败不影响调用本身）。
+        // 记的是"谁、用哪个工具、什么参数、拿回多少字"，不存结果正文（不把用户账本再抄一份）。
+        try {
+            auditRepo.save(com.shanji.server.ai.AiToolAuditEntity.builder()
+                .userId(userId)
+                .toolName(cut(name, 64))
+                .args(cut(safeJson(args), 500))
+                .resultLen(result == null ? 0 : result.length())
+                .at(System.currentTimeMillis())
+                .build());
+        } catch (Exception e) {
+            log.warn("mcp audit write failed: {}", e.toString());
+        }
+        return result;
+    }
+
+    private String dispatch(Long userId, String name, Map<String, Object> args) throws Exception {
         return switch (name) {
             case "query_transactions" -> queryTransactions(userId, args);
             case "spending_trend" -> spendingTrend(userId, args);
@@ -141,6 +161,20 @@ public class McpTools {
     }
 
     // ---------------------------------------------------------------- helpers
+
+    /** 防御性截断（D9）：列宽之外的输入不该让写入失败，也不该静默变成空串 */
+    private static String cut(String s, int max) {
+        if (s == null) return "";
+        return s.length() > max ? s.substring(0, max) : s;
+    }
+
+    private String safeJson(Map<String, Object> a) {
+        try {
+            return json.writeValueAsString(a);
+        } catch (Exception e) {
+            return "";
+        }
+    }
 
     private static String str(Map<String, Object> a, String k) {
         Object v = a.get(k);
@@ -327,6 +361,9 @@ public class McpTools {
         if (date.isBlank()) ts = System.currentTimeMillis();
         else ts = LocalDate.parse(date).atStartOfDay(ZONE).toInstant().toEpochMilli();
         long now = System.currentTimeMillis();
+        // D9：merchant/category/note 先截断到列宽内，超长输入不写失败
+        merchant = cut(merchant, 60);
+        category = cut(category, 30);
         var tx = SyncEntities.TxRecord.builder()
             .id("mcp" + UUID.randomUUID().toString().replace("-", ""))
             .userId(userId)
@@ -334,7 +371,7 @@ public class McpTools {
             .amount(amount)
             .merchant(merchant)
             .category(category)
-            .note(str(a, "note"))
+            .note(cut(str(a, "note"), 200))
             .ts(ts)
             .source("mcp")
             .accountId(str(a, "accountId").isBlank() ? "acc_cash" : str(a, "accountId"))
@@ -353,9 +390,9 @@ public class McpTools {
         var tx = txRepo.findById(id).orElseThrow(() -> new IllegalArgumentException("账单不存在：" + id));
         if (!Objects.equals(tx.getUserId(), userId)) throw new IllegalArgumentException("账单不存在：" + id);
         if (tx.getDeleted() == 1) throw new IllegalArgumentException("账单已删除：" + id);
-        if (a.containsKey("category")) tx.setCategory(str(a, "category"));
-        if (a.containsKey("merchant")) tx.setMerchant(str(a, "merchant"));
-        if (a.containsKey("note")) tx.setNote(str(a, "note"));
+        if (a.containsKey("category")) tx.setCategory(cut(str(a, "category"), 30));
+        if (a.containsKey("merchant")) tx.setMerchant(cut(str(a, "merchant"), 60));
+        if (a.containsKey("note")) tx.setNote(cut(str(a, "note"), 200));
         if (a.containsKey("amount")) {
             double v = dbl(a, "amount", tx.getAmount());
             if (v <= 0) throw new IllegalArgumentException("amount 必须为正数");

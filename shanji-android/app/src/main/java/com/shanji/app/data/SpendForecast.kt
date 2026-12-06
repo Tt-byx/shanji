@@ -89,7 +89,8 @@ object SpendForecast {
 
     /** 注入 AI 上下文的一行（让模型知道"现在什么节奏、还剩多少可花"） */
     fun aiLine(r: Result): String =
-        "本月已花 ¥${fmtAmount(r.spent)}，日均 ¥${fmtAmount(r.pace)}，" +
+        // D10：日均标注口径，避免和"整月天数"的算法各说一套
+        "本月已花 ¥${fmtAmount(r.spent)}，日均 ¥${fmtAmount(r.pace)}（按已过 ${r.dayOfMonth} 天算），" +
             "按节奏月底约 ¥${fmtAmount(r.projected)}" +
             if (r.budget > 0) "，预算 ¥${fmtAmount(r.budget)}，剩余可花 ¥${fmtAmount(r.remain)}，日均可用 ¥${fmtAmount(r.dailyAllow)}" else ""
 }

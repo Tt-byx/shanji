@@ -74,15 +74,57 @@ fun ReconcileScreen(onBack: () -> Unit) {
     var actualText by remember { mutableStateOf("") }
     var result by remember { mutableStateOf<ReconcileMath.Result?>(null) }
     var records by remember { mutableStateOf<List<ReconcileEntity>>(emptyList()) }
+    // v1.30：差额复核队列——调研 §七 要求"解释不了的差额进复核队列"，
+    // 之前只有 schema 没有状态机（pending 永不写入），这里把它做成真的队列。
+    var pendingList by remember { mutableStateOf<List<ReconcileEntity>>(emptyList()) }
     // 账单版本：写完 adjust 后账面余额要立刻跟着变
     val txVersion = AppStore.version.value
 
     fun reload() {
         scope.launch {
+            val dao = AppDatabase.getInstance(ctx).reconcileDao()
             records = withContext(Dispatchers.IO) {
-                runCatching { AppDatabase.getInstance(ctx).reconcileDao().recent(20) }
-                    .getOrDefault(emptyList())
+                runCatching { dao.recent(20) }.getOrDefault(emptyList())
             }
+            pendingList = withContext(Dispatchers.IO) {
+                runCatching { dao.byStatus("pending", 20) }.getOrDefault(emptyList())
+            }
+        }
+    }
+
+    /** 复核一条 pending：补一笔 adjust 对齐，或标记已知 */
+    fun resolve(rec: ReconcileEntity, accept: Boolean) {
+        scope.launch {
+            if (accept) {
+                val acc = AppStore.accounts.list.firstOrNull { it.id == rec.accountId }
+                if (acc != null) {
+                    withContext(Dispatchers.Main) {
+                        AppStore.store.add(
+                            newTx(
+                                type = "adjust",
+                                amount = rec.diff,
+                                merchant = "对账差额",
+                                category = "other",
+                                note = "${acc.name} 对账差额",
+                                accountId = acc.id
+                            )
+                        )
+                    }
+                }
+            }
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    AppDatabase.getInstance(ctx).reconcileDao()
+                        .setStatus(rec.id, if (accept) "accepted" else "ignored")
+                }
+            }
+            withContext(Dispatchers.Main) {
+                android.widget.Toast.makeText(
+                    ctx, if (accept) "已补一笔对账差额" else "已标记为已知",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+            reload()
         }
     }
 
@@ -220,6 +262,58 @@ fun ReconcileScreen(onBack: () -> Unit) {
                                 result = null
                                 actualText = ""
                             }) { Text("标记为已知", fontSize = 13.sp) }
+                            // v1.30：解释不了的差额先扔进复核队列，别逼用户当场做决定
+                            TextButton(onClick = {
+                                if (acc == null) return@TextButton
+                                persist(r, acc, "pending")
+                                result = null
+                                actualText = ""
+                                android.widget.Toast.makeText(
+                                    ctx, "已进复核队列，稍后在这里处理",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }) { Text("先放着", fontSize = 13.sp) }
+                        }
+                    }
+                }
+            }
+        }
+
+        // v1.30 复核队列：能复核才算"队列"，否则只是三行死 DAO
+        if (pendingList.isNotEmpty()) {
+            Spacer(Modifier.height(18.dp))
+            Text("待复核（${pendingList.size} 条）", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "解释不了的差额留在这里，你可以补一笔 adjust 把它对齐，或标记为已知。差额绝不悄悄改账。",
+                fontSize = 11.sp, lineHeight = 16.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            pendingList.forEach { rec ->
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                        Text(
+                            "${rec.ym} · ${rec.accountName}",
+                            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "账面 ¥${fmtAmount(rec.expected)} · 实际 ¥${fmtAmount(rec.actual)} · " +
+                                "差额 ${if (rec.diff > 0) "+" else "-"}¥${fmtAmount(kotlin.math.abs(rec.diff))}",
+                            fontSize = 13.sp, lineHeight = 18.sp
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = { resolve(rec, accept = true) }) {
+                                Text("补差额对齐", fontSize = 13.sp)
+                            }
+                            TextButton(onClick = { resolve(rec, accept = false) }) {
+                                Text("标记已知", fontSize = 13.sp)
+                            }
                         }
                     }
                 }

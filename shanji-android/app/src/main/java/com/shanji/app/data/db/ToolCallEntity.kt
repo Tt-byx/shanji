@@ -75,17 +75,6 @@ interface ToolCallDao {
     @Query("DELETE FROM tool_calls")
     suspend fun clear()
 
-    /**
-     * v1.25：用户点了确认/取消后回填「用户决定」。
-     * 用 `ORDER BY at DESC LIMIT 1` 定位——同一时刻界面上只会有一个待确认弹窗，
-     * 所以「最近一条 pending」就是用户刚处理的那条（比存句柄简单，也不会记错批次）。
-     */
-    @Query(
-        "UPDATE tool_calls SET userDecision = :decision " +
-            "WHERE id = (SELECT id FROM tool_calls WHERE userDecision = 'pending' ORDER BY at DESC LIMIT 1)"
-    )
-    suspend fun decideLatestPending(decision: String): Int
-
     /** v1.22 Agent 待办：按 id 改「用户决定」（待办页采纳/驳回用） */
     @Query("UPDATE tool_calls SET userDecision = :decision WHERE id = :id")
     suspend fun decide(id: Long, decision: String): Int

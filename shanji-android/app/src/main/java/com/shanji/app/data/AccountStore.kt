@@ -22,6 +22,7 @@ class AccountStore(context: Context) {
     private val db = AppDatabase.getInstance(ctx)
     private val dao = db.accountDao()
     private val txDao = db.txDao()
+    private val lockDao = db.monthLockDao()
     private val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -165,8 +166,17 @@ class AccountStore(context: Context) {
      * 两侧都置 dirty=1 + updatedAt=now：迁移后的归属必须能推给服务端，
      * 否则其它设备看到的还是旧账户。
      */
+    private suspend fun isLockedYm(ym: String): Boolean =
+        lockDao.find(ym)?.let { it.unlockTrail.isBlank() } ?: false
+
+    private fun ymOfTs(ts: Long): String =
+        java.time.Instant.ofEpochMilli(ts).atZone(java.time.ZoneId.systemDefault())
+            .toLocalDate().let { "%04d-%02d".format(it.year, it.monthValue) }
+
     private suspend fun migrateTxs(fromId: String, toId: String, now: Long) {
-        val active = txDao.listAll()   // 只迁活跃账单，墓碑不参与统计也不该改
+        // v1.30 D4：删账户迁账单原来直连 TxDao，锁了月的账目归属会被整片改掉。
+        // 这里只迁**未锁定月份**的活跃账单，锁定月的归属保持原样。
+        val active = txDao.listAll().filter { !isLockedYm(ymOfTs(it.ts)) }
         val payerIds = active.filter { it.accountId == fromId }.map { it.id }
         if (payerIds.isNotEmpty()) txDao.setAccountMany(payerIds, toId, now)
         active.filter { it.toAccountId == fromId }.forEach { e ->

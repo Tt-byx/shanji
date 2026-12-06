@@ -293,9 +293,19 @@ object SyncManager {
      * （表现为启动后台同步时列表滚动发涩）；按 200 行一片让出一次，让其它 IO 任务能插进来。
      * 每条 get/insert 本身是独立事务，不构成一个大事务，因此不会长时间锁库。
      */
+    /** v1.30 D4：这一笔所属月份是否已结账（远端不能覆盖/新增） */
+    private suspend fun isLockedTs(db: AppDatabase, ts: Long): Boolean {
+        val ym = java.time.Instant.ofEpochMilli(ts).atZone(java.time.ZoneId.systemDefault())
+            .toLocalDate().let { "%04d-%02d".format(it.year, it.monthValue) }
+        return db.monthLockDao().find(ym)?.let { it.unlockTrail.isBlank() } ?: false
+    }
+
     private suspend fun applyPull(db: AppDatabase, data: PullData) {
         data.txs.chunked(APPLY_CHUNK).forEach { chunk ->
             for (r in chunk) {
+                // v1.30 D4：月结锁定是本地账目口径的承诺，远端一条 LWW 覆盖就能把它推翻。
+                // 锁定月既不允许被覆盖，也不允许被新增（否则锁定月合计会变）。
+                if (isLockedTs(db, r.ts)) continue
                 val local = db.txDao().get(r.id)
                 if (local == null || r.updatedAt > local.updatedAt) {
                     // dirty=0：刚从服务端拉下来的行不是本地待推的变更。

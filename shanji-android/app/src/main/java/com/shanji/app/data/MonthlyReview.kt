@@ -1,6 +1,7 @@
 package com.shanji.app.data
 
 import java.time.Instant
+import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 
@@ -84,8 +85,13 @@ object MonthlyReview {
                         "（${if (pct >= 0) "+" else ""}${String.format("%.1f", pct)}%）"
                 )
             }
+            // D10（v1.30）：日均统一按「已过天数」算，和预消费拦截卡同一口径。
+            // 历史月份自然等于整月天数；当月用今天的日号，才和"照这个节奏"能对上。
             val days = ym.lengthOfMonth()
-            add("日均支出 ¥${fmtAmount(expense / days)}")
+            val elapsed = if (YearMonth.now() == ym) {
+                LocalDate.now().dayOfMonth.coerceIn(1, days)
+            } else days
+            add("日均支出 ¥${fmtAmount(expense / elapsed)}（按已过 $elapsed 天算）")
             top.firstOrNull()?.let { add("最大单笔：${it.merchant.ifBlank { "未命名" }} ¥${fmtAmount(it.amount)}") }
             if (subs.isNotEmpty()) {
                 add("固定支出 ${subs.size} 项，年费合计 ¥${fmtAmount(SubscriptionCheck.totalYearly(recurring))}")
@@ -103,7 +109,10 @@ object MonthlyReview {
                 .take(2)
                 .forEach { add("${it.label}环比涨 ${((it.ratio ?: 0.0) * 100).toInt()}%（+¥${fmtAmount(it.delta)}），值得看一眼") }
             subs.filter { it.suspectedUnused }.forEach {
-                add("「${it.rule.merchant}」近 90 天没消费，¥${fmtAmount(it.rule.amount)}/月可能白扣")
+                // D6：单位跟周期走——年付写「/年」，否则用户会以为 ¥298/月
+                val unit = if (it.rule.cycle == "yearly") "/年" else "/月"
+                val window = com.shanji.app.data.SubscriptionCheck.unusedWindowDays(it.rule)
+                add("「${it.rule.merchant}」近 ${window} 天没消费，¥${fmtAmount(it.rule.amount)}$unit 可能白扣")
             }
             subs.filter { it.priceHike }.forEach {
                 add("「${it.rule.merchant}」最近扣得比登记贵，可能涨价了")

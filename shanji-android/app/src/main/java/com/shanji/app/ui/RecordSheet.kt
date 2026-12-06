@@ -142,7 +142,12 @@ fun RecordSheet(
     /** B-3：AI 建议的来源（parse/vision/classify/chat）；null = 按老规则推断 */
     aiSource: String? = null,
     /** v1.27.3：AI 当时判定的收支方向（expense/income）；null = 没有 AI 方向可对照，不记方向留痕 */
-    aiSuggestedType: String? = null
+    aiSuggestedType: String? = null,
+    /**
+     * D2（v1.30）：这条预填来自哪次 tool_call（add_tx）。
+     * 保存 → 审计行 accepted；直接关掉 → rejected。不传则纯手动记账，不碰审计。
+     */
+    auditCallId: String = ""
 ) {
     val store = AppStore.store
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -434,6 +439,17 @@ fun RecordSheet(
         if (granted) voice.start() else nlError = "需要麦克风权限才能语音记账"
     }
 
+    /** D2：把「用户到底记没记」回写到审计行（失败静默，审计不能拦记账） */
+    fun settleAudit(accepted: Boolean) {
+        if (auditCallId.isBlank()) return
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching {
+                com.shanji.app.data.db.AppDatabase.getInstance(ctx).toolCallDao()
+                    .decideByCallId(auditCallId, if (accepted) "accepted" else "rejected")
+            }
+        }
+    }
+
     /** 保存（新增 / 编辑共用；校验 → 写库 → 学习 → 撤销快照） */
     fun saveTx() {
         val amount = parseInputMoney(amountText)
@@ -526,6 +542,7 @@ fun RecordSheet(
                         ).show()
                     }
                 }
+                settleAudit(accepted = true)
                 onDismiss()
                 // 档零#3：保存后必须有反馈 + 可撤销（原来弹层直接消失，用户不知道成没成）。
                 // v1.21：撤销从"仅内存快照"升级为**落盘 5 分钟**——进程被系统杀掉/用户划掉后台，
@@ -551,7 +568,12 @@ fun RecordSheet(
 
     IosFormSheet(
         title = if (editing == null) "记一笔" else "编辑账单",
-        onDismiss = onDismiss,
+        onDismiss = {
+            // D2：没走保存就直接关掉 = 用户放弃了这次 AI 预填 → 审计 rejected，
+            // 否则 add_tx 的 pending 行会永远挂着，待办角标清不掉。
+            settleAudit(accepted = false)
+            onDismiss()
+        },
         trailingText = "保存",
         trailingEnabled = parseInputMoney(amountText)?.let { it > 0 } == true,
         onTrailing = { saveTx() }

@@ -10,6 +10,9 @@ import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.util.Date;
 
+import lombok.extern.slf4j.Slf4j;
+
+@Slf4j
 @Service
 public class JwtService {
 
@@ -18,6 +21,27 @@ public class JwtService {
 
     @Value("${shanji.jwt.expire-days}")
     private long expireDays;
+
+    /**
+     * v1.30 D8：密钥体检。
+     *
+     * 仓库里曾经有明文默认值；一旦生产用默认密钥起服务，任何人拿到仓库就能伪造任意用户 token，
+     * 再顺着 MCP token 读写别人账本。这里在启动时就把话说清楚（不直接崩，是为了本地开发还能跑）。
+     */
+    @jakarta.annotation.PostConstruct
+    void guardSecret() {
+        int len = secret == null ? 0 : secret.length();
+        boolean weak = len < 32
+            || secret.contains("change-me") || secret.contains("CHANGE_ME")
+            || secret.contains("shanji-dev-secret");
+        if (weak) {
+            log.error("==========================================================");
+            log.error("JWT 密钥过弱（长度 {}）：生产环境请用 32 字节以上随机串", len);
+            log.error("生成：openssl rand -hex 32  → 写入环境变量 JWT_SECRET");
+            log.error("当前密钥可被猜中，任何人可伪造他人登录态与 MCP token");
+            log.error("==========================================================");
+        }
+    }
 
     private SecretKey key() {
         return Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));

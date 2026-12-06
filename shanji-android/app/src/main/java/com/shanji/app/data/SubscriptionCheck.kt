@@ -21,7 +21,14 @@ data class SubInsight(
 
 object SubscriptionCheck {
 
-    private const val UNUSED_DAYS = 90L
+    /**
+     * 「疑似不用」的判定窗口（v1.30 D6 修）。
+     *
+     * 原来的固定 90 天对年付订阅是**结构性误判**：年付一年才扣一次，lastSeen 最大 365 天，
+     * 必然 >90 → 永远被判"白扣"。窗口必须跟着周期走：年付给 400 天（一年 + 缓冲）。
+     */
+    fun unusedWindowDays(r: Recurring): Long = if (r.cycle == "yearly") 400L else 90L
+
     private const val HIKE_RATIO = 1.10
 
     fun yearly(r: Recurring): Double =
@@ -36,7 +43,7 @@ object SubscriptionCheck {
                 (it.merchant.contains(r.merchant) || r.merchant.contains(it.merchant))
         }
         val lastSeen = similar.maxOfOrNull { it.ts } ?: 0L
-        val unused = lastSeen == 0L || (now - lastSeen) > UNUSED_DAYS * 86_400_000L
+        val unused = lastSeen == 0L || (now - lastSeen) > unusedWindowDays(r) * 86_400_000L
         val latest = similar.maxByOrNull { it.ts }
         val hike = latest != null && latest.amount > r.amount * HIKE_RATIO
         return SubInsight(r, yearly(r), unused, hike, lastSeen)

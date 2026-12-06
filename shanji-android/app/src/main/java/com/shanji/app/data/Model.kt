@@ -187,6 +187,7 @@ fun newTx(
  * 内部由 tx.json 文件改为 Room；UI 调用点无需改动。
  * v1.21 新增批量写入口 setCategory/setAccount（多选后一条 UPDATE 改完，不再逐条 update）。 */
 class TxStore(context: Context) {
+    private val ctx = context.applicationContext
     private val prefs = context.getSharedPreferences("shanji_flags", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
     /** 导出专用：默认值也写出来（见 exportJson 注释），读旧文件仍走上面的 json */
@@ -228,7 +229,7 @@ class TxStore(context: Context) {
                     json.decodeFromString<List<Tx>>(file.readText())
                 }.getOrDefault(emptyList())
                 if (list.isNotEmpty() && dao.count() == 0) {
-                    dao.insertAll(list.map { it.toEntity() })
+                    dao.insertAll(list.filter { !isLocked(ymOf(it.ts)) }.map { it.toEntity() })
                 }
             }
             file.renameTo(context.getFileStreamPath("tx.json.bak"))
@@ -250,11 +251,27 @@ class TxStore(context: Context) {
     private suspend fun isLocked(ym: String): Boolean =
         lockDao.find(ym)?.let { it.unlockTrail.isBlank() } ?: false
 
+    /**
+     * D4 交互修（v1.30）：锁定月被拦截时要让用户看见。
+     * 原来只写 Log.w——用户点了保存、账没变、界面毫无反应，账务产品里这是最伤信任的 bug。
+     */
+    fun notifyLocked(ym: String) {
+        val label = if (ym.length >= 7) "${ym.substring(0, 4)}年${ym.substring(5)}月" else ym
+        scope.launch(Dispatchers.Main) {
+            android.widget.Toast.makeText(
+                ctx, "$label 已结账，这笔账单不能改", android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    /** 某笔账单所在月份是否已锁定（给 SyncManager / AccountStore / CSV 导入这些旁路入口用） */
+    suspend fun isMonthLocked(ts: Long): Boolean = isLocked(ymOf(ts))
+
     fun add(tx: Tx) {
         scope.launch {
             // v1.26：月结锁定——锁定月的账单不允许增删改
             if (isLocked(ymOf(tx.ts))) {
-                android.util.Log.w("SHANJI", "month locked, skip add " + ymOf(tx.ts))
+                notifyLocked(ymOf(tx.ts))
                 return@launch
             }
             dao.insert(tx.toEntity(updatedAt = SyncClock.now()))
@@ -263,9 +280,17 @@ class TxStore(context: Context) {
     }
     fun update(tx: Tx) {
         scope.launch {
-            // v1.26：月结锁定——锁定月的账单不允许增删改
-            if (isLocked(ymOf(tx.ts))) {
-                android.util.Log.w("SHANJI", "month locked, skip update " + ymOf(tx.ts))
+            // v1.26 / v1.30 D4：锁定月的账单不允许增删改——**新旧月份都要校验**，
+            // 否则把 11 月（已锁定）的账单日期改成 12 月就绕过去了，11 月的合计被动过。
+            val stored = dao.get(tx.id)?.toDomain()
+            val oldYm = stored?.let { ymOf(it.ts) }
+            val newYm = ymOf(tx.ts)
+            if (oldYm != null && oldYm != newYm && isLocked(oldYm)) {
+                notifyLocked(oldYm)
+                return@launch
+            }
+            if (isLocked(newYm)) {
+                notifyLocked(newYm)
                 return@launch
             }
             dao.update(tx.toEntity(updatedAt = SyncClock.now()))
@@ -277,7 +302,7 @@ class TxStore(context: Context) {
             // v1.26：月结锁定——锁定月的账单不允许增删改
             val tx = dao.get(id)?.toDomain()
             if (tx != null && isLocked(ymOf(tx.ts))) {
-                android.util.Log.w("SHANJI", "month locked, skip remove " + ymOf(tx.ts))
+                notifyLocked(ymOf(tx.ts))
                 return@launch
             }
             dao.delete(id, SyncClock.now())
@@ -287,6 +312,12 @@ class TxStore(context: Context) {
     /** 撤销删除（A7）：把软删墓碑置回活跃——数据层早已留了墓碑，这里补上回滚入口 */
     fun restore(id: String) {
         scope.launch {
+            // v1.30 D4：撤销删除也不能把锁定月的账单复活
+            val stored = dao.get(id)?.toDomain()
+            if (stored != null && isLocked(ymOf(stored.ts))) {
+                notifyLocked(ymOf(stored.ts))
+                return@launch
+            }
             dao.restore(id, SyncClock.now())
             AppStore.notifyChanged()
         }
@@ -306,15 +337,31 @@ class TxStore(context: Context) {
     }
     fun clear() {
         scope.launch {
-            dao.softClear(SyncClock.now())
+            // v1.30 D4：整库清空不能连带把已结账月份清掉（否则锁定月的合计直接归零）
+            val lockedRows = txs.filter { isLocked(ymOf(it.ts)) }
+            if (lockedRows.isNotEmpty()) {
+                dao.deleteMany(txs.filter { !isLocked(ymOf(it.ts)) }.map { it.id }, SyncClock.now())
+                notifyLocked(ymOf(lockedRows.first().ts))
+            } else {
+                dao.softClear(SyncClock.now())
+            }
             AppStore.notifyChanged()
         }
     }
     fun replaceAll(list: List<Tx>) {
         scope.launch {
-            // 软清空（墓碑）→ 恢复的行覆盖墓碑，未包含的行保持删除态并可同步传播
-            dao.softClear(SyncClock.now())
-            dao.insertAll(list.map { it.toEntity(updatedAt = SyncClock.now()) })
+            // v1.30 D4：备份恢复也不能动已结账月份——
+            // 锁定月的行既不参与"清空"，外部带进来的同名行也不覆盖它。
+            val lockedRows = txs.filter { isLocked(ymOf(it.ts)) }
+            val lockedIds = lockedRows.map { it.id }.toSet()
+            if (lockedRows.isEmpty()) {
+                dao.softClear(SyncClock.now())
+            } else {
+                dao.deleteMany(txs.filter { !isLocked(ymOf(it.ts)) }.map { it.id }, SyncClock.now())
+            }
+            val incoming = list.filter { it.id !in lockedIds && !isLocked(ymOf(it.ts)) }
+            dao.insertAll(incoming.map { it.toEntity(updatedAt = SyncClock.now()) })
+            if (lockedRows.isNotEmpty()) notifyLocked(ymOf(lockedRows.first().ts))
             AppStore.notifyChanged()
         }
     }
@@ -365,7 +412,15 @@ class TxStore(context: Context) {
     fun addAll(list: List<Tx>) {
         if (list.isEmpty()) return
         scope.launch {
-            dao.insertAll(list.map { it.toEntity(updatedAt = SyncClock.now()) })
+            // v1.30 D4：CSV 行自带日期，可以落在已结账月份 —— 导入也要过锁
+            val blocked = list.filter { isLocked(ymOf(it.ts)) }
+            val allowed = list - blocked
+            if (allowed.isEmpty()) {
+                notifyLocked(ymOf(blocked.first().ts))
+                return@launch
+            }
+            if (blocked.isNotEmpty()) notifyLocked(ymOf(blocked.first().ts))
+            dao.insertAll(allowed.map { it.toEntity(updatedAt = SyncClock.now()) })
             AppStore.notifyChanged()
         }
     }
@@ -466,6 +521,8 @@ object AppStore {
             if (!this::budgets.isInitialized) budgets = BudgetStore(context.applicationContext)
             if (!this::goals.isInitialized) goals = GoalStore(context.applicationContext)
             if (!this::skills.isInitialized) skills = SkillStore(context.applicationContext)
+            // v1.30 D5：预算确认弹层由 MainActivity 渲染，这里只把 context 交过去
+            com.shanji.app.data.PendingConfirm.init(context.applicationContext)
             if (!this::recurring.isInitialized) {
                 recurring = RecurringStore(context.applicationContext)
                 // 启动时补记周期账单：涉及写库，放 IO 协程避免拖慢首帧，也不裸开线程

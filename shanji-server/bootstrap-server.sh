@@ -39,8 +39,7 @@ Environment=MYSQL_PORT=3306
 Environment=MYSQL_DB=shanji
 Environment=MYSQL_USER=shanji
 Environment=MYSQL_PASSWORD=shanji123
-Environment=JWT_SECRET=CHANGE_ME_TO_A_LONG_RANDOM_STRING
-Environment=GLM_API_KEY=CHANGE_ME
+EnvironmentFile=/etc/shanji/env
 Environment=GLM_BASE_URL=https://api.deepseek.com
 Environment=GLM_MODEL=deepseek-flash
 ExecStart=/usr/bin/java -Xmx320m -Djava.net.preferIPv4Stack=true -jar /opt/shanji/app.jar
