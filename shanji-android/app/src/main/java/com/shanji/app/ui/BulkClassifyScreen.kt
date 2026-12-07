@@ -57,6 +57,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.shanji.app.ui.common.IosBackTitle
+import com.shanji.app.ui.common.IosTextButton
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.AiCallException
 import com.shanji.app.data.AiClient
@@ -401,27 +403,13 @@ fun BulkClassifyScreen(onBack: () -> Unit, onApplied: (Int) -> Unit) {
             .padding(horizontal = 20.dp)
     ) {
         // ---------------- 页头 ----------------
-        Row(
-            Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack, "返回",
-                    tint = MaterialTheme.colorScheme.onSurface
-                )
-            }
-            Text("批量归类", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.weight(1f))
+        IosBackTitle("批量归类", onBack) {
             // 审阅阶段发现选错了 → 回到选范围（不丢账本数据，只是重新请求）
             if (reviewing) {
-                TextButton(
-                    onClick = {
-                        recs.clear(); pickerTxId = null; confirming = false
-                        errorMsg = null; noteMsg = null
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) { Text("重新选", fontSize = 13.sp) }
+                IosTextButton("重新选") {
+                    recs.clear(); pickerTxId = null; confirming = false
+                    errorMsg = null; noteMsg = null
+                }
             }
         }
 
@@ -430,11 +418,6 @@ fun BulkClassifyScreen(onBack: () -> Unit, onApplied: (Int) -> Unit) {
             Text(
                 "${recs.size} 笔建议，已选中 ${kept.size} 笔",
                 fontSize = 15.sp, fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                "点建议分类可以改；右侧「采纳」关掉，这一笔就不动。",
-                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 2.dp)
             )
         } else {
             // ---------------- 选范围汇总 ----------------

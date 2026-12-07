@@ -2,6 +2,7 @@ package com.shanji.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -45,6 +46,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.shanji.app.ui.common.IosBackTitle
+import com.shanji.app.ui.common.IosSegmented
+import com.shanji.app.ui.common.bringIntoViewOnFocus
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.SyncManager
 import com.shanji.app.ui.common.ButtonLabel
@@ -96,28 +100,16 @@ fun LoginScreen(onBack: () -> Unit, onLoggedIn: () -> Unit) {
             .imePadding() // Android 15+ 键盘不缩窗口：否则密码框会被键盘盖住
             .padding(horizontal = 24.dp)
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 24.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = MaterialTheme.colorScheme.onSurface)
-            }
-            Text("云同步", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        }
+        IosBackTitle("云同步", onBack)
 
         // 登录 / 注册 切换
-        Row(Modifier.padding(bottom = 20.dp)) {
-            listOf("login" to "登录", "register" to "注册").forEach { (k, label) ->
-                val selected = mode == k
-                Text(
-                    label, fontSize = 15.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (selected) Primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .clickable { mode = k; error = null }
-                        .padding(end = 28.dp)
-                )
+        Box(Modifier.padding(top = 8.dp, bottom = 20.dp)) {
+            IosSegmented(
+                listOf("登录", "注册"),
+                if (mode == "login") 0 else 1
+            ) { idx ->
+                mode = if (idx == 0) "login" else "register"
+                error = null
             }
         }
 
@@ -137,7 +129,7 @@ fun LoginScreen(onBack: () -> Unit, onLoggedIn: () -> Unit) {
                 focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
                 unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant
             ),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().bringIntoViewOnFocus()
         )
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(
@@ -172,7 +164,7 @@ fun LoginScreen(onBack: () -> Unit, onLoggedIn: () -> Unit) {
                 focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
                 unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant
             ),
-            modifier = Modifier.fillMaxWidth().focusRequester(passwordFocus)
+            modifier = Modifier.fillMaxWidth().focusRequester(passwordFocus).bringIntoViewOnFocus()
         )
         Spacer(Modifier.height(20.dp))
 

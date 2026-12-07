@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.shanji.app.ui.common.IosBackTitle
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.Ledger
@@ -82,15 +83,7 @@ fun CalendarScreen(onBack: () -> Unit) {
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = MaterialTheme.colorScheme.onSurface)
-            }
-            Text("日历", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.weight(1f))
+        IosBackTitle("日历", onBack) {
             IconButton(onClick = { ym = ym.minusMonths(1) }) {
                 Icon(
                     Icons.AutoMirrored.Filled.KeyboardArrowLeft,
@@ -99,7 +92,6 @@ fun CalendarScreen(onBack: () -> Unit) {
             }
             Text(
                 "${ym.year}年${ym.monthValue}月", fontSize = 15.sp,
-                // U13：不锁固定宽度（96dp 在字体缩放 ≥1.15x 必截断），padding 自适应
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 4.dp)
             )

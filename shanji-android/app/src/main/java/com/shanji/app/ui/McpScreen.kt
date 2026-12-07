@@ -42,6 +42,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.shanji.app.ui.common.IosBackTitle
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.SyncManager
 import com.shanji.app.data.net.ApiFactory
@@ -112,22 +113,13 @@ fun McpScreen(onBack: () -> Unit) {
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = MaterialTheme.colorScheme.onSurface)
-            }
-            Text("MCP 接入", fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        }
+        IosBackTitle("MCP 接入", onBack)
 
         if (!logged) {
-            Spacer(Modifier.height(30.dp))
+            Spacer(Modifier.height(60.dp))
             Text(
-                "先登录云同步账号，才能给外部 Agent 开接入 token。\n" +
-                    "MCP 走的是你的云同步账本，未登录时没有可开放的数据。",
-                fontSize = 13.sp, lineHeight = 20.sp,
+                "未登录",
+                fontSize = 15.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(80.dp))

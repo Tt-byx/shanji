@@ -50,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -64,6 +65,19 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.sp
 import com.shanji.app.ui.theme.Primary
 import com.shanji.app.ui.theme.Red
@@ -190,19 +204,16 @@ fun IosRow(
             title,
             style = MaterialTheme.typography.bodyLarge,
             color = titleColor,
-            modifier = Modifier.weight(1f, fill = false)
+            modifier = Modifier.weight(1f)
         )
         if (value != null) {
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(8.dp))
             Text(
                 value,
                 style = MaterialTheme.typography.bodyLarge,
                 color = valueColor,
-                textAlign = TextAlign.End,
-                modifier = Modifier.weight(1f)
+                textAlign = TextAlign.End
             )
-        } else {
-            Spacer(Modifier.weight(1f))
         }
         if (trailing != null) trailing()
         if (chevron) {
@@ -292,6 +303,7 @@ fun IosTextButton(
 fun IosFormSheet(
     title: String,
     onDismiss: () -> Unit,
+    leadingText: String = "取消",
     trailingText: String? = null,
     trailingEnabled: Boolean = true,
     onTrailing: (() -> Unit)? = null,
@@ -324,14 +336,50 @@ fun IosFormSheet(
                 IosNavBar(
                     title = title,
                     onLeading = { if (!closing) closing = true },
+                    leadingText = leadingText,
                     trailingText = trailingText,
                     trailingEnabled = trailingEnabled,
                     onTrailing = { if (!closing) onTrailing?.invoke() }
                 )
-                Box(Modifier.weight(1f)) { content() }
+                Box(Modifier.weight(1f).imePadding()) { content() }
                 Spacer(Modifier.height(WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()))
             }
         }
+    }
+}
+
+/**
+ * 与 [IosFormSheet] 相同的表单，但放在独立 Dialog 窗口里。
+ * 宿主页里直接摆 Surface 会被底栏/浮层按组合树 z 序压住；开成 Dialog 才能盖住整屏。
+ */
+@Composable
+fun IosFormSheetOverlay(
+    title: String,
+    onDismiss: () -> Unit,
+    leadingText: String = "取消",
+    trailingText: String? = null,
+    trailingEnabled: Boolean = true,
+    onTrailing: (() -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        val dialogWindowProvider = LocalView.current.parent as? DialogWindowProvider
+        SideEffect { dialogWindowProvider?.window?.setDimAmount(0f) }
+        IosFormSheet(
+            title = title,
+            onDismiss = onDismiss,
+            leadingText = leadingText,
+            trailingText = trailingText,
+            trailingEnabled = trailingEnabled,
+            onTrailing = onTrailing,
+            content = content
+        )
     }
 }
 
@@ -445,6 +493,249 @@ fun IosWheel(
                     )
                 )
         )
+    }
+}
+
+/* ============================ v1.35 表单与子页 ============================ */
+
+/** 子页大标题：返回箭头 + Large Title，与 5 个 Tab 页同字号 */
+@Composable
+fun IosBackTitle(
+    title: String,
+    onBack: () -> Unit,
+    trailing: (@Composable RowScope.() -> Unit)? = null
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(44.dp).clickable(role = Role.Button, onClick = onBack),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "返回",
+                tint = Primary,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        Text(
+            title,
+            style = MaterialTheme.typography.displayLarge,
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.weight(1f)
+        )
+        trailing?.invoke(this)
+    }
+}
+
+/** 表单数字行：标签左、输入右对齐、单位在后；无框线，靠分组与分隔线分区 */
+@Composable
+fun IosNumberRow(
+    label: String,
+    value: String,
+    onChange: (String) -> Unit,
+    suffix: String = "元"
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 44.dp)
+            .padding(horizontal = 16.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        BasicTextField(
+            value = value,
+            onValueChange = { onChange(sanitizeNumber(it, true)) },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.End
+            ),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Decimal,
+                imeAction = ImeAction.Next
+            ),
+            modifier = Modifier.widthIn(min = 56.dp, max = 160.dp).bringIntoViewOnFocus(),
+            decorationBox = { inner ->
+                Box(contentAlignment = Alignment.CenterEnd) {
+                    if (value.isEmpty()) {
+                        Text(
+                            "0",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                            textAlign = TextAlign.End
+                        )
+                    }
+                    inner()
+                }
+            }
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(suffix, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** 表单文本行（单行、右对齐、无框线） */
+@Composable
+fun IosTextFieldRow(
+    label: String,
+    value: String,
+    placeholder: String,
+    onChange: (String) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 44.dp)
+            .padding(horizontal = 16.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        BasicTextField(
+            value = value,
+            onValueChange = onChange,
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.End
+            ),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            modifier = Modifier.widthIn(min = 80.dp, max = 220.dp).bringIntoViewOnFocus(),
+            decorationBox = { inner ->
+                Box(contentAlignment = Alignment.CenterEnd) {
+                    if (value.isEmpty()) {
+                        Text(
+                            placeholder,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                            textAlign = TextAlign.End
+                        )
+                    }
+                    inner()
+                }
+            }
+        )
+    }
+}
+
+/** 开关行（iOS 绿） */
+@Composable
+fun IosSwitchRow(
+    label: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 44.dp)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedTrackColor = com.shanji.app.ui.theme.Green
+            )
+        )
+    }
+}
+
+/**
+ * iOS Alert：270dp、22dp 圆角、标题 + 可选一行数据说明、底部两条 44dp 动作。
+ * 没有 Material 的 28dp 大圆角与撑满宽度的按钮——那两处是平台辨识度最高的差异。
+ */
+@Composable
+fun IosAlert(
+    title: String,
+    confirmText: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    message: String? = null,
+    dismissText: String = "取消",
+    destructive: Boolean = false
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.width(270.dp)
+        ) {
+            Column {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.headlineMedium,
+                        textAlign = TextAlign.Center
+                    )
+                    if (!message.isNullOrBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+                Box(
+                    Modifier.fillMaxWidth().height(0.5.dp)
+                        .background(MaterialTheme.colorScheme.outline)
+                )
+                Row(Modifier.fillMaxWidth().height(44.dp)) {
+                    Box(
+                        Modifier.weight(1f).fillMaxHeight()
+                            .clickable(role = Role.Button, onClick = onDismiss),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(dismissText, fontSize = 17.sp, color = Primary)
+                    }
+                    Box(
+                        Modifier.width(0.5.dp).fillMaxHeight()
+                            .background(MaterialTheme.colorScheme.outline)
+                    )
+                    Box(
+                        Modifier.weight(1f).fillMaxHeight()
+                            .clickable(role = Role.Button, onClick = onConfirm),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            confirmText,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (destructive) Red else Primary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 导入/等待态：无按钮、无说明，只有进度与一个词 */
+@Composable
+fun IosProgressDialog(text: String) {
+    Dialog(onDismissRequest = {}) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.width(200.dp)
+        ) {
+            Column(
+                Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                CircularProgressIndicator(
+                    color = Primary,
+                    modifier = Modifier.size(28.dp)
+                )
+                Spacer(Modifier.height(14.dp))
+                Text(text, style = MaterialTheme.typography.headlineMedium)
+            }
+        }
     }
 }
 

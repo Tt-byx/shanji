@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.shanji.app.ui.common.IosBackTitle
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.CatRule
@@ -277,36 +278,7 @@ fun AiMemoryScreen(onBack: () -> Unit) {
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
             .padding(horizontal = 20.dp)
     ) {
-        item {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack, "返回",
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                Text("AI 记忆", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-
-        item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
-            ) {
-                Text(
-                    "这是你教过 AI 的分类规则。改一次、删一条，下一次记账立刻生效；" +
-                        "AI 不会偷偷用你没同意的规则。",
-                    fontSize = 13.sp, lineHeight = 20.sp,
-                    modifier = Modifier.padding(14.dp)
-                )
-            }
-        }
+        item { IosBackTitle("AI 记忆", onBack) }
 
         item { SectionTitle("我教过它什么") }
 

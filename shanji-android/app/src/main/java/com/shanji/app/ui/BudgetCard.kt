@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -38,6 +39,11 @@ import com.shanji.app.data.Categories
 import com.shanji.app.data.fmtAmount
 import com.shanji.app.data.fmtInput
 import com.shanji.app.data.parseInputMoney
+import com.shanji.app.ui.common.IosDivider
+import com.shanji.app.ui.common.IosFormSheetOverlay
+import com.shanji.app.ui.common.IosGroup
+import com.shanji.app.ui.common.IosNumberRow
+import com.shanji.app.ui.common.IosSectionHeader
 import com.shanji.app.data.round2
 import com.shanji.app.ui.common.NumberField
 import com.shanji.app.ui.common.SkeletonBlock
@@ -215,7 +221,7 @@ private fun PrevMonthLine(prevInfo: Pair<Double, Double?>?) {
     }
 }
 
-/** 预算设置弹窗（我的页 / 统计页空态共用一份实现） */
+/** 预算设置（我的页 / 统计页空态共用一份实现） */
 @Composable
 fun BudgetDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -231,45 +237,36 @@ fun BudgetDialog(onDismiss: () -> Unit) {
             }
         }
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("预算设置") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                // 调研 #9：9 个预算框统一数字键盘 + 非法字符过滤，交给 NumberField 收口
-                NumberField(
-                    value = totalText,
-                    onValueChange = { totalText = it },
-                    label = "本月总预算",
-                    suffix = "元",
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(12.dp))
-                Categories.all.forEach { c ->
-                    NumberField(
-                        value = catTexts[c.key] ?: "",
-                        onValueChange = { catTexts[c.key] = it },
-                        label = "${c.label}预算",
-                        suffix = "元",
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
-                    )
+    IosFormSheetOverlay(
+        title = "预算",
+        onDismiss = onDismiss,
+        trailingText = "保存",
+        onTrailing = {
+            // 用 parseInputMoney 而不是 toDoubleOrNull：旧版回填带千分位逗号，
+            // 直解会把 ¥1,000 的预算静默写成 0（等于把预算清空）
+            budgets.set("total", "", parseInputMoney(totalText) ?: 0.0)
+            Categories.all.forEach { c ->
+                budgets.set("category", c.key, parseInputMoney(catTexts[c.key] ?: "") ?: 0.0)
+            }
+            android.widget.Toast.makeText(context, "预算已保存", android.widget.Toast.LENGTH_SHORT).show()
+            onDismiss()
+        }
+    ) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            IosSectionHeader("本月")
+            IosGroup {
+                IosNumberRow("总预算", totalText, { totalText = it })
+            }
+            IosSectionHeader("分类")
+            IosGroup {
+                Categories.all.forEachIndexed { i, c ->
+                    IosNumberRow(c.label, catTexts[c.key] ?: "", { catTexts[c.key] = it })
+                    if (i < Categories.all.lastIndex) IosDivider()
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                // 用 parseInputMoney 而不是 toDoubleOrNull：旧版回填带千分位逗号，
-                // 直解会把 ¥1,000 的预算静默写成 0（等于把预算清空）
-                budgets.set("total", "", parseInputMoney(totalText) ?: 0.0)
-                Categories.all.forEach { c ->
-                    budgets.set("category", c.key, parseInputMoney(catTexts[c.key] ?: "") ?: 0.0)
-                }
-                android.widget.Toast.makeText(context, "预算已保存", android.widget.Toast.LENGTH_SHORT).show()
-                onDismiss()
-            }) { Text("保存") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
 }
 
 /** 预算行的唯一标识：与按月快照的 (scope, category) 口径一致 */

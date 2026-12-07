@@ -110,6 +110,7 @@ import com.shanji.app.ui.common.IosSectionHeader
 import com.shanji.app.ui.common.IosSegmented
 import com.shanji.app.ui.common.IosTextButton
 import com.shanji.app.ui.common.IosWheel
+import com.shanji.app.ui.common.bringIntoViewOnFocus
 import com.shanji.app.ui.common.PillChip
 import com.shanji.app.ui.theme.ChipGray
 import com.shanji.app.ui.theme.Primary
@@ -593,7 +594,6 @@ fun RecordSheet(
             Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .imePadding()
         ) {
             /* 金额 —— 表单唯一的主角，其余元素全部退到灰阶 */
             Column(
@@ -644,7 +644,7 @@ fun RecordSheet(
                     keyboardActions = KeyboardActions(onNext = { merchantFocus.requestFocus() }),
                     singleLine = true,
                     visualTransformation = currencyVisual,
-                    modifier = Modifier.width(300.dp).focusRequester(amountFocus),
+                    modifier = Modifier.width(300.dp).focusRequester(amountFocus).bringIntoViewOnFocus(),
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.Center) {
                             if (amountText.isEmpty()) {
@@ -714,7 +714,7 @@ fun RecordSheet(
                             ),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(onDone = { keyboard?.hide() }),
-                            modifier = Modifier.weight(1f).focusRequester(merchantFocus),
+                            modifier = Modifier.weight(1f).focusRequester(merchantFocus).bringIntoViewOnFocus(),
                             decorationBox = { inner ->
                                 Box {
                                     if (merchant.isEmpty()) {
@@ -787,7 +787,7 @@ fun RecordSheet(
                                 keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done
                             ),
                             keyboardActions = KeyboardActions(onDone = { keyboard?.hide() }),
-                            modifier = Modifier.width(90.dp),
+                            modifier = Modifier.width(90.dp).bringIntoViewOnFocus(),
                             decorationBox = { inner ->
                                 Box {
                                     if (feeText.isEmpty()) {
@@ -824,7 +824,7 @@ fun RecordSheet(
                         textStyle = TextStyle(
                             fontSize = 17.sp, color = MaterialTheme.colorScheme.onSurface
                         ),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).bringIntoViewOnFocus(),
                         decorationBox = { inner ->
                             Box {
                                 if (note.isEmpty()) {
@@ -864,7 +864,7 @@ fun RecordSheet(
                             textStyle = TextStyle(
                                 fontSize = 17.sp, color = MaterialTheme.colorScheme.onSurface
                             ),
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).bringIntoViewOnFocus(),
                             decorationBox = { inner ->
                                 Box {
                                     if (nlText.isEmpty()) {

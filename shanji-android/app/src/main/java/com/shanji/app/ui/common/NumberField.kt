@@ -92,7 +92,7 @@ fun NumberField(
  * 注意这里**不**做"最多两位小数"的限制：用户正打到 "12." 时会被打断；
  * 提交端统一 `toDoubleOrNull()` + `fmtAmount()` 收口，展示层不会出现三位小数。
  */
-private fun sanitizeNumber(raw: String, decimal: Boolean): String {
+internal fun sanitizeNumber(raw: String, decimal: Boolean): String {
     var out = raw.filter { it.isDigit() || (decimal && it == '.') }
     if (out.length > 10) out = out.take(10)
     if (!decimal) return out

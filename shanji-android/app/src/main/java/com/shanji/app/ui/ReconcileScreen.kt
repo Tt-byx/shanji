@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.shanji.app.ui.common.IosBackTitle
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.Account
 import com.shanji.app.data.AppStore
@@ -294,18 +295,7 @@ fun ReconcileScreen(onBack: () -> Unit) {
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack, "返回",
-                    tint = MaterialTheme.colorScheme.onSurface
-                )
-            }
-            Text("账户对账", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        }
+        IosBackTitle("账户对账", onBack)
 
         // 账户选择
         Text("账户", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

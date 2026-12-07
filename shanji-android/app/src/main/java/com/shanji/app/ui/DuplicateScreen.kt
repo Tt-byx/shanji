@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.shanji.app.ui.common.IosBackTitle
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.AiClient
 import com.shanji.app.data.AppStore
@@ -229,19 +230,8 @@ fun DuplicateScreen(onBack: () -> Unit, onEdit: (String) -> Unit) {
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
             // ---- 标题栏 ----
-            Row(
-                Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack, "返回",
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                Text("疑似重复账单", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.weight(1f))
-                // 只有存在候选才可点：没有候选时调 AI 是纯浪费 token，也给不出任何东西
+            IosBackTitle("疑似重复账单", onBack) {
+                // 只有存在候选才可点：没有候选时调 AI 是纯浪费 token
                 TextButton(
                     onClick = { runAiReview() },
                     enabled = groups.isNotEmpty() && aiState != AiReviewState.Running
@@ -255,18 +245,6 @@ fun DuplicateScreen(onBack: () -> Unit, onEdit: (String) -> Unit) {
                     }
                 }
             }
-
-            Text(
-                "只列出可疑组，不会自动合并；勾选后由你决定删哪几笔。",
-                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 17.sp
-            )
-            // 用户最容易走错的一条路径：打开每笔点「保存修改」并不会让这一组消失
-            // （金额/商户/日期没变，判据仍成立）。明确告诉他确认不是重复的正确出口。
-            Text(
-                "确认是两次真实消费 → 点组右上角「不是重复」，以后不再提示；只改分类/备注不会让本组消失。",
-                fontSize = 11.sp, color = MaterialTheme.colorScheme.outline, lineHeight = 16.sp,
-                modifier = Modifier.padding(top = 4.dp)
-            )
 
             // ---- AI 复核结果/失败提示（一行，不占版面也不阻塞）----
             when (aiState) {

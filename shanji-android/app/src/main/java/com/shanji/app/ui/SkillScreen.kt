@@ -43,6 +43,11 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.shanji.app.ui.common.IosBackTitle
+import com.shanji.app.ui.common.IosDivider
+import com.shanji.app.ui.common.IosGroup
+import com.shanji.app.ui.common.IosRow
+import com.shanji.app.ui.common.IosTextButton
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.Skill
@@ -106,50 +111,14 @@ fun SkillScreen(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
-            }
-            Text(
-                "Agent 技能",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = { showAdd = true }) {
-                Icon(Icons.Filled.Add, "新建技能")
-            }
+        IosBackTitle("Agent 技能", onBack) {
+            IosTextButton("添加") { showAdd = true }
         }
 
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(14.dp)) {
-                Text(
-                    "技能 = 一句话触发 + 一条可执行流程。点「运行」它就自己去查账、算数、给结论。",
-                    fontSize = 12.sp, lineHeight = 18.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "自己建的技能、别人分享的技能，都可以在这里导入导出。",
-                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TextButton(onClick = { showImport = true }) {
-                        Text("导入技能", fontSize = 13.sp)
-                    }
-                    TextButton(onClick = { showAdd = true }) {
-                        Text("一句话新建", fontSize = 13.sp)
-                    }
-                }
-            }
+        IosGroup {
+            IosRow("导入技能", chevron = true) { showImport = true }
+            IosDivider()
+            IosRow("一句话新建", chevron = true) { showAdd = true }
         }
 
         Spacer(Modifier.height(12.dp))

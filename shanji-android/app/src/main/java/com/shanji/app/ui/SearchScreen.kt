@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.shanji.app.ui.common.IosBackTitle
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.Account
 import com.shanji.app.data.AiCallException
@@ -222,15 +223,7 @@ fun SearchScreen(onBack: () -> Unit, onEdit: (String) -> Unit = {}) {
             .imePadding() // 键盘弹出时整页上推，不遮住输入框与结果
             .padding(horizontal = 20.dp)
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = MaterialTheme.colorScheme.onSurface)
-            }
-            Text("搜索账单", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        }
+        IosBackTitle("搜索账单", onBack)
 
         // 关键词框：商户/备注/分类模糊匹配，纯数字按金额精确匹配（搜 8 只命中 ¥8.00）
         OutlinedTextField(
