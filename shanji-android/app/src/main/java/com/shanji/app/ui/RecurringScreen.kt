@@ -43,7 +43,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.Box
 import com.shanji.app.ui.common.IosBackTitle
+import com.shanji.app.ui.common.IosDivider
+import com.shanji.app.ui.common.IosFormSheetOverlay
+import com.shanji.app.ui.common.IosGroup
+import com.shanji.app.ui.common.IosNumberRow
+import com.shanji.app.ui.common.IosRow
+import com.shanji.app.ui.common.IosSectionHeader
+import com.shanji.app.ui.common.IosTextFieldRow
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.Categories
@@ -239,72 +247,51 @@ fun RecurringScreen(onBack: () -> Unit) {
         val result = scan
         val found = result?.items ?: emptyList()
         val noData = result?.error == "没有可分析的账单"
-        AlertDialog(
-            onDismissRequest = { showDetect = false },
-            title = {
-                // 三态标题：有结果 / AI 通了没新的 / AI 不可用降级（不混成一句话，H3）
-                Text(
-                    when {
-                        found.isNotEmpty() -> "认出 ${found.size} 个订阅"
-                        result?.usedAi == true -> "没发现新的固定支出"
-                        noData -> "没有可分析的账单"
-                        else -> "AI 暂不可用，已用本地规则识别"
-                    }
-                )
+        IosFormSheetOverlay(
+            title = when {
+                found.isNotEmpty() -> "认出 ${found.size} 个订阅"
+                result?.usedAi == true -> "没发现新的固定支出"
+                noData -> "没有可分析的账单"
+                else -> "AI 不可用，已用本地规则识别"
             },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    // AI 不可用已降级本地规则：用统一失败横幅给出明确原因和重试入口，
-                    // 下方结果确认/入库流程保持不变
-                    if (scan?.usedAi == false && !noData) {
-                        AiFailBanner(
-                            message = "AI 识别不可用，已改用本地规则",
-                            onRetry = { startScan() }
-                        )
-                        Spacer(Modifier.height(8.dp))
-                    }
-                    when {
-                        found.isNotEmpty() -> {
-                            Text(
-                                "识别方式：" + (if (result?.usedAi == true) "AI 分析账单" else "本地规则") +
-                                    "，确认后加进列表，到期前会提醒你：",
-                                fontSize = 13.sp
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            found.forEach {
-                                Text(
-                                    "· ${it.merchant}  ¥${fmtAmount(it.amount)}" +
-                                        // A-19：年付也要说清是"几月几号"，原来只到月份，用户看不出具体扣款日
-                                        if (it.cycle == "yearly") "/年  每年${it.dueMonth}月${it.dayOfMonth}号"
-                                        else "/月  每月${it.dayOfMonth}号",
-                                    fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        result?.usedAi == true -> Text(
-                            "账单里没有其他「连续 3 个月以上、金额稳定」的支出，" +
-                                "已有的 $existingCount 个固定支出已跳过。",
-                            fontSize = 13.sp
-                        )
-                        noData -> Text("账单还没有数据，记几笔再来识别。", fontSize = 13.sp)
-                        else -> Text(
-                            "本地规则也没找到新的固定支出：可能数据还不够，或者这些支出本来就不固定。",
-                            fontSize = 13.sp
-                        )
-                    }
+            onDismiss = { showDetect = false },
+            trailingText = "全部添加",
+            trailingEnabled = found.isNotEmpty(),
+            onTrailing = {
+                store.addAll(found)
+                showDetect = false
+            }
+        ) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                if (scan?.usedAi == false && !noData) {
+                    AiFailBanner(
+                        message = "AI 识别不可用，已改用本地规则",
+                        onRetry = { startScan() }
+                    )
+                    Spacer(Modifier.height(8.dp))
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = found.isNotEmpty(),
-                    onClick = {
-                        store.addAll(found)
-                        showDetect = false
+                if (found.isNotEmpty()) {
+                    IosGroup {
+                        found.forEachIndexed { i, f ->
+                            IosRow(
+                                f.merchant,
+                                value = "¥${fmtAmount(f.amount)}" +
+                                    if (f.cycle == "yearly") " / 年" else " / 月"
+                            )
+                            if (i < found.lastIndex) IosDivider()
+                        }
                     }
-                ) { Text("全部添加") }
-            },
-            dismissButton = { TextButton(onClick = { showDetect = false }) { Text("取消") } }
-        )
+                } else {
+                    Text(
+                        if (noData) "账单还没有数据" else "没有新发现",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp, top = 8.dp)
+                    )
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
     }
 
     // 新增：先选类型（自动记账 / 到期提醒）
@@ -456,136 +443,123 @@ private fun RecurringDialog(
     val cycleVisible = if (showKind) !autoRecord else showCycle
     val isYearly = cycleVisible && cycle == "yearly"
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                // 类型：新增时选；订阅固定支出
-                if (showKind || initial == null) {
-                    if (autoRecord) {
-                        Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+val canSave = (parseInputMoney(amountText) ?: 0.0) > 0.0 &&
+        merchant.isNotBlank() &&
+        (day.toIntOrNull() in 1..31) &&
+        (!isYearly || dueMonthText.toIntOrNull() in 1..12)
+    IosFormSheetOverlay(
+        title = title,
+        onDismiss = onDismiss,
+        trailingText = "保存",
+        trailingEnabled = canSave,
+        onTrailing = {
+            onConfirm(
+                type, parseInputMoney(amountText) ?: 0.0, merchant, category,
+                (day.toIntOrNull() ?: 1).coerceIn(1, 31),
+                cycle,
+                (dueMonthText.toIntOrNull() ?: 1).coerceIn(1, 12),
+                autoRecord
+            )
+        }
+    ) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            if (showKind || initial == null) {
+                IosSectionHeader("类型")
+                IosGroup {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf("expense" to "支出", "income" to "收入").forEach { (t, label) ->
-                                val selected = t == type
-                                Chip(label, selected) {
-                                    // A19：分类集与类型绑死——切到收入就把 dining 这类支出分类纠正成收入分类，
-                                    // 否则会存出"收入规则挂着餐饮"的脏数据（统计/预算全部串台）
+                                Chip(label, t == type) {
                                     category = alignCategoryToType(t, category)
                                     type = t
                                 }
                             }
                         }
-                        Spacer(Modifier.height(10.dp))
                     }
-                }
-                // 类型（固定支出）：自动记账=生成账单  到期提醒=只提醒
-                if (showKind) {
-                    Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
-                        listOf(true to "自动记账", false to "到期提醒").forEach { (v, label) ->
-                            Chip(label, autoRecord == v) { autoRecord = v }
+                    if (showKind) {
+                        IosDivider()
+                        Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(true to "自动记账", false to "到期提醒").forEach { (v, label) ->
+                                    Chip(label, autoRecord == v) { autoRecord = v }
+                                }
+                            }
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
-                }
-                if (cycleVisible) {
-                    Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
-                        listOf("monthly" to "每月扣", "yearly" to "每年扣").forEach { (c, label) ->
-                            Chip(label, cycle == c) { cycle = c }
+                    if (cycleVisible) {
+                        IosDivider()
+                        Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("monthly" to "每月", "yearly" to "每年").forEach { (c, label) ->
+                                    Chip(label, cycle == c) { cycle = c }
+                                }
+                            }
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
                 }
-                OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { amountText = it.filter { c -> c.isDigit() || c == '.' }.take(10) },
-                    label = { Text("金额（元）") }, singleLine = true,
-                    // UI 优化 #9：金额走小数键盘，省得用户先在符号键盘里找小数点
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Decimal,
-                        imeAction = ImeAction.Next
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = merchant,
-                    onValueChange = { merchant = it.take(30) },
-                    label = { Text("商户 / 事项") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = day,
-                    onValueChange = { day = it.filter { c -> c.isDigit() }.take(2) },
-                    label = { Text(if (isYearly) "到期几号（1~31）" else "每月几号（1~31）") },
-                    singleLine = true,
-                    // UI 优化 #9：纯数字字段给数字键盘；年付时后面还有"到期月份" → 下一步，否则它就是最后一项
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Number,
-                        imeAction = if (isYearly) ImeAction.Next else ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
-                    modifier = Modifier.fillMaxWidth()
+            } else if (cycleVisible) {
+                IosSectionHeader("周期")
+                IosGroup {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("monthly" to "每月", "yearly" to "每年").forEach { (c, label) ->
+                                Chip(label, cycle == c) { cycle = c }
+                            }
+                        }
+                    }
+                }
+            }
+
+            IosSectionHeader("规则")
+            IosGroup {
+                IosNumberRow("金额", amountText, { amountText = it })
+                IosDivider()
+                IosTextFieldRow("商户 / 事项", merchant, "商户 / 事项") {
+                    merchant = it.take(30)
+                }
+                IosDivider()
+                IosNumberRow(
+                    if (isYearly) "到期日" else "每月",
+                    day, { day = it }, suffix = "号", decimal = false
                 )
                 if (isYearly) {
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = dueMonthText,
-                        onValueChange = { dueMonthText = it.filter { c -> c.isDigit() }.take(2) },
-                        label = { Text("到期月份（1~12）") }, singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Number,
-                            imeAction = ImeAction.Done
-                        ),
-                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
-                        modifier = Modifier.fillMaxWidth()
+                    IosDivider()
+                    IosNumberRow(
+                        "月份", dueMonthText, { dueMonthText = it },
+                        suffix = "月", decimal = false
                     )
                 }
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "分类（${if (type == "income") "收入" else "支出"}）",
-                    fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(6.dp))
-                // A19：分类集跟着规则类型走（收入 7 个 / 支出 8 个）。一行放不下就按 4 个换行，
-                // 不做横向滚动——弹层里横滑和纵向滚动很容易打架
-                Categories.forType(type).chunked(4).forEach { rowCats ->
-                    Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
-                        rowCats.forEach { c ->
-                            Chip(c.label, c.key == category) { category = c.key }
+            }
+
+            IosSectionHeader("分类")
+            IosGroup {
+                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Column {
+                        Categories.forType(type).chunked(4).forEach { rowCats ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                rowCats.forEach { c ->
+                                    Chip(c.label, c.key == category) { category = c.key }
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = (parseInputMoney(amountText) ?: 0.0) > 0 &&
-                        merchant.isNotBlank() &&
-                        (day.toIntOrNull() in 1..31) &&
-                        (!isYearly || dueMonthText.toIntOrNull() in 1..12),
-                onClick = {
-                    onConfirm(
-                        type, parseInputMoney(amountText) ?: 0.0, merchant, category,
-                        (day.toIntOrNull() ?: 1).coerceIn(1, 31),
-                        cycle,
-                        (dueMonthText.toIntOrNull() ?: 1).coerceIn(1, 12),
-                        autoRecord
+
+            if (showDelete && onDelete != null) {
+                IosSectionHeader("操作")
+                IosGroup {
+                    IosRow(
+                        "删除规则",
+                        titleColor = com.shanji.app.ui.theme.Red,
+                        onClick = onDelete
                     )
                 }
-            ) { Text("保存") }
-        },
-        dismissButton = {
-            Row {
-                if (showDelete && onDelete != null) {
-                    TextButton(onClick = onDelete) { Text("删除", color = Red) }
-                }
-                TextButton(onClick = onDismiss) { Text("取消") }
             }
+            Spacer(Modifier.height(24.dp))
         }
-    )
+    }
 }
 
 /** 单选小圆片：直接复用全站共用件（v1.22 收口，原来这里是第 3 份独立实现） */

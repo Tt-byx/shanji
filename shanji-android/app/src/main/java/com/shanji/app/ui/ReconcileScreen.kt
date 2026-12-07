@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.shanji.app.ui.common.IosAlert
 import com.shanji.app.ui.common.IosBackTitle
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.Account
@@ -559,32 +560,17 @@ fun ReconcileScreen(onBack: () -> Unit) {
             // 安全边界：批量只遍历 pendingList（已加载部分），绝不偷偷动未加载的历史。
             // 文案必须把「已加载 M / 总数 N / 还差 N-M」说清楚，避免用户以为一键清空了整个队列。
             val remaining = (pendingTotal - loadedCount).coerceAtLeast(0)
-            val boundaryText = "本次只处理已加载的 $loadedCount 条" +
-                if (remaining > 0) "，剩余 $remaining 条需先加载更多。" else "。"
-            val actionText = if (accept)
-                "会逐条补一笔 adjust；账户已删除或该月已结账的条目会保留在队列，不会被清掉。"
-            else
-                "只改状态、不动账；以后仍可在最近对账里看到这些记录。"
-            AlertDialog(
-                onDismissRequest = { batchAccept = null },
-                title = { Text(if (accept) "全部补差额？" else "全部标记已知？") },
-                text = {
-                    Text(
-                        "待复核共 $pendingTotal 条，当前已显示 $loadedCount 条。" +
-                            boundaryText + actionText,
-                        fontSize = 14.sp, lineHeight = 20.sp
-                    )
+            IosAlert(
+                title = if (accept) "全部补差额？" else "全部标记已知？",
+                message = "共 $pendingTotal 条 · 已显示 $loadedCount 条" +
+                    if (remaining > 0) " · 剩余 $remaining 条" else "",
+                confirmText = "开始处理",
+                onConfirm = {
+                    val a = accept
+                    batchAccept = null
+                    resolveAll(a)
                 },
-                confirmButton = {
-                    TextButton(onClick = {
-                        val a = accept
-                        batchAccept = null
-                        resolveAll(a)
-                    }) { Text("开始处理") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { batchAccept = null }) { Text("取消") }
-                }
+                onDismiss = { batchAccept = null }
             )
         }
 

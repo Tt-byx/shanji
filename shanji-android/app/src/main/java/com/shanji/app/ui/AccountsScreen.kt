@@ -59,6 +59,13 @@ import com.shanji.app.data.fmtInput
 import com.shanji.app.data.parseInputMoney
 import com.shanji.app.data.round2
 import com.shanji.app.data.typeLabel
+import com.shanji.app.ui.common.IosDivider
+import com.shanji.app.ui.common.IosFormSheetOverlay
+import com.shanji.app.ui.common.IosGroup
+import com.shanji.app.ui.common.IosNumberRow
+import com.shanji.app.ui.common.IosRow
+import com.shanji.app.ui.common.IosSectionHeader
+import com.shanji.app.ui.common.IosTextFieldRow
 import com.shanji.app.ui.common.IosTextButton
 import com.shanji.app.ui.common.IosPageTitle
 import com.shanji.app.ui.theme.Amber
@@ -468,79 +475,48 @@ private fun ReconcileDialog(
     onDismiss: () -> Unit
 ) {
     var text by remember { mutableStateOf("") }
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        // 等弹层入场动画结束再抢焦点，否则焦点被动画打断、数字键盘不弹（与记账表单同一处理）
-        delay(300)
-        runCatching { focus.requestFocus() }
-    }
 
     val actual = parseInputMoney(text)
     val diff = actual?.let { round2(it - currentBalance) }
     // 差额够不够成一笔调整：<0.005 视为 0（一分钱以下的浮点尾差不该落一笔账单）
     val canApply = diff != null && abs(diff) >= 0.005
-    // 实时预览的文案与颜色在这里一次算好，不放到 UI 的 when 分支里算：
-    // Kotlin 的智能转换不跨 when 分支，`abs(diff)` / `diff > 0` 直接用在 Double? 上编译不过；
-    // if/else-if 链的后续条件处于前面条件的否定流里，才能安全地当非空用。
-    // 差额正负含义：正 = 账面比实际少（要补进来），负 = 账面比实际多（要扣掉）。
+    // 差额正负含义：正 = 账面比实际少（要补进来），负 = 账面比实际多（要扣掉）
     val diffNotice: Pair<String, Color> = if (diff == null) {
-        "填上真实余额（微信/支付宝里看到的数字），这里会显示要补记多少" to
-            MaterialTheme.colorScheme.onSurfaceVariant
+        "" to MaterialTheme.colorScheme.onSurfaceVariant
     } else if (abs(diff) < 0.005) {
-        "账实相符，不用调整" to Green
+        "账实相符" to Green
     } else if (diff > 0) {
-        "将补记 ¥+" + fmtAmount(diff) + "（账面比实际少）" to Green
+        "将补记 ¥+" + fmtAmount(diff) to Green
     } else {
-        "将补记 ¥" + fmtAmount(diff) + "（账面比实际多）" to Red
+        "将补记 ¥" + fmtAmount(diff) to Red
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("对账「${account.name}」") },
-        text = {
-            Column {
-                Text("账面余额", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(4.dp))
+    IosFormSheetOverlay(
+        title = "对账「${account.name}」",
+        onDismiss = onDismiss,
+        trailingText = "确认",
+        trailingEnabled = canApply,
+        onTrailing = { actual?.let(onConfirm) }
+    ) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            IosSectionHeader("账面 ¥${fmtAmount(currentBalance)}")
+            IosGroup {
+                IosTextFieldRow("实际余额", text, "0.00") {
+                    text = it.filter { c -> c.isDigit() || c == '.' || c == '-' }.take(12)
+                }
+            }
+            if (diff != null) {
+                Spacer(Modifier.height(8.dp))
                 Text(
-                    "¥" + fmtAmount(currentBalance), fontSize = 22.sp, fontWeight = FontWeight.Bold,
-                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
-                )
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = text,
-                    // 允许负号：信用卡/花呗这类账户的实际余额本来就是负的
-                    onValueChange = { v -> text = v.filter { c -> c.isDigit() || c == '.' || c == '-' }.take(12) },
-                    label = { Text("实际余额") },
-                    prefix = { Text("¥") },
-                    placeholder = { Text("0.00", fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done
-                    ),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus)
-                )
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    diffNotice.first, fontSize = 13.sp, lineHeight = 18.sp,
-                    fontWeight = FontWeight.Medium, color = diffNotice.second
-                )
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "对账会补记一笔调整账单，只改账户余额，不计入收支与预算",
-                    fontSize = 11.sp, lineHeight = 16.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    diffNotice.first,
+                    fontSize = 13.sp,
+                    color = diffNotice.second,
+                    modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
-        },
-        confirmButton = {
-            TextButton(
-                // 没填 / 差额为 0：不给确认（0 差额不该落一笔 ¥0.00 的账单）
-                enabled = canApply,
-                onClick = { actual?.let(onConfirm) }
-            ) { Text("确认对账") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
 }
 
 /**
@@ -563,52 +539,36 @@ private fun MigrateDeleteDialog(
     var targetId by remember(account.id) { mutableStateOf(candidates.firstOrNull()?.id) }
     val target = candidates.firstOrNull { it.id == targetId }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("删除账户「${account.name}」") },
-        text = {
-            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                Text(
-                    "该账户有 $txCount 笔账单，删除后这些账单会失去归属。请选择把它们转到：",
-                    fontSize = 14.sp, lineHeight = 20.sp
-                )
-                Spacer(Modifier.height(10.dp))
-                candidates.forEach { c ->
-                    Row(
-                        Modifier.fillMaxWidth().clickable { targetId = c.id }.padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(selected = c.id == targetId, onClick = { targetId = c.id })
-                        Spacer(Modifier.width(4.dp))
-                        Text(c.name, fontSize = 14.sp)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            typeLabel(c.type), fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+    IosFormSheetOverlay(
+        title = "删除账户「${account.name}」",
+        onDismiss = onDismiss,
+        trailingText = "迁移并删除",
+        onTrailing = { target?.let(onConfirm) }
+    ) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            IosSectionHeader("$txCount 笔账单转到")
+            IosGroup {
+                candidates.forEachIndexed { i, c ->
+                    IosRow(
+                        c.name,
+                        value = typeLabel(c.type),
+                        trailing = {
+                            if (c.id == targetId) {
+                                Text(
+                                    "✓",
+                                    color = Primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        },
+                        onClick = { targetId = c.id }
+                    )
+                    if (i < candidates.lastIndex) IosDivider()
                 }
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "账户内余额不会随迁移带走，建议先对账再删除（对账入口在账户卡右侧）。",
-                    fontSize = 12.sp, lineHeight = 18.sp, color = Amber
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "删除后不可恢复，也不提供撤销。",
-                    fontSize = 12.sp, lineHeight = 18.sp, color = Red
-                )
             }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = target != null,
-                colors = ButtonDefaults.textButtonColors(contentColor = Red),
-                onClick = { target?.let(onConfirm) }
-            ) { Text("迁移并删除") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
 }
 
 @Composable
@@ -630,87 +590,71 @@ private fun AccountDialog(
     var type by remember { mutableStateOf(initialType) }
     var balanceText by remember { mutableStateOf(if (initialBalance == 0.0) "" else fmtInput(initialBalance)) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = name, onValueChange = { name = it.take(12) },
-                    label = { Text("账户名称") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(10.dp))
-                Text("类型", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
-                    listOf("wechat", "alipay", "cash", "bank").forEach { t ->
-                        val selected = t == type
-                        Text(
-                            typeLabel(t), fontSize = 13.sp,
-                            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .background(
-                                    if (selected) Primary else MaterialTheme.colorScheme.surfaceVariant,
-                                    RoundedCornerShape(999.dp)
-                                )
-                                .clickable { type = t }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
+    val canSave = name.isNotBlank()
+    IosFormSheetOverlay(
+        title = title,
+        onDismiss = onDismiss,
+        trailingText = "保存",
+        trailingEnabled = canSave,
+        onTrailing = {
+            // 回显已改用 fmtInput（无千分位）；解析仍走 parseInputMoney 兜住老数据与粘贴，
+            // 解析不了就保留原值（新增时原值本来就是 0.0）——
+            // 绝不能退回 `?: 0.0`：一个无心点击就把 ¥1,234.56 的初始余额清成 0。
+            val balance = parseInputMoney(balanceText) ?: initialBalance
+            onConfirm(name, type, balance)
+        }
+    ) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            IosSectionHeader("账户")
+            IosGroup {
+                IosTextFieldRow("名称", name, "账户名称") { name = it.take(12) }
+                IosDivider()
+                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Row(
+                        horizontalArrangement =
+                            androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf("wechat", "alipay", "cash", "bank").forEach { t ->
+                            val selected = t == type
+                            Text(
+                                typeLabel(t), fontSize = 13.sp,
+                                color = if (selected) Color.White
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .background(
+                                        if (selected) Primary
+                                        else MaterialTheme.colorScheme.surfaceVariant,
+                                        RoundedCornerShape(999.dp)
+                                    )
+                                    .clickable { type = t }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+                IosDivider()
+                IosTextFieldRow("初始余额", balanceText, "0.00") {
+                    balanceText = it.filter { c -> c.isDigit() || c == '.' || c == '-' }.take(12)
+                }
+            }
+            if (showDelete && (onSetDefault != null || onDelete != null)) {
+                IosSectionHeader("操作")
+                IosGroup {
+                    if (onSetDefault != null && !isDefault) {
+                        IosRow("设为默认账户", chevron = true, onClick = onSetDefault)
+                        if (onDelete != null && !isDefault) IosDivider()
+                    }
+                    if (onDelete != null && !isDefault) {
+                        IosRow(
+                            "删除账户",
+                            titleColor = if (deleteBlockedTip == null) Red
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            onClick = if (deleteBlockedTip == null) onDelete else null
                         )
                     }
                 }
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = balanceText,
-                    // 金额框统一 Decimal 键盘（调研 UI #9）：默认键盘带字母和自动更正，慢且易错
-                    onValueChange = { v -> balanceText = v.filter { c -> c.isDigit() || c == '.' || c == '-' }.take(12) },
-                    label = { Text("初始余额（可留空）") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (showDelete) {
-                    // 编辑模式下提示：改初始余额 = 改写历史起点，日常纠错应该走账户卡上的对账
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "改初始余额等于改写历史起点；账实不符请用账户卡上的「对账」",
-                        fontSize = 11.sp, lineHeight = 15.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                if (showDelete && onSetDefault != null && !isDefault) {
-                    TextButton(onClick = onSetDefault) { Text("设为默认账户", color = Primary) }
-                }
-                if (showDelete && !isDefault && deleteBlockedTip != null) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(deleteBlockedTip, fontSize = 11.sp, lineHeight = 15.sp, color = Amber)
-                }
             }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = name.isNotBlank(),
-                onClick = {
-                    // 回显已改用 fmtInput（无千分位）；解析仍走 parseInputMoney 兜住老数据与粘贴，
-                    // 解析不了就保留原值（新增时原值本来就是 0.0）——
-                    // 绝不能退回 `?: 0.0`：一个无心点击就把 ¥1,234.56 的初始余额清成 0。
-                    val balance = parseInputMoney(balanceText) ?: initialBalance
-                    onConfirm(name, type, balance)
-                }
-            ) { Text("保存") }
-        },
-        dismissButton = {
-            Row {
-                if (showDelete && onDelete != null && !isDefault) {
-                    TextButton(
-                        enabled = deleteBlockedTip == null,
-                        colors = ButtonDefaults.textButtonColors(contentColor = Red),
-                        onClick = onDelete
-                    ) { Text("删除") }
-                }
-                TextButton(onClick = onDismiss) { Text("取消") }
-            }
+            Spacer(Modifier.height(24.dp))
         }
-    )
+    }
 }

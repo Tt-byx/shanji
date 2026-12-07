@@ -95,6 +95,13 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.shanji.app.ui.common.IosAlert
+import com.shanji.app.ui.common.IosDivider
+import com.shanji.app.ui.common.IosFormSheetOverlay
+import com.shanji.app.ui.common.IosGroup
+import com.shanji.app.ui.common.IosRow
+import com.shanji.app.ui.common.IosSectionHeader
+import com.shanji.app.ui.common.IosTextFieldRow
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.AiTools
 import com.shanji.app.data.AppStore
@@ -1814,27 +1821,32 @@ fun ChatScreen(
         }
     }
 
-    // ===== 长按气泡 → 底部操作表（Material3 ModalBottomSheet + 轻触觉）=====
+    // ===== 长按气泡 → 操作表 =====
     sheetTarget?.let { target ->
         // Back 键只关操作表，不穿透到 MainActivity 的页面导航（后组合者优先）
         BackHandler { sheetTarget = null }
-        ModalBottomSheet(
-            onDismissRequest = { sheetTarget = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        IosFormSheetOverlay(
+            title = "消息",
+            onDismiss = { sheetTarget = null }
         ) {
-            Column(Modifier.padding(bottom = 24.dp)) {
-                SheetActionRow(Icons.Filled.ContentCopy, "复制") {
-                    clipboard.setText(AnnotatedString(target.text))
-                    sheetTarget = null
-                    android.widget.Toast.makeText(ctx, "已复制", android.widget.Toast.LENGTH_SHORT).show()
-                }
-                if (!target.streaming) {
-                    SheetActionRow(Icons.Filled.Delete, "删除", danger = true) {
-                        // U3：先关操作表，确认弹层接管
-                        confirmDelMsg = target
+            Column(Modifier.fillMaxSize()) {
+                IosGroup {
+                    IosRow("复制") {
+                        clipboard.setText(AnnotatedString(target.text))
                         sheetTarget = null
+                        android.widget.Toast.makeText(
+                            ctx, "已复制", android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    if (!target.streaming) {
+                        IosDivider()
+                        IosRow("删除", titleColor = Red) {
+                            confirmDelMsg = target
+                            sheetTarget = null
+                        }
                     }
                 }
+                Spacer(Modifier.height(24.dp))
             }
         }
     }
@@ -1885,179 +1897,144 @@ fun ChatScreen(
             p.amount?.let { add("金额 → ¥${fmtAmount(it)}") }
             p.merchant?.let { add("商户 → $it") }
         }.joinToString("，")
-        AlertDialog(
-            onDismissRequest = {
-                patches.forEach { p -> (listOf(p.callId) + p.extraCallIds).forEach { settleAudit(it, "rejected") } }
+        IosFormSheetOverlay(
+            title = if (patches.size == 1) "修改这笔账单？" else "修改这 ${patches.size} 笔账单？",
+            onDismiss = {
+                patches.forEach { p ->
+                    (listOf(p.callId) + p.extraCallIds).forEach { settleAudit(it, "rejected") }
+                }
                 com.shanji.app.data.PendingConfirm.dropTxUpdates(patches)
             },
-            title = {
-                Text(
-                    if (patches.size == 1) "修改这笔账单？" else "修改这 ${patches.size} 笔账单？",
-                    fontWeight = FontWeight.SemiBold
-                )
-            },
-            text = {
-                Column {
-                    // v1.31 #4：全部列出来（可滚动）。原来只列前 6 笔却说"还有 4 笔"，
-                    // 用户核对 6 笔、同意 10 笔——这是盲签，不是确认。
-                    Column(
-                        Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())
-                    ) {
-                        patches.forEachIndexed { i, p ->
-                            Text(
-                                "${i + 1}. ${p.tx.merchant} ¥${fmtAmount(p.tx.amount)}（${Categories.of(p.tx.category).label}）→ ${changesOf(p)}",
-                                fontSize = 13.sp, lineHeight = 19.sp
-                            )
-                        }
-                    }
-                    Text(
-                        "\n共 ${patches.size} 笔，确认后一次改动全部；提示条可以整批撤销。",
-                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            trailingText = if (patches.size == 1) "修改" else "全部修改",
+            onTrailing = {
+                com.shanji.app.data.PendingConfirm.dropTxUpdates(patches)
+                var remaining = patches.size
+                var ok = 0
+                var blocked = 0
+                val undos = mutableListOf<() -> Unit>()
+                patches.forEach { p ->
+                    // #5：按当前库里的值叠加，而不是每笔都用进队时的同一份旧快照
+                    val before = AppStore.store.txs.firstOrNull { it.id == p.tx.id } ?: p.tx
+                    val patched = before.copy(
+                        category = p.category ?: before.category,
+                        amount = p.amount ?: before.amount,
+                        merchant = p.merchant ?: before.merchant
                     )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    com.shanji.app.data.PendingConfirm.dropTxUpdates(patches)
-                    var remaining = patches.size
-                    var ok = 0
-                    var blocked = 0
-                    val undos = mutableListOf<() -> Unit>()
-                    patches.forEach { p ->
-                        // #5：按**当前**库里的值叠加，而不是每笔都用进队时的同一份旧快照，
-                        // 否则同一笔的两条 patch 后写覆盖前写，改分类会被改回原值。
-                        val before = AppStore.store.txs.firstOrNull { it.id == p.tx.id } ?: p.tx
-                        val patched = before.copy(
-                            category = p.category ?: before.category,
-                            amount = p.amount ?: before.amount,
-                            merchant = p.merchant ?: before.merchant
-                        )
-                        AppStore.store.update(patched, notifyLock = false) { applied: Boolean ->
-                            if (applied) {
-                                ok++
-                                (listOf(p.callId) + p.extraCallIds).forEach { settleAudit(it, "accepted") }
-                                // B-3：对话里的「改分类」建议也要留痕（source=chat；用户已确认 → accepted）
-                                p.category?.let { newCat ->
-                                    com.shanji.app.data.SuggestionStore.recordAsync(
-                                        ctx, patched.merchant, patched.amount, newCat, patched.category,
-                                        source = "chat", txId = patched.id
-                                    )
-                                }
-                                undos.add {
-                                    // #6：字段级撤销——只还原本次 patch 动过的字段，
-                                    // 不拿整行旧快照覆盖用户在确认期间手工改过的其他地方。
-                                    val now = AppStore.store.txs.firstOrNull { it.id == p.tx.id }
-                                    if (now != null) {
-                                        AppStore.store.update(
-                                            now.copy(
-                                                category = if (p.category != null) before.category else now.category,
-                                                amount = if (p.amount != null) before.amount else now.amount,
-                                                merchant = if (p.merchant != null) before.merchant else now.merchant
-                                            )
+                    AppStore.store.update(patched, notifyLock = false) { applied: Boolean ->
+                        if (applied) {
+                            ok++
+                            (listOf(p.callId) + p.extraCallIds).forEach { settleAudit(it, "accepted") }
+                            p.category?.let { newCat ->
+                                com.shanji.app.data.SuggestionStore.recordAsync(
+                                    ctx, patched.merchant, patched.amount, newCat, patched.category,
+                                    source = "chat", txId = patched.id
+                                )
+                            }
+                            undos.add {
+                                // #6：字段级撤销，只还原本次 patch 动过的字段
+                                val now = AppStore.store.txs.firstOrNull { it.id == p.tx.id }
+                                if (now != null) {
+                                    AppStore.store.update(
+                                        now.copy(
+                                            category = if (p.category != null) before.category else now.category,
+                                            amount = if (p.amount != null) before.amount else now.amount,
+                                            merchant = if (p.merchant != null) before.merchant else now.merchant
                                         )
-                                        (listOf(p.callId) + p.extraCallIds).forEach { markUndone(it) }
-                                    }
+                                    )
+                                    (listOf(p.callId) + p.extraCallIds).forEach { markUndone(it) }
                                 }
-                            } else {
-                                blocked++
-                                // #N2：被月结拦下的不能标 accepted——审计要说真话
-                                (listOf(p.callId) + p.extraCallIds).forEach { settleAudit(it, "rejected") }
                             }
-                            remaining--
-                            if (remaining == 0) {
-                                if (ok > 0) AppSnack.show(
-                                    ctx,
-                                    if (ok == 1) "已修改账单" else "已修改 $ok 笔账单",
-                                    "撤销"
-                                ) { undos.asReversed().forEach { it() } }
-                                if (blocked > 0) android.widget.Toast.makeText(
-                                    ctx, "已结账月份的 $blocked 笔没有改动", android.widget.Toast.LENGTH_LONG
-                                ).show()
-                            }
+                        } else {
+                            blocked++
+                            (listOf(p.callId) + p.extraCallIds).forEach { settleAudit(it, "rejected") }
+                        }
+                        remaining--
+                        if (remaining == 0) {
+                            if (ok > 0) AppSnack.show(
+                                ctx,
+                                if (ok == 1) "已修改账单" else "已修改 $ok 笔账单",
+                                "撤销"
+                            ) { undos.asReversed().forEach { it() } }
+                            if (blocked > 0) android.widget.Toast.makeText(
+                                ctx, "已结账月份的 $blocked 笔没有改动", android.widget.Toast.LENGTH_LONG
+                            ).show()
                         }
                     }
-                }) { Text(if (patches.size == 1) "修改" else "全部修改") }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    patches.forEach { p -> (listOf(p.callId) + p.extraCallIds).forEach { settleAudit(it, "rejected") } }
-                    com.shanji.app.data.PendingConfirm.dropTxUpdates(patches)
-                }) { Text("取消") }
+                }
             }
-        )
+        ) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                IosGroup {
+                    patches.forEachIndexed { i, p ->
+                        IosRow(
+                            "${p.tx.merchant} ¥${fmtAmount(p.tx.amount)}",
+                            value = changesOf(p)
+                        )
+                        if (i < patches.lastIndex) IosDivider()
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
     }
 
-    // 删账确认（复用 U3 删除共用件）+ 删除撤销 = 原对象重新插入（软删只是墓碑）
-    // v1.30 交互 A：和改账一样改成批量一次确认，撤销整批回放。
+    // 删账确认
     val targets = pendingTxDeletes.filter { it.convId.isBlank() || it.convId == convId }
     if (targets.isNotEmpty()) {
         fun descOf(t: com.shanji.app.data.Tx) =
             "${t.merchant} ¥${fmtAmount(t.amount)}（${Categories.of(t.category).label}）"
-        AlertDialog(
-            onDismissRequest = {
+        IosFormSheetOverlay(
+            title = if (targets.size == 1) "删除这笔账单？" else "删除这 ${targets.size} 笔账单？",
+            onDismiss = {
                 targets.forEach { settleAudit(it.callId, "rejected") }
                 com.shanji.app.data.PendingConfirm.dropTxDeletes(targets)
             },
-            title = {
-                Text(
-                    if (targets.size == 1) "删除这笔账单？" else "删除这 ${targets.size} 笔账单？",
-                    fontWeight = FontWeight.SemiBold
-                )
-            },
-            text = {
-                Column {
-                    // #4：全量可滚动列表，不做"前 6 笔 + 还有 N 笔"的盲签
-                    Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-                        targets.forEachIndexed { i, t -> Text("${i + 1}. ${descOf(t.tx)}", fontSize = 13.sp) }
-                    }
-                    Text(
-                        "\n共 ${targets.size} 笔，删除后可在提示条一键撤销。",
-                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    com.shanji.app.data.PendingConfirm.dropTxDeletes(targets)
-                    var remaining = targets.size
-                    var ok = 0
-                    var blocked = 0
-                    val undos = mutableListOf<() -> Unit>()
-                    targets.forEach { t ->
-                        AppStore.store.remove(t.tx.id, notifyLock = false) { applied: Boolean ->
-                            if (applied) {
-                                ok++
-                                settleAudit(t.callId, "accepted")
-                                undos.add {
-                                    AppStore.store.add(t.tx) // toEntity 置 deleted=0，重插即恢复且带 dirty=1 走同步
-                                    markUndone(t.callId)     // D2：删掉的账单回来了，审计也要写 undone
-                                }
-                            } else {
-                                blocked++
-                                settleAudit(t.callId, "rejected") // N2：没删掉就不能标 accepted
+            trailingText = if (targets.size == 1) "删除" else "全部删除",
+            trailingColor = Red,
+            onTrailing = {
+                com.shanji.app.data.PendingConfirm.dropTxDeletes(targets)
+                var remaining = targets.size
+                var ok = 0
+                var blocked = 0
+                val undos = mutableListOf<() -> Unit>()
+                targets.forEach { t ->
+                    AppStore.store.remove(t.tx.id, notifyLock = false) { applied: Boolean ->
+                        if (applied) {
+                            ok++
+                            settleAudit(t.callId, "accepted")
+                            undos.add {
+                                AppStore.store.add(t.tx)
+                                markUndone(t.callId)
                             }
-                            remaining--
-                            if (remaining == 0) {
-                                if (ok > 0) AppSnack.show(
-                                    ctx,
-                                    if (ok == 1) "已删除账单" else "已删除 $ok 笔账单",
-                                    "撤销"
-                                ) { undos.asReversed().forEach { it() } }
-                                if (blocked > 0) android.widget.Toast.makeText(
-                                    ctx, "已结账月份的 $blocked 笔没有删除", android.widget.Toast.LENGTH_LONG
-                                ).show()
-                            }
+                        } else {
+                            blocked++
+                            settleAudit(t.callId, "rejected")
+                        }
+                        remaining--
+                        if (remaining == 0) {
+                            if (ok > 0) AppSnack.show(
+                                ctx,
+                                if (ok == 1) "已删除账单" else "已删除 $ok 笔账单",
+                                "撤销"
+                            ) { undos.asReversed().forEach { it() } }
+                            if (blocked > 0) android.widget.Toast.makeText(
+                                ctx, "已结账月份的 $blocked 笔没有删除", android.widget.Toast.LENGTH_LONG
+                            ).show()
                         }
                     }
-                }) { Text(if (targets.size == 1) "删除" else "全部删除") }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    targets.forEach { settleAudit(it.callId, "rejected") }
-                    com.shanji.app.data.PendingConfirm.dropTxDeletes(targets)
-                }) { Text("取消") }
+                }
             }
-        )
+        ) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                IosGroup {
+                    targets.forEachIndexed { i, t ->
+                        IosRow("${i + 1}. ${descOf(t.tx)}")
+                        if (i < targets.lastIndex) IosDivider()
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
     }
 
     // v1.31 D5：非自动档的订阅扫描确认弹层。
@@ -2066,35 +2043,21 @@ fun ChatScreen(
     val pendingSub = com.shanji.app.data.PendingConfirm.nextSubscribe(convId)
     val subCid = convId
     if (pendingSub != null && subCid != null) {
-        AlertDialog(
-            onDismissRequest = {
+        IosAlert(
+            title = "扫描账单里的订阅？",
+            confirmText = "开始扫描",
+            onConfirm = {
+                com.shanji.app.data.PendingConfirm.dropSubscribe(pendingSub)
+                runSubscribe(subCid, pendingSub.callId) { text ->
+                    if (text.isNotBlank()) {
+                        items.add(ChatItem("s${System.nanoTime()}", "assistant", text))
+                        isAtBottom = true
+                    }
+                }
+            },
+            onDismiss = {
                 com.shanji.app.data.PendingConfirm.dropSubscribe(pendingSub)
                 settleAudit(pendingSub.callId, "rejected")
-            },
-            title = { Text("要扫描订阅吗？", fontWeight = FontWeight.SemiBold) },
-            text = {
-                Text(
-                    "AI 想扫描你的账单、找出疑似订阅，并把结果写进「固定支出」。\n" +
-                        "扫描只读账单；写入的部分可以在提示条里一键撤销。",
-                    fontSize = 14.sp, lineHeight = 20.sp
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    com.shanji.app.data.PendingConfirm.dropSubscribe(pendingSub)
-                    runSubscribe(subCid, pendingSub.callId) { text ->
-                        if (text.isNotBlank()) {
-                            items.add(ChatItem("s${System.nanoTime()}", "assistant", text))
-                            isAtBottom = true
-                        }
-                    }
-                }) { Text("开始扫描") }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    com.shanji.app.data.PendingConfirm.dropSubscribe(pendingSub)
-                    settleAudit(pendingSub.callId, "rejected")
-                }) { Text("取消") }
             }
         )
     }
@@ -2108,31 +2071,29 @@ fun ChatScreen(
 
     // 重命名
     if (renameTarget != null) {
-        AlertDialog(
-            onDismissRequest = { renameTarget = null },
-            title = { Text("重命名") },
-            text = {
-                OutlinedTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it.take(20) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val t = renameTarget ?: return@TextButton
+        IosFormSheetOverlay(
+            title = "重命名",
+            onDismiss = { renameTarget = null },
+            trailingText = "保存",
+            onTrailing = {
+                renameTarget?.let { t ->
                     scope.launch {
                         withContext(Dispatchers.IO) { ChatStore.rename(ctx, t.id, renameText) }
                         conversations = withContext(Dispatchers.IO) { ChatStore.list(ctx) }
                     }
                     renameTarget = null
-                }) { Text("保存") }
-            },
-            dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text("取消") }
+                }
             }
-        )
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                IosSectionHeader("名称")
+                IosGroup {
+                    IosTextFieldRow("名称", renameText, "会话名称") {
+                        renameText = it.take(20)
+                    }
+                }
+            }
+        }
     }
 }
 

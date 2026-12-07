@@ -73,6 +73,7 @@ import com.shanji.app.data.fmtAmount
 import com.shanji.app.data.round2
 import com.shanji.app.data.toLocalDateTime
 import com.shanji.app.ui.common.IosSegmented
+import com.shanji.app.ui.common.IosAlert
 import com.shanji.app.ui.common.AiBadge
 import com.shanji.app.ui.common.EmptyState
 import com.shanji.app.ui.common.SkeletonLines
@@ -693,41 +694,36 @@ fun StatsScreen(onCalendar: () -> Unit = {}, onReview: () -> Unit = {}) {
 
     // v1.26 月结锁定确认（锁定 / 解锁都要明确点一下，解锁写留痕）
     if (showLockDialog) {
-        AlertDialog(
-            onDismissRequest = { showLockDialog = false },
-            title = { Text(if (monthLocked) "解除月结锁定？" else "月结锁定 $ym？") },
-            text = {
-                Text(
-                    if (monthLocked) "解锁后该月账单可以再修改，解锁会留痕。"
-                    else "锁定后该月账单不能再增删改；需要修改时必须先解除锁定并留痕。",
-                    fontSize = 14.sp, lineHeight = 20.sp
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showLockDialog = false
-                    val wasLocked = monthLocked
-                    val dao = com.shanji.app.data.db.AppDatabase.getInstance(ctx).monthLockDao()
-                    scope.launch {
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            if (wasLocked) {
-                                // 解锁不删行：留下 unlockTrail 作为重开痕迹
-                                dao.markUnlocked(ym.toString(), System.currentTimeMillis().toString() + ";manual unlock")
-                            } else {
-                                dao.insert(
-                                    com.shanji.app.data.db.MonthLockEntity(
-                                        ym = ym.toString(),
-                                        lockedAt = System.currentTimeMillis()
-                                    )
+        IosAlert(
+            title = if (monthLocked) "解除月结锁定？" else "月结锁定 $ym？",
+            confirmText = if (monthLocked) "解除" else "锁定",
+            destructive = !monthLocked,
+            onConfirm = {
+                showLockDialog = false
+                val wasLocked = monthLocked
+                val dao = com.shanji.app.data.db.AppDatabase.getInstance(ctx).monthLockDao()
+                scope.launch {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        if (wasLocked) {
+                            // 解锁不删行：留下 unlockTrail 作为重开痕迹
+                            dao.markUnlocked(ym.toString(), System.currentTimeMillis().toString() + ";manual unlock")
+                        } else {
+                            dao.insert(
+                                com.shanji.app.data.db.MonthLockEntity(
+                                    ym = ym.toString(),
+                                    lockedAt = System.currentTimeMillis()
                                 )
-                            }
+                            )
                         }
-                        monthLocked = !wasLocked
-                        android.widget.Toast.makeText(ctx, if (wasLocked) "已解除月结锁定" else "已结账锁定", android.widget.Toast.LENGTH_SHORT).show()
                     }
-                }) { Text(if (monthLocked) "解除" else "锁定") }
+                    monthLocked = !wasLocked
+                    android.widget.Toast.makeText(
+                        ctx, if (wasLocked) "已解除月结锁定" else "已结账锁定",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
             },
-            dismissButton = { TextButton(onClick = { showLockDialog = false }) { Text("取消") } }
+            onDismiss = { showLockDialog = false }
         )
     }
 
@@ -738,30 +734,21 @@ fun StatsScreen(onCalendar: () -> Unit = {}, onReview: () -> Unit = {}) {
             p["type"] ?: "expense", p["category"] ?: "other"
         )
         val merchant = p["merchant"]?.takeIf { it.isNotBlank() } ?: "未填商户"
-        AlertDialog(
-            onDismissRequest = { pendingAdd = null },
-            title = { Text("确认记一笔？") },
-            text = {
-                Text(
-                    "¥${fmtAmount(amount)} · $merchant · " +
-                        "${Categories.of(txCat).label} · ${if (txType == "income") "收入" else "支出"}",
-                    fontSize = 14.sp, lineHeight = 21.sp
+        IosAlert(
+            title = "记一笔？",
+            message = "¥${fmtAmount(amount)} · $merchant · " +
+                "${Categories.of(txCat).label} · ${if (txType == "income") "收入" else "支出"}",
+            confirmText = "记下",
+            onConfirm = {
+                AppStore.store.add(
+                    com.shanji.app.data.newTx(txType, amount, p["merchant"] ?: "", txCat)
                 )
+                android.widget.Toast.makeText(
+                    ctx, "已记一笔 ¥${fmtAmount(amount)}", android.widget.Toast.LENGTH_SHORT
+                ).show()
+                pendingAdd = null
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    AppStore.store.add(
-                        com.shanji.app.data.newTx(txType, amount, p["merchant"] ?: "", txCat)
-                    )
-                    android.widget.Toast.makeText(
-                        ctx, "已记一笔 ¥${fmtAmount(amount)}", android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                    pendingAdd = null
-                }) { Text("记下") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingAdd = null }) { Text("取消") }
-            }
+            onDismiss = { pendingAdd = null }
         )
     }
 }

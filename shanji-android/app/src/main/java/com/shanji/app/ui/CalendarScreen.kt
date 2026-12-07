@@ -45,6 +45,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.shanji.app.ui.common.IosBackTitle
+import com.shanji.app.ui.common.IosDivider
+import com.shanji.app.ui.common.IosFormSheetOverlay
+import com.shanji.app.ui.common.IosGroup
+import com.shanji.app.ui.common.IosRow
+import com.shanji.app.ui.common.IosSectionHeader
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.Ledger
@@ -194,27 +199,26 @@ fun CalendarScreen(onBack: () -> Unit) {
     selectedDay?.let { date ->
         val items = txs.filter { toLocalDateTime(it.ts).toLocalDate() == date }
             .sortedByDescending { it.ts }
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(onDismissRequest = { selectedDay = null }, sheetState = sheetState) {
-            Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
-                Text(
-                    "${date.monthValue}月${date.dayOfMonth}日 · ${items.size} 笔",
-                    fontSize = 16.sp, fontWeight = FontWeight.SemiBold
-                )
-                Spacer(Modifier.height(12.dp))
+        IosFormSheetOverlay(
+            title = "${date.monthValue}月${date.dayOfMonth}日",
+            onDismiss = { selectedDay = null }
+        ) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 if (items.isEmpty()) {
-                    Text("当天没有账单", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    IosGroup { IosRow("当天没有账单") }
                 } else {
-                    Card(
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                    ) {
-                        Column(Modifier.padding(4.dp)) {
-                            items.forEach { tx -> TxRow(tx, enabled = false) } // 日历明细只读，不注册点击
+                    IosSectionHeader("${items.size} 笔")
+                    IosGroup {
+                        items.forEachIndexed { i, tx ->
+                            IosRow(
+                                tx.merchant,
+                                value = "¥${fmtAmount(tx.amount)}"
+                            )
+                            if (i < items.lastIndex) IosDivider()
                         }
                     }
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(24.dp))
             }
         }
     }

@@ -306,6 +306,7 @@ fun IosFormSheet(
     leadingText: String = "取消",
     trailingText: String? = null,
     trailingEnabled: Boolean = true,
+    trailingColor: Color = Primary,
     onTrailing: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
@@ -339,6 +340,7 @@ fun IosFormSheet(
                     leadingText = leadingText,
                     trailingText = trailingText,
                     trailingEnabled = trailingEnabled,
+                    trailingColor = trailingColor,
                     onTrailing = { if (!closing) onTrailing?.invoke() }
                 )
                 Box(Modifier.weight(1f).imePadding()) { content() }
@@ -359,6 +361,7 @@ fun IosFormSheetOverlay(
     leadingText: String = "取消",
     trailingText: String? = null,
     trailingEnabled: Boolean = true,
+    trailingColor: Color = Primary,
     onTrailing: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
@@ -377,6 +380,7 @@ fun IosFormSheetOverlay(
             leadingText = leadingText,
             trailingText = trailingText,
             trailingEnabled = trailingEnabled,
+            trailingColor = trailingColor,
             onTrailing = onTrailing,
             content = content
         )
@@ -391,6 +395,7 @@ fun IosNavBar(
     leadingText: String = "取消",
     trailingText: String? = null,
     trailingEnabled: Boolean = true,
+    trailingColor: Color = Primary,
     onTrailing: (() -> Unit)? = null
 ) {
     Box(
@@ -410,7 +415,7 @@ fun IosNavBar(
             modifier = Modifier.align(Alignment.Center)
         )
         if (trailingText != null) {
-            val color = if (trailingEnabled) Primary else Primary.copy(alpha = 0.35f)
+            val color = if (trailingEnabled) trailingColor else trailingColor.copy(alpha = 0.35f)
             Box(
                 Modifier
                     .align(Alignment.CenterEnd)
@@ -536,7 +541,8 @@ fun IosNumberRow(
     label: String,
     value: String,
     onChange: (String) -> Unit,
-    suffix: String = "元"
+    suffix: String = "元",
+    decimal: Boolean = true
 ) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 44.dp)
@@ -546,14 +552,14 @@ fun IosNumberRow(
         Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
         BasicTextField(
             value = value,
-            onValueChange = { onChange(sanitizeNumber(it, true)) },
+            onValueChange = { onChange(sanitizeNumber(it, decimal)) },
             singleLine = true,
             textStyle = MaterialTheme.typography.bodyLarge.copy(
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.End
             ),
             keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Decimal,
+                keyboardType = if (decimal) KeyboardType.Decimal else KeyboardType.Number,
                 imeAction = ImeAction.Next
             ),
             modifier = Modifier.widthIn(min = 56.dp, max = 160.dp).bringIntoViewOnFocus(),
@@ -613,6 +619,37 @@ fun IosTextFieldRow(
                     inner()
                 }
             }
+        )
+    }
+}
+
+/** 表单多行文本（技能描述 / 导入文本）：无框线，固定最小高度，内部可滚 */
+@Composable
+fun IosTextArea(
+    value: String,
+    placeholder: String,
+    onChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    minHeight: Dp = 120.dp
+) {
+    Box(
+        modifier.fillMaxWidth().heightIn(min = minHeight)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+    ) {
+        if (value.isEmpty()) {
+            Text(
+                placeholder,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+            )
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onChange,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                color = MaterialTheme.colorScheme.onSurface
+            ),
+            modifier = Modifier.fillMaxWidth().bringIntoViewOnFocus()
         )
     }
 }

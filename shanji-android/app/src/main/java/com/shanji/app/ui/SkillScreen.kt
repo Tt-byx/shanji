@@ -43,10 +43,15 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.shanji.app.ui.common.IosAlert
 import com.shanji.app.ui.common.IosBackTitle
 import com.shanji.app.ui.common.IosDivider
+import com.shanji.app.ui.common.IosFormSheetOverlay
 import com.shanji.app.ui.common.IosGroup
+import com.shanji.app.ui.common.IosNumberRow
 import com.shanji.app.ui.common.IosRow
+import com.shanji.app.ui.common.IosSectionHeader
+import com.shanji.app.ui.common.IosTextArea
 import com.shanji.app.ui.common.IosTextButton
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.AppStore
@@ -266,158 +271,122 @@ fun SkillScreen(
     }
 
     if (showAdd) {
-        AlertDialog(
-            onDismissRequest = { showAdd = false },
-            title = { Text("一句话新建技能", fontSize = 16.sp) },
-            text = {
-                Column {
-                    Text(
-                        "说清「什么时候、要做什么」，它会变成一条可执行流程。",
-                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
+        IosFormSheetOverlay(
+            title = "新建技能",
+            onDismiss = { showAdd = false },
+            trailingText = "创建",
+            trailingEnabled = sentence.isNotBlank(),
+            onTrailing = {
+                val (name, prompt) = SkillCompiler.compile(sentence)
+                store.add(name = name, desc = sentence.trim().take(60), prompt = prompt, trigger = sentence)
+                sentence = ""
+                showAdd = false
+            }
+        ) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                IosSectionHeader("一句话")
+                IosGroup {
+                    IosTextArea(
                         value = sentence,
-                        onValueChange = { sentence = it },
-                        placeholder = { Text("例：以后每笔超过 200 的餐饮都标给我看", fontSize = 13.sp) },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 2
+                        placeholder = "例：以后每笔超过 200 的餐饮都标给我看",
+                        onChange = { sentence = it },
+                        minHeight = 140.dp
                     )
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = sentence.isNotBlank(),
-                    onClick = {
-                        val (name, prompt) = SkillCompiler.compile(sentence)
-                        store.add(name = name, desc = sentence.trim().take(60), prompt = prompt, trigger = sentence)
-                        sentence = ""; showAdd = false
-                    }
-                ) { Text("创建") }
-            },
-            dismissButton = { TextButton(onClick = { showAdd = false }) { Text("取消") } }
-        )
+                Spacer(Modifier.height(24.dp))
+            }
+        }
     }
 
     if (showImport) {
-        AlertDialog(
-            onDismissRequest = { showImport = false },
-            title = { Text("导入技能", fontSize = 16.sp) },
-            text = {
-                Column {
-                    Text(
-                        "粘贴别人分享的技能文本（一行 JSON），导入后就是你的。",
-                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
+        IosFormSheetOverlay(
+            title = "导入技能",
+            onDismiss = { showImport = false },
+            trailingText = "导入",
+            trailingEnabled = importText.isNotBlank(),
+            onTrailing = {
+                val ok = store.importText(importText) != null
+                importText = ""
+                showImport = false
+                android.widget.Toast.makeText(
+                    ctx, if (ok) "技能已导入" else "这段文本不是技能",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        ) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                IosGroup {
+                    IosTextArea(
                         value = importText,
-                        onValueChange = { importText = it },
-                        placeholder = { Text("{\"name\":\"…\"}", fontSize = 12.sp) },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 3
+                        placeholder = "{\"name\":\"…\"}",
+                        onChange = { importText = it },
+                        minHeight = 160.dp
                     )
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = importText.isNotBlank(),
-                    onClick = {
-                        val ok = store.importText(importText) != null
-                        importText = ""; showImport = false
-                        android.widget.Toast.makeText(
-                            ctx, if (ok) "技能已导入" else "这段文本不是技能", android.widget.Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                ) { Text("导入") }
-            },
-            dismissButton = { TextButton(onClick = { showImport = false }) { Text("取消") } }
-        )
+                Spacer(Modifier.height(24.dp))
+            }
+        }
     }
 
     if (schedTarget != null) {
         val t = schedTarget!!
-        AlertDialog(
-            onDismissRequest = { schedTarget = null },
-            title = { Text("定时执行「${t.name}」", fontSize = 16.sp) },
-            text = {
-                Column {
-                    Text(
-                        "每天到点自动跑一次，结论进「技能｜${t.name}」会话并推送一条通知。",
-                        fontSize = 12.sp, lineHeight = 17.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
-                            value = hourText,
-                            onValueChange = { hourText = it.filter { c -> c.isDigit() }.take(2) },
-                            label = { Text("小时 0-23", fontSize = 11.sp) },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = minuteText,
-                            onValueChange = { minuteText = it.filter { c -> c.isDigit() }.take(2) },
-                            label = { Text("分钟 0-59", fontSize = 11.sp) },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f)
+        IosFormSheetOverlay(
+            title = "定时执行「${t.name}」",
+            onDismiss = { schedTarget = null },
+            trailingText = "每天执行",
+            trailingEnabled = hourText.isNotBlank() && minuteText.isNotBlank(),
+            onTrailing = {
+                val h = hourText.toIntOrNull()
+                val m = minuteText.toIntOrNull()
+                if (h == null || m == null || h !in 0..23 || m !in 0..59) {
+                    toast("时间填 0-23 / 0-59")
+                } else {
+                    schedTarget = null
+                    // 先落库再重排：顺序反了会按旧时刻挂闹钟（见 SkillStore.setSchedule 注释）
+                    uiScope.launch {
+                        store.setSchedule(t.id, h, m)
+                        SkillScheduler.rescheduleAsync(ctx)
+                        toast(
+                            "每天 ${h.toString().padStart(2, '0')}:" +
+                                m.toString().padStart(2, '0') + " 自动执行"
                         )
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = hourText.isNotBlank() && minuteText.isNotBlank(),
-                    onClick = {
-                        val h = hourText.toIntOrNull()
-                        val m = minuteText.toIntOrNull()
-                        if (h == null || m == null || h !in 0..23 || m !in 0..59) {
-                            toast("时间填 0-23 / 0-59")
-                            return@TextButton
-                        }
-                        schedTarget = null
-                        // 先落库再重排：顺序反了会按旧时刻挂闹钟（见 SkillStore.setSchedule 注释）
-                        uiScope.launch {
-                            store.setSchedule(t.id, h, m)
-                            SkillScheduler.rescheduleAsync(ctx)
-                            toast(
-                                "每天 ${h.toString().padStart(2, '0')}:" +
-                                    m.toString().padStart(2, '0') + " 自动执行"
-                            )
-                        }
-                    }
-                ) { Text("每天执行") }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = {
+            }
+        ) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                IosSectionHeader("时间")
+                IosGroup {
+                    IosNumberRow("小时", hourText, { hourText = it }, suffix = "时", decimal = false)
+                    IosDivider()
+                    IosNumberRow("分钟", minuteText, { minuteText = it }, suffix = "分", decimal = false)
+                }
+                IosSectionHeader("操作")
+                IosGroup {
+                    IosRow("关闭定时", titleColor = MaterialTheme.colorScheme.onSurfaceVariant) {
                         schedTarget = null
                         uiScope.launch {
                             store.setSchedule(t.id, -1, 0)
                             SkillScheduler.rescheduleAsync(ctx)
                             toast("已关闭定时")
                         }
-                    }) { Text("关闭定时", fontSize = 13.sp) }
-                    TextButton(onClick = { schedTarget = null }) { Text("取消", fontSize = 13.sp) }
+                    }
                 }
+                Spacer(Modifier.height(24.dp))
             }
-        )
+        }
     }
 
     deleteTarget?.let { t ->
-        AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = { Text("删除技能", fontSize = 16.sp) },
-            text = { Text("删除「${t.name}」？内置技能不能删，自建的删了就没了。", fontSize = 13.sp) },
-            confirmButton = {
-                TextButton(onClick = { store.remove(t.id); deleteTarget = null }) {
-                    Text("删除", color = Red)
-                }
+        IosAlert(
+            title = "删除「${t.name}」？",
+            confirmText = "删除",
+            destructive = true,
+            onConfirm = {
+                store.remove(t.id)
+                deleteTarget = null
             },
-            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } }
+            onDismiss = { deleteTarget = null }
         )
     }
 }

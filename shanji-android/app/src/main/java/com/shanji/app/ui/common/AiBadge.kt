@@ -36,11 +36,8 @@ fun AiBadge(
     modifier: Modifier = Modifier,
     label: String = "AI 生成 · 依据本地账本"
 ) {
-    var show by remember { mutableStateOf(false) }
     Box(
-        modifier = modifier
-            .heightIn(min = 40.dp)
-            .clickable(role = Role.Button) { show = true },
+        modifier = modifier.heightIn(min = 40.dp),
         contentAlignment = Alignment.CenterStart
     ) {
         Text(
@@ -53,21 +50,6 @@ fun AiBadge(
                     RoundedCornerShape(999.dp)
                 )
                 .padding(horizontal = 8.dp, vertical = 4.dp)
-        )
-    }
-    if (show) {
-        AlertDialog(
-            onDismissRequest = { show = false },
-            title = { Text("这条内容是 AI 生成的") },
-            text = {
-                Text(
-                    "依据：你的本地账本数据 + 服务端模型。\n\n" +
-                        "文中金额都来自账本；带下划线的数字可以点开，看到它对应的每一笔账单。\n" +
-                        "如果 AI 说错了，你可以直接改账或删账——AI 只会给建议，不会替你改账本。",
-                    fontSize = 13.sp, lineHeight = 20.sp
-                )
-            },
-            confirmButton = { TextButton(onClick = { show = false }) { Text("知道了") } }
         )
     }
 }

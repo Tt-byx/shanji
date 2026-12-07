@@ -57,7 +57,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.shanji.app.ui.common.IosAlert
 import com.shanji.app.ui.common.IosBackTitle
+import com.shanji.app.ui.common.IosFormSheetOverlay
+import com.shanji.app.ui.common.IosGroup
+import com.shanji.app.ui.common.IosSectionHeader
 import com.shanji.app.ui.common.IosTextButton
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.AiCallException
@@ -583,66 +591,48 @@ fun BulkClassifyScreen(onBack: () -> Unit, onApplied: (Int) -> Unit) {
     // ---------------- 分类选择弹窗（只能选支出分类） ----------------
     val picker = pickerTxId?.let { id -> recs.firstOrNull { it.txId == id } }
     if (picker != null) {
-        AlertDialog(
-            onDismissRequest = { pickerTxId = null },
-            title = { Text("改成哪个分类", fontWeight = FontWeight.SemiBold) },
-            text = {
-                Column {
-                    Text(
-                        "${picker.merchant} ¥${fmtAmount(picker.amount)}" +
-                            "（当前「${Categories.of(picker.oldCategory).label}」）",
-                        fontSize = 12.sp, lineHeight = 18.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    // 只列 Categories.all（支出的 8 个分类）：本页只批量归类支出账单，
-                    // 收入分类集（in_*）挂着支出账单会变成脏数据（见 TxStore.setCategory 的契约注释）。
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Categories.all.forEach { c ->
-                            PickerChip(
-                                label = c.label,
-                                color = Color(c.color),
-                                selected = c.key == picker.suggested
-                            ) {
-                                // 只改这一条的待写分类，不立刻写库——用户还可以反悔/关采纳
-                                val i = recs.indexOfFirst { it.txId == picker.txId }
-                                if (i >= 0) recs[i] = recs[i].copy(suggested = c.key)
-                                pickerTxId = null
+        IosFormSheetOverlay(
+            title = "改成哪个分类",
+            onDismiss = { pickerTxId = null }
+        ) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                IosSectionHeader("${picker.merchant} ¥${fmtAmount(picker.amount)}")
+                IosGroup {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Categories.all.forEach { c ->
+                                PickerChip(
+                                    label = c.label,
+                                    color = Color(c.color),
+                                    selected = c.key == picker.suggested
+                                ) {
+                                    // 只改这一条的待写分类，不立刻写库
+                                    val i = recs.indexOfFirst { it.txId == picker.txId }
+                                    if (i >= 0) recs[i] = recs[i].copy(suggested = c.key)
+                                    pickerTxId = null
+                                }
                             }
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { pickerTxId = null }) { Text("取消") }
+                Spacer(Modifier.height(24.dp))
             }
-        )
+        }
     }
 
     // ---------------- 应用前二次确认（诚实说明撤销的边界） ----------------
     if (confirming) {
         val dist = kept.groupBy { it.suggested }
             .entries.joinToString(" · ") { (cat, list) -> "${Categories.of(cat).label} ${list.size}" }
-        AlertDialog(
-            onDismissRequest = { confirming = false },
-            title = { Text("应用 ${kept.size} 笔分类？", fontWeight = FontWeight.SemiBold) },
-            text = {
-                Text(
-                    "将改为：$dist\n\n" +
-                        "· 提示条里的「撤销」能把这 ${kept.size} 笔改回原分类（5 分钟内有效）；\n" +
-                        "· 这几笔会计入本机学习规则，以后同类商户自动归类；学习结果不随撤销回滚。",
-                    fontSize = 14.sp, lineHeight = 20.sp
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { applyNow() }) { Text("应用") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirming = false }) { Text("取消") }
-            }
+        IosAlert(
+            title = "应用 ${kept.size} 笔分类？",
+            message = dist,
+            confirmText = "应用",
+            onConfirm = { applyNow() },
+            onDismiss = { confirming = false }
         )
     }
 }

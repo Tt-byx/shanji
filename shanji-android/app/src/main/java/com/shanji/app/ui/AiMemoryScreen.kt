@@ -5,7 +5,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,7 +49,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.shanji.app.ui.common.IosAlert
 import com.shanji.app.ui.common.IosBackTitle
+import com.shanji.app.ui.common.IosFormSheetOverlay
+import com.shanji.app.ui.common.IosGroup
+import com.shanji.app.ui.common.IosSectionHeader
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.CatRule
@@ -581,73 +588,50 @@ fun AiMemoryScreen(onBack: () -> Unit) {
         } else {
             items(serverLog) { r -> ServerToolRow(r) }
         }
-
-        item {
-            Text(
-                "这条记录只在本机，用来让你看见 AI 到底猜得准不准；不上传云端。",
-                fontSize = 11.sp, lineHeight = 16.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 10.dp, bottom = 60.dp)
-            )
-        }
     }
 
     // ---------------- 改分类弹窗（按需求只列支出分类集 Categories.forType("expense")） ----------------
     reclassifyTarget?.let { rule ->
         var picked by remember(rule) { mutableStateOf(rule.c) }
-        AlertDialog(
-            onDismissRequest = { reclassifyTarget = null },
-            title = { Text("改分类") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text(
-                        "${rule.m} → 现在记作「${catLabel(rule.c)}」",
-                        fontSize = 12.sp, lineHeight = 18.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    ChipFlow {
-                        Categories.forType("expense").forEach { c ->
-                            PillChip(c.label, picked == c.key) { picked = c.key }
+        IosFormSheetOverlay(
+            title = "改分类",
+            onDismiss = { reclassifyTarget = null },
+            trailingText = "保存",
+            onTrailing = {
+                CategoryLearner.reclassify(context, rule, picked)
+                reclassifyTarget = null
+                reload()
+            }
+        ) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                IosSectionHeader("${rule.m} → ${catLabel(rule.c)}")
+                IosGroup {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        ChipFlow {
+                            Categories.forType("expense").forEach { c ->
+                                PillChip(c.label, picked == c.key) { picked = c.key }
+                            }
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    CategoryLearner.reclassify(context, rule, picked)
-                    reclassifyTarget = null
-                    reload()
-                }) { Text("保存") }
-            },
-            dismissButton = {
-                TextButton(onClick = { reclassifyTarget = null }) { Text("取消") }
+                Spacer(Modifier.height(24.dp))
             }
-        )
+        }
     }
 
     // ---------------- 删除二次确认 ----------------
     deleteTarget?.let { rule ->
-        AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = { Text("删除这条规则") },
-            text = {
-                Text(
-                    "「${rule.m} → ${catLabel(rule.c)}」删除后，下次记账不再自动套用这个分类；" +
-                        "已经记进账本的账单不受影响。",
-                    fontSize = 14.sp, lineHeight = 20.sp
-                )
+        IosAlert(
+            title = "删除这条规则？",
+            message = "${rule.m} → ${catLabel(rule.c)}",
+            confirmText = "删除",
+            destructive = true,
+            onConfirm = {
+                CategoryLearner.delete(context, rule)
+                deleteTarget = null
+                reload()
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    CategoryLearner.delete(context, rule)
-                    deleteTarget = null
-                    reload()
-                }) { Text("删除", color = Red) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) { Text("取消") }
-            }
+            onDismiss = { deleteTarget = null }
         )
     }
 }

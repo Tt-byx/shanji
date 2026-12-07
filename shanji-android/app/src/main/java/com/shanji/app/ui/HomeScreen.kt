@@ -91,6 +91,11 @@ import com.shanji.app.data.UndoEntry
 import com.shanji.app.data.UndoStore
 import com.shanji.app.data.fmtAmount
 import com.shanji.app.data.typeLabel
+import com.shanji.app.ui.common.IosDivider
+import com.shanji.app.ui.common.IosFormSheetOverlay
+import com.shanji.app.ui.common.IosGroup
+import com.shanji.app.ui.common.IosRow
+import com.shanji.app.ui.common.IosSectionHeader
 import com.shanji.app.ui.common.IosTextButton
 import com.shanji.app.ui.common.ChipFlow
 import com.shanji.app.ui.common.PillChip
@@ -611,54 +616,41 @@ private fun BulkCategoryDialog(
     var expensePick by remember { mutableStateOf<String?>(null) }
     val canApply = (incomeCount == 0 || incomePick != null) && (otherCount == 0 || expensePick != null)
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("批量改分类") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                if (mixed) {
-                    Text(
-                        "混选了收入和支出（收入 $incomeCount 笔 / 其余 $otherCount 笔），" +
-                            "将分别套用各自的分类集、分两次写回——否则会出现「收入账单挂着餐饮分类」的脏数据。",
-                        fontSize = 12.sp, color = Amber, lineHeight = 18.sp
-                    )
-                    Spacer(Modifier.height(10.dp))
-                }
-                if (incomeCount > 0) {
-                    Text(
-                        "收入 $incomeCount 笔 →",
-                        fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    // v1.22：走共用 ChipFlow（裸 FlowRow 换行后行间距 0）
-                    ChipFlow {
-                        Categories.forType("income").forEach { c ->
-                            PillChip(c.label, incomePick == c.key) { incomePick = c.key }
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                }
-                if (otherCount > 0) {
-                    Text(
-                        "支出/转账 $otherCount 笔 →",
-                        fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    ChipFlow {
-                        Categories.forType("expense").forEach { c ->
-                            PillChip(c.label, expensePick == c.key) { expensePick = c.key }
+    IosFormSheetOverlay(
+        title = "批量改分类",
+        onDismiss = onDismiss,
+        trailingText = "应用",
+        trailingEnabled = canApply,
+        onTrailing = { onApply(incomePick, expensePick) }
+    ) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            if (incomeCount > 0) {
+                IosSectionHeader("收入 $incomeCount 笔")
+                IosGroup {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        ChipFlow {
+                            Categories.forType("income").forEach { c ->
+                                PillChip(c.label, incomePick == c.key) { incomePick = c.key }
+                            }
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(enabled = canApply, onClick = { onApply(incomePick, expensePick) }) {
-                Text("应用")
+            if (otherCount > 0) {
+                IosSectionHeader("支出/转账 $otherCount 笔")
+                IosGroup {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        ChipFlow {
+                            Categories.forType("expense").forEach { c ->
+                                PillChip(c.label, expensePick == c.key) { expensePick = c.key }
+                            }
+                        }
+                    }
+                }
             }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
 }
 
 /** 批量改账户弹窗：只改付款/进账一侧（转账的转入账户不动，见 TxStore.setAccount） */
@@ -668,39 +660,29 @@ private fun BulkAccountDialog(
     onPick: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("批量改账户") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(
-                    "选中的账单都改挂到这个账户下（转账只改付款一侧）：",
-                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(6.dp))
-                if (accounts.isEmpty()) {
-                    Text("还没有账户，先去「账户」页加一个。", fontSize = 13.sp)
-                }
-                accounts.forEach { a ->
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)   // #12
-                            .clickable(role = Role.Button) { onPick(a.id) }
-                            .padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(a.name, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                        Text(
-                            typeLabel(a.type),
-                            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+    IosFormSheetOverlay(
+        title = "批量改账户",
+        onDismiss = onDismiss
+    ) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            if (accounts.isEmpty()) {
+                IosGroup { IosRow("还没有账户") }
+            } else {
+                IosGroup {
+                    accounts.forEachIndexed { i, a ->
+                        IosRow(
+                            a.name,
+                            value = typeLabel(a.type),
+                            chevron = true,
+                            onClick = { onPick(a.id) }
                         )
+                        if (i < accounts.lastIndex) IosDivider()
                     }
                 }
             }
-        },
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
 }
 
 /**

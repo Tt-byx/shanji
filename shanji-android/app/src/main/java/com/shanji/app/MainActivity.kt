@@ -684,41 +684,23 @@ fun MainApp(nav: State<NavReq>) {
     val pendingBudget = com.shanji.app.data.PendingConfirm.nextBudget(chatConvId)
     pendingBudget?.let { b ->
         val budgetIndex = com.shanji.app.data.PendingConfirm.budgets.indexOfFirst { it == b }
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = {
+        com.shanji.app.ui.common.IosAlert(
+            title = "要改预算吗？",
+            message = com.shanji.app.data.BudgetApply.label(b.scope, b.catKey) +
+                " → ¥" + com.shanji.app.data.fmtAmount(b.amount),
+            confirmText = "改预算",
+            onConfirm = {
+                if (budgetIndex >= 0) com.shanji.app.data.PendingConfirm.dropBudgetAt(budgetIndex)
+                val r = com.shanji.app.data.BudgetApply.set(b.scope, b.catKey, b.amount)
+                com.shanji.app.data.PendingConfirm.settle(b.callId, "accepted")
+                AppSnack.show(ctx, r.first.removeSuffix("（月度循环）"), "撤销") {
+                    r.second?.invoke()
+                    com.shanji.app.data.PendingConfirm.settle(b.callId, "undone")
+                }
+            },
+            onDismiss = {
                 com.shanji.app.data.PendingConfirm.settle(b.callId, "rejected")
                 if (budgetIndex >= 0) com.shanji.app.data.PendingConfirm.dropBudgetAt(budgetIndex)
-            },
-            title = {
-                androidx.compose.material3.Text(
-                    "要改预算吗？",
-                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
-                )
-            },
-            text = {
-                androidx.compose.material3.Text(
-                    com.shanji.app.data.BudgetApply.label(b.scope, b.catKey) +
-                        " → ¥" + com.shanji.app.data.fmtAmount(b.amount) + "（月度循环）\n" +
-                        "确认后立刻生效；改了预算，超支提醒也会跟着变。提示条可撤销。",
-                    fontSize = 14.sp, lineHeight = 20.sp
-                )
-            },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
-                    if (budgetIndex >= 0) com.shanji.app.data.PendingConfirm.dropBudgetAt(budgetIndex)
-                    val r = com.shanji.app.data.BudgetApply.set(b.scope, b.catKey, b.amount)
-                    com.shanji.app.data.PendingConfirm.settle(b.callId, "accepted")
-                    AppSnack.show(ctx, r.first.removeSuffix("（月度循环）"), "撤销") {
-                        r.second?.invoke()
-                        com.shanji.app.data.PendingConfirm.settle(b.callId, "undone")
-                    }
-                }) { androidx.compose.material3.Text("改预算") }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = {
-                    com.shanji.app.data.PendingConfirm.settle(b.callId, "rejected")
-                    if (budgetIndex >= 0) com.shanji.app.data.PendingConfirm.dropBudgetAt(budgetIndex)
-                }) { androidx.compose.material3.Text("取消") }
             }
         )
     }

@@ -43,6 +43,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.shanji.app.ui.common.IosBackTitle
+import com.shanji.app.ui.common.IosDivider
+import com.shanji.app.ui.common.IosFormSheetOverlay
+import com.shanji.app.ui.common.IosGroup
+import com.shanji.app.ui.common.IosSectionHeader
+import com.shanji.app.ui.common.IosSwitchRow
+import com.shanji.app.ui.common.IosTextFieldRow
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.SyncManager
 import com.shanji.app.data.net.ApiFactory
@@ -316,115 +322,79 @@ fun McpScreen(onBack: () -> Unit) {
         }
 
         Spacer(Modifier.height(12.dp))
-        Text(
-            "安全边界：token 只代表当前账号，可随时吊销；服务端只存哈希。\n" +
-                "外部 Agent 的写操作和 App 内一样进账本，不做「绕过校验」的捷径。",
-            fontSize = 11.sp, lineHeight = 17.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
         Spacer(Modifier.height(80.dp))
     }
 
     if (showLabel) {
-        AlertDialog(
-            onDismissRequest = { if (!busy) showLabel = false },
-            title = { Text("生成接入令牌") },
-            text = {
-                Column {
-                    Text("给这枚令牌起个名字，方便以后认出是哪台设备。", fontSize = 13.sp)
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = label,
-                        onValueChange = { label = it },
-                        label = { Text("名称（可留空）") },
-                        singleLine = true
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !busy,
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            runCatching {
-                                ApiFactory.mcp(ctx).createToken(bearer(), McpTokenReq(label.trim()))
-                            }.onSuccess {
-                                if (it.code == 0 && it.data != null) {
-                                    created = it.data
-                                    showLabel = false
-                                    refresh()
-                                } else {
-                                    toast(ctx, it.message)
-                                }
-                            }.onFailure { toast(ctx, "生成失败：${it.message}") }
-                            busy = false
+        IosFormSheetOverlay(
+            title = "生成接入令牌",
+            onDismiss = { if (!busy) showLabel = false },
+            trailingText = if (busy) "生成中…" else "生成",
+            trailingEnabled = !busy,
+            onTrailing = {
+                scope.launch {
+                    busy = true
+                    runCatching {
+                        ApiFactory.mcp(ctx).createToken(bearer(), McpTokenReq(label.trim()))
+                    }.onSuccess {
+                        if (it.code == 0 && it.data != null) {
+                            created = it.data
+                            showLabel = false
+                            refresh()
+                        } else {
+                            toast(ctx, it.message)
                         }
-                    }
-                ) { Text(if (busy) "生成中…" else "生成") }
-            },
-            dismissButton = { TextButton(onClick = { showLabel = false }) { Text("取消") } }
-        )
+                    }.onFailure { toast(ctx, "生成失败：${it.message}") }
+                    busy = false
+                }
+            }
+        ) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                IosGroup {
+                    IosTextFieldRow("名称", label, "可留空") { label = it }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
     }
 
     if (showUp) {
-        AlertDialog(
-            onDismissRequest = { if (!upBusy) showUp = false },
-            title = { Text("登记外部 MCP 服务") },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value = upName, onValueChange = { upName = it },
-                        label = { Text("名称，如 weather") }, singleLine = true
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = upUrl, onValueChange = { upUrl = it },
-                        label = { Text("MCP 端点 URL") }, singleLine = true
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = upToken, onValueChange = { upToken = it },
-                        label = { Text("Authorization token（可留空）") }, singleLine = true
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        androidx.compose.material3.Switch(
-                            checked = upReadOnly,
-                            onCheckedChange = { upReadOnly = it }
+        IosFormSheetOverlay(
+            title = "登记外部 MCP 服务",
+            onDismiss = { if (!upBusy) showUp = false },
+            trailingText = if (upBusy) "保存中…" else "保存",
+            trailingEnabled = !upBusy,
+            onTrailing = {
+                scope.launch {
+                    upBusy = true
+                    runCatching {
+                        ApiFactory.mcp(ctx).addUpstream(
+                            bearer(),
+                            McpUpstreamReq(upName.trim(), upUrl.trim(), upToken.trim(), upReadOnly)
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("只读（推荐）", fontSize = 13.sp)
-                            Text(
-                                if (upReadOnly) "该上游的工具都会下发给 AI（按只读对待）；写类工具默认不下发。"
-                                else "⚠ 上游标为可写：只有自带 readOnlyHint=true 的工具会下发，其余一律不下发。",
-                                fontSize = 11.sp, lineHeight = 15.sp,
-                                color = if (upReadOnly) MaterialTheme.colorScheme.onSurfaceVariant
-                                else MaterialTheme.colorScheme.error
-                            )
-                        }
-                    }
+                    }.onSuccess {
+                        if (it.code == 0) { showUp = false; refreshUp() } else toast(ctx, it.message)
+                    }.onFailure { toast(ctx, "登记失败：${it.message}") }
+                    upBusy = false
                 }
-            },
-            confirmButton = {
-                TextButton(enabled = !upBusy, onClick = {
-                    scope.launch {
-                        upBusy = true
-                        runCatching {
-                            ApiFactory.mcp(ctx).addUpstream(
-                                bearer(),
-                                McpUpstreamReq(upName.trim(), upUrl.trim(), upToken.trim(), upReadOnly)
-                            )
-                        }.onSuccess {
-                            if (it.code == 0) { showUp = false; refreshUp() } else toast(ctx, it.message)
-                        }.onFailure { toast(ctx, "登记失败：${it.message}") }
-                        upBusy = false
-                    }
-                }) { Text(if (upBusy) "保存中…" else "保存") }
-            },
-            dismissButton = { TextButton(onClick = { showUp = false }) { Text("取消") } }
-        )
+            }
+        ) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                IosSectionHeader("连接")
+                IosGroup {
+                    IosTextFieldRow("名称", upName, "如 weather") { upName = it }
+                    IosDivider()
+                    IosTextFieldRow("端点", upUrl, "https://…/mcp") { upUrl = it }
+                    IosDivider()
+                    IosTextFieldRow("Token", upToken, "可留空") { upToken = it }
+                }
+                IosSectionHeader("权限")
+                IosGroup {
+                    IosSwitchRow("只读", upReadOnly) { upReadOnly = it }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
     }
 }
 

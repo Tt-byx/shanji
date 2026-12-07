@@ -109,6 +109,7 @@ import com.shanji.app.ui.common.IosRow
 import com.shanji.app.ui.common.IosSectionHeader
 import com.shanji.app.ui.common.IosSegmented
 import com.shanji.app.ui.common.IosTextButton
+import com.shanji.app.ui.common.IosAlert
 import com.shanji.app.ui.common.IosWheel
 import com.shanji.app.ui.common.bringIntoViewOnFocus
 import com.shanji.app.ui.common.PillChip
@@ -958,40 +959,32 @@ fun RecordSheet(
 
     // 删除二次确认：误触「删除」不再直接抹掉账单
     if (confirmDelete && editing != null) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("删除这笔账单？") },
-            text = {
-                Text(
-                    "「${editing.merchant} ¥${fmtAmount(editing.amount)}」删除后可在提示条一键撤销。",
-                    fontSize = 14.sp
+        IosAlert(
+            title = "删除这笔账单？",
+            message = "${editing.merchant} ¥${fmtAmount(editing.amount)}",
+            confirmText = "删除",
+            destructive = true,
+            onConfirm = {
+                confirmDelete = false
+                val target = editing
+                store.remove(target.id)
+                onDismiss()
+                // A7：删除也能撤销——数据层一直是软删墓碑，restore 把 deleted 置回 0。
+                // v1.21：同样落盘（kind = txDelete，payload 存被删的那笔），进程被杀后重进仍能撤销。
+                val entry = UndoEntry(
+                    kind = "txDelete",
+                    label = "已删除「${target.merchant} ¥${fmtAmount(target.amount)}」",
+                    payload = UndoStore.encodeTxs(listOf(target)),
+                    at = System.currentTimeMillis(),
+                    toolCallId = auditCallId // D2 收尾：撤销删除同样要回写 undone
+                )
+                UndoStore.put(ctx, entry)
+                AppSnack.show(
+                    ctx, entry.label, actionLabel = "撤销",
+                    onAction = { replayUndo(ctx, store, entry) }
                 )
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDelete = false
-                    val target = editing
-                    store.remove(target.id)
-                    onDismiss()
-                    // A7：删除也能撤销——数据层一直是软删墓碑，restore 把 deleted 置回 0。
-                    // v1.21：同样落盘（kind = txDelete，payload 存被删的那笔），进程被杀后重进仍能撤销。
-                    val entry = UndoEntry(
-                        kind = "txDelete",
-                        label = "已删除「${target.merchant} ¥${fmtAmount(target.amount)}」",
-                        payload = UndoStore.encodeTxs(listOf(target)),
-                        at = System.currentTimeMillis(),
-                        toolCallId = auditCallId // D2 收尾：撤销删除同样要回写 undone
-                    )
-                    UndoStore.put(ctx, entry)
-                    AppSnack.show(
-                        ctx, entry.label, actionLabel = "撤销",
-                        onAction = { replayUndo(ctx, store, entry) }
-                    )
-                }) { Text("删除", color = Red) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) { Text("取消") }
-            }
+            onDismiss = { confirmDelete = false }
         )
     }
 }
