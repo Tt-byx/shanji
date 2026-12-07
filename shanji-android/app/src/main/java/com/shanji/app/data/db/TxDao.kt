@@ -92,6 +92,17 @@ interface TxDao {
     @Query("UPDATE txs SET dirty = 0 WHERE id IN (:ids)")
     suspend fun clearDirty(ids: List<String>)
 
+    /**
+     * v1.34.1：把本机全部账单（含墓碑）重新标为待同步。
+     *
+     * 为什么需要：数据库文件级恢复/换机/云端被清空后，行上仍保留 dirty=0，
+     * 普通同步只推脏行，于是永远「推送 0」，而云端也确实是空的。
+     * 这里只改同步标记与时间，不动内容、不删行；随后统一按 LWW 推送，
+     * 云端已有的同 id 行由更新时间裁决，本机数据不会丢。
+     */
+    @Query("UPDATE txs SET dirty = 1, updatedAt = :updatedAt")
+    suspend fun markAllDirty(updatedAt: Long)
+
     @Query("SELECT * FROM txs WHERE id = :id")
     suspend fun get(id: String): TxEntity?
 

@@ -374,6 +374,7 @@ fun ProfileScreen(
                     ) { Text("登录 / 注册", fontSize = 14.sp) }
                 } else {
                     var syncing by remember { mutableStateOf(false) }
+                    var showResync by remember { mutableStateOf(false) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             com.shanji.app.data.SyncManager.username(context),
@@ -417,6 +418,66 @@ fun ProfileScreen(
                         fontSize = 11.sp, lineHeight = 16.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    // v1.34.1：首次同步发现云端为空且本机有账 → 自动提示（不自动上传）
+                    val cloudEmpty = remember(
+                        authVersion,
+                        com.shanji.app.data.SyncManager.revision.value
+                    ) { com.shanji.app.data.SyncManager.cloudEmptyHint(context) }
+                    if (cloudEmpty) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "云端还没有账单：本机 ${txs.size} 笔尚未上传，点下方「重传本机数据」",
+                            fontSize = 12.sp, lineHeight = 17.sp,
+                            color = com.shanji.app.ui.theme.Primary
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    // v1.34.1：文件级恢复/换机后本地行仍是 dirty=0，普通同步会一直推 0。
+                    // 这里给一个显式的「全量重传」入口：只标脏、不删行，随后走正常 LWW push。
+                    TextButton(
+                        onClick = { showResync = true },
+                        enabled = !syncing
+                    ) { Text("重传本机数据", fontSize = 13.sp) }
+                    Text(
+                        "换机、恢复备份后云端没有本机账目时，用这里把本机全部账单重新上传；不会删除本机数据。",
+                        fontSize = 11.sp, lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (showResync) {
+                        AlertDialog(
+                            onDismissRequest = { showResync = false },
+                            title = { Text("重传本机数据") },
+                            text = {
+                                Text(
+                                    "将把本机 ${txs.size} 笔账单重新标记为待上传，然后立即同步。" +
+                                        "云端已有的同 ID 账单按更新时间覆盖，本机数据不会被删除。继续？"
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    showResync = false
+                                    if (!syncing) {
+                                        syncing = true
+                                        scope.launch {
+                                            val r = com.shanji.app.data.SyncManager
+                                                .syncNow(context, fullResync = true)
+                                            syncing = false
+                                            val msg = r.fold(
+                                                { "重传完成：推送 ${it.pushed} / 拉取 ${it.pulled}" },
+                                                { "重传失败：" + (it.message ?: "网络错误") }
+                                            )
+                                            android.widget.Toast.makeText(
+                                                context, msg, android.widget.Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    }
+                                }) { Text("重传并同步") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showResync = false }) { Text("取消") }
+                            }
+                        )
+                    }
                 }
             }
         }

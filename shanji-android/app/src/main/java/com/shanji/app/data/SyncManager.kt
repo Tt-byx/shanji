@@ -43,6 +43,9 @@ object SyncManager {
 
     private const val TAG = "SHANJI"
 
+    /** v1.34.1：首次同步发现「云端 0 笔、本机有账」时置位，提示用户显式重传 */
+    private const val KEY_CLOUD_EMPTY_HINT = "cloudEmptyHint"
+
     /**
      * 单轮 pull 行数达到这个量级就认为"这一轮可能不是全部"（A16）。
      * 服务端 pull 没有分页参数（也不能改服务端），一次就返回 since 之后的全部行，
@@ -148,6 +151,23 @@ object SyncManager {
     fun lastAutoSyncAt(context: Context): Long = prefs(context).getLong("lastAutoSyncAt", 0)
 
     /**
+     * v1.34.1：「云端为空、本机有账」提示。
+     *
+     * 触发条件严格限定在**本设备对该账号的第一次同步**：since=0、没有脏账单、
+     * 拉取回来的账单也是 0 笔，而本机还有活跃账单——这几乎只可能是换机/恢复后
+     * 本地还带着旧账号的「已同步」状态，云端却是新账号。
+     * 不自动上传：只提示，由用户点「重传本机数据」显式确认，避免把本机数据误传进别人的账号。
+     */
+    fun cloudEmptyHint(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_CLOUD_EMPTY_HINT, false)
+
+    private fun setCloudEmptyHint(context: Context, on: Boolean) {
+        if (prefs(context).getBoolean(KEY_CLOUD_EMPTY_HINT, false) == on) return
+        prefs(context).edit().putBoolean(KEY_CLOUD_EMPTY_HINT, on).apply()
+        bumpRevision()
+    }
+
+    /**
      * v1.33：本地尚未推送到云端的账单笔数，供预算跑道标注「含 N 笔未同步账单」。
      *
      * 未登录时直接返回 0：没有云端账号就没有「云端数字」可比，
@@ -196,6 +216,8 @@ object SyncManager {
             .remove("lastSyncAt")
             // 换账号后自动同步限流也要归零，否则新账号登录后 5 分钟内不会自动同步
             .remove("lastAutoSyncAt")
+            // 重传提示属于上一个账号的判定结果，不能带到下一个账号
+            .remove(KEY_CLOUD_EMPTY_HINT)
             .apply()
         // A15：上一个账号校准出的服务端时基不能带进下一个账号（不同后端实例/账号可能不同源）
         SyncClock.reset()
@@ -236,10 +258,17 @@ object SyncManager {
         }.getOrElse { friendlyError(it) }
     }
 
-    suspend fun syncNow(context: Context): Result<SyncReport> = withContext(Dispatchers.IO) {
+    /**
+     * v1.34.1：fullResync=true 时先把本机全部账单重新标脏再推。
+     *
+     * 场景：文件级恢复/换机后本地行还是 dirty=0，而云端账号是新的或已被清空，
+     * 普通同步会一直「推送 0 / 拉取 0」，数据永远上不去。
+     * 标脏放在同步锁内，避免与自动同步并发踩同一批行。
+     */
+    suspend fun syncNow(context: Context, fullResync: Boolean = false): Result<SyncReport> = withContext(Dispatchers.IO) {
         runCatching {
             // 串行化：自动同步和手动同步撞车时排队，不并发写同一批行
-            syncLock.withLock { doSync(context) }
+            syncLock.withLock { doSync(context, fullResync) }
         }.fold(
             onSuccess = { Result.success(it) },
             onFailure = { t ->
@@ -281,10 +310,17 @@ object SyncManager {
     }
 
     /** 真正的同步流程：push → pull（可续拉）→ 分片 LWW 合并 → 清脏标记 + 落水位 */
-    private suspend fun doSync(context: Context): SyncReport {
+    private suspend fun doSync(context: Context, fullResync: Boolean = false): SyncReport {
         val bearer = "Bearer " + (token(context) ?: error("尚未登录"))
         val db = AppDatabase.getInstance(context)
         val api = ApiFactory.sync(context)
+
+        // v1.34.1：重传模式——先把本机全部账单标脏，随后 listDirty() 才会带上它们。
+        // 必须放在登录校验之后：未登录时不能擅自改库。
+        if (fullResync) {
+            db.txDao().markAllDirty(SyncClock.now())
+            bumpRevision()
+        }
 
         // 1) push：脏账单 + 全量账户/预算/固定支出（列表很小，全量推由服务端 LWW 裁决）
         val dirty = db.txDao().listDirty()
@@ -311,6 +347,7 @@ object SyncManager {
         // serverTime 由服务端在查询**之前**取（System.currentTimeMillis()），可安全当新水位：
         // 查询期间/之后写入的行 updatedAt 必然 > serverTime，下一轮会再拉一次，不会漏。
         var since = lastSyncAt(context)
+        val firstSync = since == 0L
         var pulledTxs = 0
         var round = 0
         while (true) {
@@ -341,6 +378,16 @@ object SyncManager {
             // 续拉条件：拉满一页 + 服务端时间确实前进 + 未到轮数上限（防死循环）
             val continuePull = rows >= PULL_ROUND_ROWS && advanced && round < PULL_MAX_ROUNDS
             if (!continuePull) break
+        }
+
+        // v1.34.1：首次同步「云端 0 笔 + 本机有账」→ 提示重传；
+        // 有脏行走过 push、或用户显式重传成功，提示自然消失。
+        if (fullResync) {
+            setCloudEmptyHint(context, false)
+        } else if (firstSync && dirty.isEmpty() && pulledTxs == 0 && db.txDao().count() > 0) {
+            setCloudEmptyHint(context, true)
+        } else if (dirty.isNotEmpty()) {
+            setCloudEmptyHint(context, false)
         }
 
         // 5) 本地脏标记清零
