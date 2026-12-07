@@ -1,5 +1,6 @@
 package com.shanji.server.ai;
 
+import com.shanji.server.common.Categories;
 import com.shanji.server.sync.SyncEntities;
 import com.shanji.server.sync.TxRepo;
 import lombok.RequiredArgsConstructor;
@@ -58,7 +59,7 @@ public class AiToolRunner {
 
     private String queryTx(List<SyncEntities.TxRecord> txs, Map<String, Object> args) {
         String keyword = str(args, "keyword");
-        String category = str(args, "category");
+        String category = Categories.normalize(str(args, "category"));
         String month = str(args, "month");
         var hits = new ArrayList<SyncEntities.TxRecord>();
         for (var t : txs) {
@@ -95,7 +96,7 @@ public class AiToolRunner {
         } catch (Exception ignore) {
             // 兜底 3
         }
-        String category = str(args, "category");
+        String category = Categories.normalize(str(args, "category"));
         var now = java.time.YearMonth.now();
         var sb = new StringBuilder();
         sb.append("近").append(months).append("个月支出趋势：");

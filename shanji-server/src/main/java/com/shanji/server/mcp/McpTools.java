@@ -1,6 +1,7 @@
 package com.shanji.server.mcp;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.shanji.server.common.Categories;
 import com.shanji.server.sync.AccountRepo;
 import com.shanji.server.sync.BudgetRepo;
 import com.shanji.server.sync.FixedRepo;
@@ -84,7 +85,7 @@ public class McpTools {
                 "按月份/分类/关键词查支出明细，返回笔数、合计与逐笔清单。",
                 schema("object", new LinkedHashMap<>() {{
                     put("month", p("string", "月份 YYYY-MM，省略=不限"));
-                    put("category", p("string", "分类，如 餐饮/交通/购物/日用/娱乐/医疗/学习/其他"));
+                    put("category", p("string", "分类 key（dining/transport/shopping/daily/entertainment/health/education/other）或中文标签（餐饮/交通/购物/日用/娱乐/医疗/学习/其他）"));
                     put("keyword", p("string", "商户或备注关键词"));
                     put("limit", p("integer", "最多返回多少笔，默认 20"));
                 }}, List.of())),
@@ -92,7 +93,7 @@ public class McpTools {
                 "近 N 个月每月支出合计，可按分类过滤。",
                 schema("object", new LinkedHashMap<>() {{
                     put("months", p("integer", "月数，默认 3"));
-                    put("category", p("string", "分类，可省略"));
+                    put("category", p("string", "分类 key 或中文标签，可省略"));
                 }}, List.of())),
             new ToolDef("monthly_summary", "月度总览",
                 "某月收入/支出/结余与分类明细。",
@@ -114,7 +115,7 @@ public class McpTools {
                     put("type", p("string", "expense 或 income", "expense", "income"));
                     put("amount", p("number", "金额（元，正数）"));
                     put("merchant", p("string", "商户/事项"));
-                    put("category", p("string", "分类，如 餐饮/交通/购物/日用/娱乐/医疗/学习/其他"));
+                    put("category", p("string", "分类 key（dining/transport/shopping/daily/entertainment/health/education/other）或中文标签（餐饮/交通/购物/日用/娱乐/医疗/学习/其他）"));
                     put("note", p("string", "备注，可省略"));
                     put("date", p("string", "日期 YYYY-MM-DD，默认今天"));
                     put("accountId", p("string", "账户 id，默认 acc_cash"));
@@ -123,7 +124,7 @@ public class McpTools {
                 "按 id 修改一笔账单的分类/商户/金额/备注。",
                 schema("object", new LinkedHashMap<>() {{
                     put("id", p("string", "账单 id"));
-                    put("category", p("string", "新分类"));
+                    put("category", p("string", "新分类 key 或中文标签"));
                     put("merchant", p("string", "新商户"));
                     put("amount", p("number", "新金额"));
                     put("note", p("string", "新备注"));
@@ -137,7 +138,7 @@ public class McpTools {
                 "设置总预算或某分类的月度预算（元）。",
                 schema("object", new LinkedHashMap<>() {{
                     put("scope", p("string", "total 或 category", "total", "category"));
-                    put("category", p("string", "scope=category 时必填"));
+                    put("category", p("string", "scope=category 时必填，分类 key 或中文标签"));
                     put("amount", p("number", "预算金额（元）"));
                 }}, List.of("scope", "amount")))
         );
@@ -260,7 +261,7 @@ public class McpTools {
     // ---------------------------------------------------------------- reads
 
     private String queryTransactions(Long userId, Map<String, Object> a) throws Exception {
-        String month = str(a, "month"), category = str(a, "category"), keyword = str(a, "keyword");
+        String month = str(a, "month"), category = Categories.normalize(str(a, "category")), keyword = str(a, "keyword");
         int limit = Math.max(1, Math.min(100, integer(a, "limit", 20)));
         var hits = new ArrayList<SyncEntities.TxRecord>();
         for (var t : liveTxs(userId)) {
@@ -294,7 +295,7 @@ public class McpTools {
 
     private String spendingTrend(Long userId, Map<String, Object> a) throws Exception {
         int months = Math.max(1, Math.min(36, integer(a, "months", 3)));
-        String category = str(a, "category");
+        String category = Categories.normalize(str(a, "category"));
         var txs = liveTxs(userId);
         var rows = new ArrayList<Map<String, Object>>();
         var now = YearMonth.now();
@@ -324,7 +325,7 @@ public class McpTools {
             if ("income".equals(t.getType())) income += t.getAmount();
             else if ("expense".equals(t.getType())) {
                 expense += t.getAmount();
-                byCat.merge(t.getCategory() == null ? "其他" : t.getCategory(), t.getAmount(), Double::sum);
+                byCat.merge(t.getCategory() == null ? "other" : t.getCategory(), t.getAmount(), Double::sum);
             }
         }
         var res = new LinkedHashMap<String, Object>();
@@ -402,8 +403,8 @@ public class McpTools {
         if (amount <= 0) throw new IllegalArgumentException("amount 必须为正数");
         String merchant = str(a, "merchant");
         if (merchant.isBlank()) throw new IllegalArgumentException("merchant 不能为空");
-        String category = str(a, "category");
-        if (category.isBlank()) category = "其他";
+        String category = Categories.normalize(str(a, "category"));
+        if (category.isBlank()) category = "other";
         String date = str(a, "date");
         long ts;
         if (date.isBlank()) ts = System.currentTimeMillis();
@@ -438,7 +439,7 @@ public class McpTools {
         var tx = txRepo.findById(id).orElseThrow(() -> new IllegalArgumentException("账单不存在：" + id));
         if (!Objects.equals(tx.getUserId(), userId)) throw new IllegalArgumentException("账单不存在：" + id);
         if (tx.getDeleted() == 1) throw new IllegalArgumentException("账单已删除：" + id);
-        if (a.containsKey("category")) tx.setCategory(cut(str(a, "category"), 30));
+        if (a.containsKey("category")) tx.setCategory(cut(Categories.normalize(str(a, "category")), 30));
         if (a.containsKey("merchant")) tx.setMerchant(cut(str(a, "merchant"), 60));
         if (a.containsKey("note")) tx.setNote(cut(str(a, "note"), 200));
         if (a.containsKey("amount")) {
@@ -468,7 +469,7 @@ public class McpTools {
         if (!scope.equals("total") && !scope.equals("category")) {
             throw new IllegalArgumentException("scope 只能是 total 或 category");
         }
-        String category = str(a, "category");
+        String category = Categories.normalize(str(a, "category"));
         if (scope.equals("category") && category.isBlank()) {
             throw new IllegalArgumentException("scope=category 时 category 必填");
         }
