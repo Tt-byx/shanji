@@ -86,6 +86,9 @@ sealed interface TabRoute : Route {
 // v1.26 月度复盘：一次点击出上月整份复盘（统计 → 复盘）
 @Serializable data object MonthlyReviewRoute : Route
 
+// v1.37 AI 财务沙盘：what-if 情景推演（统计 → 沙盘）
+@Serializable data object SandboxRoute : Route
+
 /**
  * 切 Tab 的标准写法（官方 bottom-navigation 模板）：
  * `popUpTo(起始页) { saveState = true }` 会把被弹掉的 Tab 状态存进 SaveableStateHolder，

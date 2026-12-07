@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -123,7 +124,11 @@ private fun buildStatsView(isWeek: Boolean, txs: List<Tx>, ym: YearMonth): Stats
 }
 
 @Composable
-fun StatsScreen(onCalendar: () -> Unit = {}, onReview: () -> Unit = {}) {
+fun StatsScreen(
+    onCalendar: () -> Unit = {},
+    onReview: () -> Unit = {},
+    onSandbox: () -> Unit = {}
+) {
     val txs = AppStore.store.txs
     var range by remember { mutableStateOf("month") }
     val ym = YearMonth.now()
@@ -419,6 +424,9 @@ fun StatsScreen(onCalendar: () -> Unit = {}, onReview: () -> Unit = {}) {
         // v1.29 预消费拦截（调研 §三 机会 6）：超支预提醒 + 本月还能花多少。
         // 放在预算卡下面：预算卡讲"用了多少"，这张卡讲"还来不来得及"。
         if (!isWeek) SpendForecastCard(ym, view.summary.expense)
+
+        // v1.37 沙盘：预算卡讲"用了多少"，预消费卡讲"还来得及吗"，沙盘讲"如果……会怎样"。
+        if (!isWeek) SandboxEntryCard(onOpen = onSandbox)
 
         // 总览卡：周/月切换时内容交叉淡入淡出（220ms，与 nav 代理的页面转场时长一致）。
         // targetState 用整份 view（不是 range），见 StatsView 注释。
@@ -829,6 +837,33 @@ private fun BarChart(points: List<TrendPoint>) {
  * 不做「预计你会失控」的判断——预测只是"保持当前速度"的外推，语气要克制，
  * 否则用户每次打开统计页都在被吓唬，最后关掉的不是超支而是这个 App。
  */
+@Composable
+private fun SandboxEntryCard(onOpen: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 12.dp)
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(16.dp))
+            .clickable(onClick = onOpen)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("沙盘", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "如果……会怎样：裸辞、一笔大额、涨薪、砍订阅",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+            modifier = Modifier.size(16.dp)
+        )
+    }
+}
+
 @Composable
 private fun SpendForecastCard(ym: YearMonth, spent: Double) {
     if (spent <= 0.0) return

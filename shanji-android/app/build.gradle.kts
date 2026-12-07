@@ -21,8 +21,8 @@ android {
         applicationId = "com.shanji.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 56
-        versionName = "1.36.0"
+        versionCode = 57
+        versionName = "1.37.0"
         buildConfigField("String", "SERVER_URL", "\"$serverUrl\"")
     }
 
@@ -109,4 +109,7 @@ dependencies {
     implementation("com.jakewharton.retrofit:retrofit2-kotlinx-serialization-converter:1.0.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    // v1.37 L1 推演引擎是纯 Kotlin，单测不碰 Android
+    testImplementation("junit:junit:4.13.2")
 }

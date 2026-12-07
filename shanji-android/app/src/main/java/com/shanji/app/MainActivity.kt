@@ -81,7 +81,9 @@ import com.shanji.app.ui.GoalScreen
 import com.shanji.app.ui.McpScreen
 import com.shanji.app.ui.SkillScreen
 import com.shanji.app.ui.MonthlyReviewScreen
+import com.shanji.app.ui.SandboxScreen
 import com.shanji.app.ui.nav.MonthlyReviewRoute
+import com.shanji.app.ui.nav.SandboxRoute
 import com.shanji.app.ui.AppSnack
 import com.shanji.app.ui.AiTxDraft
 import com.shanji.app.ui.BulkClassifyScreen
@@ -509,7 +511,9 @@ fun MainApp(nav: State<NavReq>) {
                 composable<TabRoute.Stats> {
                     StatsScreen(
                         onCalendar = { navController.navigate(CalendarRoute) },
-                        onReview = { navController.navigate(MonthlyReviewRoute) }
+                        onReview = { navController.navigate(MonthlyReviewRoute) },
+                        // v1.37 沙盘（统计 → 沙盘）
+                        onSandbox = { navController.navigate(SandboxRoute) }
                     )
                 }
                 composable<TabRoute.Chat> {
@@ -642,6 +646,19 @@ fun MainApp(nav: State<NavReq>) {
                 // v1.26 月度复盘（子页面，返回回「统计」）
                 composable<MonthlyReviewRoute> {
                     MonthlyReviewScreen(onBack = { navController.popBackStack() })
+                }
+
+                // v1.37 AI 财务沙盘（子页面，返回回「统计」）
+                // 「让 AI 解读」把已算好的推演结果递进 AI 页自动发送：
+                // 数字由 L1 引擎给定，提示词要求模型只解释不重算（方案 §2.2）。
+                composable<SandboxRoute> {
+                    SandboxScreen(
+                        onBack = { navController.popBackStack() },
+                        onAskAi = { prompt ->
+                            chatAutoPrompt = prompt
+                            navController.navigateToTab(TabRoute.Chat)
+                        }
+                    )
                 }
 
                 // ---------------- v1.21 新功能页 ----------------
