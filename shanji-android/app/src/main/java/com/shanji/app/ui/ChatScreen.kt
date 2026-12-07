@@ -877,8 +877,11 @@ fun ChatScreen(
                 "${r.merchant} ¥${fmtAmount(r.amount)}" + if (r.cycle == "yearly") "/年" else "/月"
             } + suffix
             val rid = "s${System.nanoTime()}"
-            items.add(ChatItem(rid, "assistant", receipt))
-            isAtBottom = true
+            // 扫描要十几秒，期间用户可能已经切走：只落库、不往当前会话投屏（否则会串页）
+            if (cid == convId) {
+                items.add(ChatItem(rid, "assistant", receipt))
+                isAtBottom = true
+            }
             withContext(Dispatchers.IO) { ChatStore.append(ctx, cid, "assistant", receipt) }
             settleAudit(actId, "accepted")
             AppSnack.show(ctx, "已加入固定支出 ${fresh.size} 项", "撤销") {
@@ -936,7 +939,7 @@ fun ChatScreen(
                         com.shanji.app.data.db.ToolCallEntity(
                             toolCallId = a.id,
                             conversationId = cid,
-                            toolName = a.fn,
+                            toolName = com.shanji.app.data.AiTools.wireName(a.fn),
                             rawArgs = raw,
                             execArgs = raw, // 客户端的收口发生在执行里，两者目前一致
                             resultSummary = result.take(200),
@@ -1426,14 +1429,21 @@ fun ChatScreen(
 
     // ===== 初始：恢复未完成任务（规则5：杀进程/断线回来续传），再打开最近会话 =====
     // v1.36：技能页/通知可以指定会话——优先打开指定会话，否则沿用「最近会话」。
-    LaunchedEffect(Unit) {
-        ChatStreamManager.resumePending(ctx)
+    // v1.38：拆成两个 effect。原来只在 LaunchedEffect(Unit) 里读一次 initialConvId，
+    // App 已停在 AI 页时点技能通知 → 页面不重建，会话不切；而没被消费的 id 会留到下次
+    // 重建时才生效，表现为「切个 Tab 回来突然跳到某个旧会话」。
+    LaunchedEffect(Unit) { ChatStreamManager.resumePending(ctx) }
+    var firstConversationOpened by remember { mutableStateOf(false) }
+    LaunchedEffect(initialConvId) {
         val target = initialConvId
+        // 置空 = 刚被消费，不是「要打开最近会话」；只有首次进入才走兜底
+        if (target == null && firstConversationOpened) return@LaunchedEffect
         val conv = withContext(Dispatchers.IO) {
             if (target != null) ChatStore.ensureConversation(ctx, target, initialConvTitle)
             else ChatStore.latestOrCreate(ctx)
         }
         convId = conv.id
+        firstConversationOpened = true
         if (target != null) onInitialConvConsumed()
     }
 

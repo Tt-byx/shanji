@@ -43,6 +43,7 @@ import com.shanji.app.ui.common.IosDivider
 import com.shanji.app.ui.common.IosFormSheetOverlay
 import com.shanji.app.ui.common.IosGroup
 import com.shanji.app.ui.common.IosNumberRow
+import com.shanji.app.ui.common.IosProgressBar
 import com.shanji.app.ui.common.IosSectionHeader
 import com.shanji.app.data.round2
 import com.shanji.app.ui.common.NumberField
@@ -303,11 +304,11 @@ private fun BudgetRow(
         )
     }
     Spacer(Modifier.height(8.dp))
-    LinearProgressIndicator(
-        progress = { (p.pct.coerceAtMost(100)) / 100f },
+    IosProgressBar(
+        progress = (p.pct.coerceAtMost(100)) / 100f,
         color = color,
         trackColor = MaterialTheme.colorScheme.outline,
-        modifier = Modifier.fillMaxWidth().height(8.dp)
+        height = 8.dp
     )
     Spacer(Modifier.height(6.dp))
     Row(Modifier.fillMaxWidth()) {

@@ -85,7 +85,9 @@ class RecurringStore(context: Context) {
             val subs = runCatching {
                 Json { ignoreUnknownKeys = true }
                     .decodeFromString<List<LegacySub>>(raw)
-            }.getOrDefault(emptyList())
+            }.getOrNull()
+            // 解析失败不能置迁移标记：否则订阅数据永远不再迁、也没有任何提示
+            if (subs == null) return
             if (subs.isNotEmpty()) {
                 dao.upsertAll(subs.map { s ->
                     RecurringEntity(

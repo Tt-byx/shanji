@@ -39,8 +39,10 @@ interface AccountDao {
     @Update
     suspend fun update(account: AccountEntity)
 
-    @Query("UPDATE accounts SET isDefault = 0 WHERE deleted = 0")
-    suspend fun clearDefault()
+    // v1.38：清默认必须同时写 updatedAt——否则旧默认账户行仍是老时间，push 到服务端被
+    // LWW 拒收，服务端保留旧默认=1、新默认也=1（两个默认账户）。
+    @Query("UPDATE accounts SET isDefault = 0, updatedAt = :updatedAt WHERE deleted = 0")
+    suspend fun clearDefault(updatedAt: Long)
 
     @Query("UPDATE accounts SET deleted = 1, updatedAt = :updatedAt WHERE id = :id")
     suspend fun softDelete(id: String, updatedAt: Long)

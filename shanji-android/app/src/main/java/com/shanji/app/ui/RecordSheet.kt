@@ -256,6 +256,8 @@ fun RecordSheet(
 
     var showTimePicker by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // 保存进行中闸门：写库是异步的，弹层在回调前不关，连点两下会落成两笔一模一样的账
+    var saving by remember { mutableStateOf(false) }
     // 删除是不可逆操作，且入口和标题并排容易误触 → 二次确认
     var confirmDelete by remember { mutableStateOf(false) }
     // 档零#7：用户手动点过分类后，不再让智能预选覆盖他的选择。
@@ -571,8 +573,13 @@ fun RecordSheet(
 
                 val onWritten: (Boolean) -> Unit = { ok ->
                     if (ok) afterSaved(txToSave)
-                    else error = "该月已结账，这笔账单没有保存"
+                    else {
+                        // 锁定月被拦：弹层还开着，闸门必须放开，否则「保存」永久变灰
+                        error = "该月已结账，这笔账单没有保存"
+                        saving = false
+                    }
                 }
+                saving = true
                 if (editing == null) store.add(txToSave, onWritten)
                 else store.update(txToSave, onDone = onWritten)
             }
@@ -587,9 +594,9 @@ fun RecordSheet(
             settleAudit(accepted = false)
             onDismiss()
         },
-        trailingText = "保存",
-        trailingEnabled = parseInputMoney(amountText)?.let { it > 0 } == true,
-        onTrailing = { saveTx() }
+        trailingText = if (saving) "保存中…" else "保存",
+        trailingEnabled = !saving && parseInputMoney(amountText)?.let { it > 0 } == true,
+        onTrailing = { if (!saving) saveTx() }
     ) {
         Column(
             Modifier
@@ -631,7 +638,15 @@ fun RecordSheet(
                 }
                 BasicTextField(
                     value = amountText,
-                    onValueChange = { v -> amountText = v.filter { it.isDigit() || it == '.' }.take(12) },
+                    onValueChange = { v ->
+                        // 只收数字与一个小数点：原来 `1.2.3` 能一路输入，解析失败后保存按钮
+                        // 只是静默变灰，用户不知道自己做错了什么
+                        val filtered = v.filter { it.isDigit() || it == '.' }.take(12)
+                        val first = filtered.indexOf('.')
+                        amountText = if (first < 0) filtered
+                        else filtered.substring(0, first + 1) +
+                            filtered.substring(first + 1).replace(".", "")
+                    },
                     textStyle = TextStyle(
                         fontSize = 52.sp,
                         lineHeight = 56.sp,
@@ -674,6 +689,15 @@ fun RecordSheet(
                     },
                     modifier = Modifier.padding(top = 16.dp).width(300.dp)
                 ) { idx -> switchType(listOf("expense", "income", "transfer")[idx]) }
+            }
+
+            // 校验错误紧贴金额区：原来渲染在「备注/智能记账/删除」之后的最底部，
+            // 用户填完金额直接点保存，提示在可视区外 → 界面零变化，只会反复点
+            error?.let {
+                Text(
+                    it, fontSize = 13.sp, color = Red,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                )
             }
 
             // v1.32 P2：预消费即时反馈。填金额时就告诉你"这笔记完还剩多少 / 会不会超支"，
@@ -932,13 +956,6 @@ fun RecordSheet(
                         )
                     }
                 }
-            }
-
-            error?.let {
-                Text(
-                    it, fontSize = 13.sp, color = Red,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-                )
             }
 
             /* 复制上一笔：次要动作放到底部，不抢金额的视觉权重 */

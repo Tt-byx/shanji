@@ -56,6 +56,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -899,6 +900,41 @@ fun IosProgressDialog(text: String) {
                 Spacer(Modifier.height(14.dp))
                 Text(text, style = MaterialTheme.typography.headlineMedium)
             }
+        }
+    }
+}
+
+/**
+ * iOS 风格细进度条：圆角轨道 + 实心填充，没有末端圆点。
+ *
+ * 为什么不用 Material 的 LinearProgressIndicator：M3 默认带「末端停止点」，
+ * 0% 时那个圆点停在最右端，看起来像"已经满了"；且它属于 Material 视觉语言，
+ * 与本 App 的苹果风不一致（目标页 / 预算卡 / 复盘页原来各有一个）。
+ */
+@Composable
+fun IosProgressBar(
+    progress: Float,
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.primary,
+    trackColor: Color = MaterialTheme.colorScheme.outline,
+    height: Dp = 8.dp
+) {
+    val p = progress.coerceIn(0f, 1f)
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(RoundedCornerShape(999.dp))
+            .background(trackColor)
+    ) {
+        if (p > 0f) {
+            Box(
+                Modifier
+                    .fillMaxWidth(p)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(color)
+            )
         }
     }
 }

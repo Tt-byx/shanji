@@ -207,8 +207,10 @@ class AccountStore(context: Context) {
 
     fun setDefault(id: String) {
         scope.launch {
-            dao.clearDefault()
-            dao.setDefault(id, SyncClock.now())
+            // 两条 SQL 用同一个时间戳：旧默认行也要带上 updatedAt 才能把"取消默认"同步出去
+            val now = SyncClock.now()
+            dao.clearDefault(now)
+            dao.setDefault(id, now)
         }
     }
 

@@ -31,7 +31,10 @@ data class RecurringEntity(
 
 fun RecurringEntity.toDomain(): Recurring = Recurring(
     id = id, type = type, amount = amount, merchant = merchant,
-    category = category, accountId = accountId, dayOfMonth = dayOfMonth,
+    category = category, accountId = accountId,
+    // v1.38：读侧也夹一次——库里可能已经有 0 号（旧版本 addAll 未校验），
+    // 不夹的话 nextDue 的 atDay(0) 会抛 DateTimeException，闹钟与到期提醒整条崩
+    dayOfMonth = dayOfMonth.coerceIn(1, 31),
     enabled = enabled == 1, lastRunDate = lastRunDate,
     cycle = cycle, dueMonth = dueMonth, autoRecord = autoRecord == 1, source = source
 )
@@ -39,7 +42,7 @@ fun RecurringEntity.toDomain(): Recurring = Recurring(
 fun Recurring.toEntity(updatedAt: Long = System.currentTimeMillis()): RecurringEntity =
     RecurringEntity(
         id = id, type = type, amount = amount, merchant = merchant,
-        category = category, accountId = accountId, dayOfMonth = dayOfMonth,
+        category = category, accountId = accountId, dayOfMonth = dayOfMonth.coerceIn(1, 31),
         enabled = if (enabled) 1 else 0, lastRunDate = lastRunDate,
         cycle = cycle, dueMonth = dueMonth,
         autoRecord = if (autoRecord) 1 else 0, source = source,

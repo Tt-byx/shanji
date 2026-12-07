@@ -59,6 +59,19 @@ import com.shanji.app.ui.theme.Primary
 import java.time.LocalDate
 import java.time.YearMonth
 
+private const val LIST_CAP = 80
+
+/**
+ * 日历格子里的紧凑金额。
+ * 格子只有约 45dp 宽，完整金额放不下，但原来 `fmtAmount(...).take(5)` 是把字符串砍断——
+ * ¥1,234.50 显示成 "1,234"、¥12,345.00 显示成 "12,34"，等于展示错误数字。
+ */
+private fun compactAmount(n: Double): String = when {
+    n >= 10_000 -> String.format(java.util.Locale.US, "%.0fk", n / 1000)
+    n >= 1_000 -> String.format(java.util.Locale.US, "%.1fk", n / 1000)
+    else -> String.format(java.util.Locale.US, "%.0f", n)
+}
+
 /* 日历视图：每日支出底色深浅、今日描边，点某天弹当日明细 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -163,10 +176,13 @@ fun CalendarScreen(onBack: () -> Unit) {
                                 )
                                 if (spent > 0) {
                                     Text(
-                                        fmtAmount(spent).let { if (it.length > 5) it.take(5) else it },
-                                        fontSize = 8.sp,
+                                        // v1.38：原来是 fmtAmount(...).take(5) —— 直接砍字符串，
+                                        // ¥1,234.50 显示成 "1,234"、¥12,345.00 显示成 "12,34"（错数字）
+                                        compactAmount(spent),
+                                        fontSize = 10.sp,
                                         color = if (alpha >= 0.3f) Color.White
-                                        else MaterialTheme.colorScheme.onSurfaceVariant
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
                                     )
                                 }
                             }
@@ -179,7 +195,9 @@ fun CalendarScreen(onBack: () -> Unit) {
         Spacer(Modifier.height(14.dp))
         if (monthTxs.isNotEmpty()) {
             Text(
-                "本月 ${monthTxs.size} 笔",
+                "本月 ${monthTxs.size} 笔" +
+                    // 列表为了性能截断到 80 行，标题却报全量——必须明示，否则用户以为后 40 笔丢了
+                    if (monthTxs.size > LIST_CAP) "（列表仅显示前 $LIST_CAP 笔）" else "",
                 fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 8.dp)
             )
@@ -188,7 +206,7 @@ fun CalendarScreen(onBack: () -> Unit) {
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Column(Modifier.padding(4.dp)) {
-                    monthTxs.take(80).forEach { tx -> TxRow(tx, enabled = false) }
+                    monthTxs.take(LIST_CAP).forEach { tx -> TxRow(tx, enabled = false) }
                 }
             }
         }

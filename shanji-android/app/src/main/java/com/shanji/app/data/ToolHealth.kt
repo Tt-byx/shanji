@@ -218,7 +218,7 @@ object ToolHealth {
 
     /** 把 tool_calls 里的实体转成统计（测试/调试用，保持纯函数便于单测） */
     fun statsOf(rows: List<ToolCallEntity>): List<Stat> {
-        val byName = rows.groupBy { it.toolName }
+        val byName = rows.groupBy { AiTools.wireName(it.toolName) }
         return WRITE_TOOLS.map { (name, label) ->
             val list = byName[name].orEmpty()
             Stat(

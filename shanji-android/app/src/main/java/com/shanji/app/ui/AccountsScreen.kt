@@ -422,9 +422,16 @@ private fun AccountCard(
                     }
                 }
                 Spacer(Modifier.height(3.dp))
+                val flowText = run {
+                    // v1.38：原来无条件拼「−¥0.00 · +¥0.00」，零流水的账户看起来像负数
+                    val parts = mutableListOf<String>()
+                    if (expense > 0.0) parts += "−¥" + fmtAmount(expense)
+                    if (income > 0.0) parts += "+¥" + fmtAmount(income)
+                    if (fee > 0.0) parts += "含手续费 ¥" + fmtAmount(fee)
+                    if (parts.isEmpty()) "本月还没有收支" else "本月 " + parts.joinToString(" · ")
+                }
                 Text(
-                    "本月 −¥" + fmtAmount(expense) + " · +¥" + fmtAmount(income) +
-                        if (fee > 0.0) "（含手续费 ¥" + fmtAmount(fee) + "）" else "",
+                    flowText,
                     fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }

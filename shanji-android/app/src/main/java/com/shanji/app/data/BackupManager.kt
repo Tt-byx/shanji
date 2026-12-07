@@ -396,7 +396,9 @@ object BackupManager {
     }
 
     private fun esc(s: String): String =
-        if (s.contains(',') || s.contains('"') || s.contains('\n'))
+        // '\r' 也要包引号：解析端按 \r\n 断行，多行备注（微信/支付宝复制来的很常见）
+        // 不包会把这行拆成两行，金额与分类错位
+        if (s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r'))
             "\"" + s.replace("\"", "\"\"") + "\""
         else s
 }

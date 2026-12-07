@@ -235,20 +235,28 @@ class TxStore(context: Context) {
     private fun migrateLegacyFile(context: Context) {
         if (prefs.getBoolean("migrated_to_room", false)) return
         val file = context.getFileStreamPath("tx.json")
-        if (file.exists()) {
-            runBlocking {
-                val list = runCatching {
-                    json.decodeFromString<List<Tx>>(file.readText())
-                }.getOrDefault(emptyList())
-                if (list.isNotEmpty() && dao.count() == 0) {
-                    dao.insertAll(list.filter { !isLocked(ymOf(it.ts)) }.map { it.toEntity() })
-                }
+        if (!file.exists()) {
+            prefs.edit().putBoolean("migrated_to_room", true).apply()
+            return
+        }
+        val ok = runBlocking {
+            val list = runCatching {
+                json.decodeFromString<List<Tx>>(file.readText())
+            }.getOrNull()
+            // 解析失败不能静默吞：原来 getOrDefault(emptyList()) 之后照旧改名并置 migrated，
+            // 用户的旧账从此消失、也不会再重试，只剩一个没人知道的 .bak。
+            if (list == null) return@runBlocking false
+            if (list.isNotEmpty() && dao.count() == 0) {
+                dao.insertAll(list.filter { !isLocked(ymOf(it.ts)) }.map { it.toEntity() })
             }
             file.renameTo(context.getFileStreamPath("tx.json.bak"))
-            // 已有存量数据的用户不再被播种演示数据
-            prefs.edit().putBoolean("seeded", true).apply()
+            true
         }
+        // 失败时一个标记都不置：下次启动保留原文件再试
+        if (!ok) return
         prefs.edit().putBoolean("migrated_to_room", true).apply()
+        // 已有存量数据的用户不再被播种演示数据
+        prefs.edit().putBoolean("seeded", true).apply()
     }
 
     // 写操作全部走 IO 协程：主线程只改 UI，Room 写入由 observeAll 流回刷。
@@ -292,15 +300,23 @@ class TxStore(context: Context) {
 
     fun add(tx: Tx, onDone: ((Boolean) -> Unit)? = null) {
         scope.launch {
-            // v1.26：月结锁定——锁定月的账单不允许增删改
-            if (isLocked(ymOf(tx.ts))) {
-                notifyLocked(ymOf(tx.ts))
-                deliver(false, onDone)
-                return@launch
+            // 写库异常也必须回调：原来 insert 抛异常时协程直接死掉、onDone 永不触发，
+            // 等待方（对账补差额 addAndWait）会永久挂起、待复核项停在 pending。
+            val ok = runCatching {
+                // v1.26：月结锁定——锁定月的账单不允许增删改
+                if (isLocked(ymOf(tx.ts))) {
+                    notifyLocked(ymOf(tx.ts))
+                    false
+                } else {
+                    dao.insert(tx.toEntity(updatedAt = SyncClock.now()))
+                    AppStore.notifyChanged()
+                    true
+                }
+            }.getOrElse { e ->
+                android.util.Log.e("TxStore", "add 失败：${e.message}", e)
+                false
             }
-            dao.insert(tx.toEntity(updatedAt = SyncClock.now()))
-            AppStore.notifyChanged()
-            deliver(true, onDone)
+            deliver(ok, onDone)
         }
     }
     /**
@@ -311,16 +327,25 @@ class TxStore(context: Context) {
     suspend fun addAndWait(tx: Tx): Boolean =
         kotlinx.coroutines.CompletableDeferred<Boolean>().also { d ->
             add(tx) { d.complete(it) }
-        }.await()
+        }.let { d ->
+            // 超时兜底：写库若因磁盘/锁异常没能回调，这里也不能把调用方挂死
+            kotlinx.coroutines.withTimeoutOrNull(10_000L) { d.await() } ?: false
+        }
 
     fun update(tx: Tx, notifyLock: Boolean = true, onDone: ((Boolean) -> Unit)? = null) {
         scope.launch {
             // v1.26 / v1.30 D4：锁定月的账单不允许增删改——**新旧月份都要校验**，
             // 否则把 11 月（已锁定）的账单日期改成 12 月就绕过去了，11 月的合计被动过。
             val stored = dao.get(tx.id)?.toDomain()
-            val oldYm = stored?.let { ymOf(it.ts) }
+            if (stored == null) {
+                // 目标行已不在库里（被删 / 同步墓碑 / 未落库）：UPDATE 影响 0 行却照报成功，
+                // 用户以为改了、账没变。
+                deliver(false, onDone)
+                return@launch
+            }
+            val oldYm = ymOf(stored.ts)
             val newYm = ymOf(tx.ts)
-            if (oldYm != null && oldYm != newYm && isLocked(oldYm)) {
+            if (oldYm != newYm && isLocked(oldYm)) {
                 if (notifyLock) notifyLocked(oldYm)
                 deliver(false, onDone)
                 return@launch
@@ -382,10 +407,15 @@ class TxStore(context: Context) {
     fun clear(onDone: ((BatchOutcome) -> Unit)? = null) {
         scope.launch {
             // v1.30 D4：整库清空不能连带把已结账月份清掉（否则锁定月的合计直接归零）
-            val lockedRows = txs.filter { isLocked(ymOf(it.ts)) }
-            val targets = txs.filter { !isLocked(ymOf(it.ts)) }.map { it.id }
+            // v1.38：锁判定必须查库。原来读内存 txs，冷启动/回流还没到时会得到空集，
+            // 于是走 softClear 把已结账月份一并软删，墓碑还会被同步推上云端。
+            val all = dao.listAll().map { it.toDomain() }
+            val lockedRows = all.filter { isLocked(ymOf(it.ts)) }
+            val targets = all.filter { !isLocked(ymOf(it.ts)) }.map { it.id }
             if (lockedRows.isNotEmpty()) {
-                dao.deleteMany(targets, SyncClock.now())
+                // 分片删除：上千笔一条 IN (...) 会超过旧机 SQLite 的变量上限
+                val now = SyncClock.now()
+                targets.chunked(500).forEach { dao.deleteMany(it, now) }
                 notifyLocked(ymOf(lockedRows.first().ts))
             } else {
                 dao.softClear(SyncClock.now())
@@ -395,19 +425,31 @@ class TxStore(context: Context) {
             deliver(BatchOutcome(targets.size, lockedRows.size, targets), onDone)
         }
     }
-    fun replaceAll(list: List<Tx>) {
+    /**
+     * 整库替换（备份恢复 / 演示数据）。
+     *
+     * dirty：演示数据必须传 0——它们只是给新用户看的样例，带上 dirty=1 会在登录后
+     * 被当成本地变更推到云端，再同步到用户其它设备。恢复备份则要默认 1（用户数据需要上传）。
+     */
+    fun replaceAll(list: List<Tx>, dirty: Int = 1) {
         scope.launch {
             // v1.30 D4：备份恢复也不能动已结账月份——
             // 锁定月的行既不参与"清空"，外部带进来的同名行也不覆盖它。
-            val lockedRows = txs.filter { isLocked(ymOf(it.ts)) }
+            // 同 clear()：锁判定查库，不能用还没回流的 txs。
+            val all = dao.listAll().map { it.toDomain() }
+            val lockedRows = all.filter { isLocked(ymOf(it.ts)) }
             val lockedIds = lockedRows.map { it.id }.toSet()
             if (lockedRows.isEmpty()) {
                 dao.softClear(SyncClock.now())
             } else {
-                dao.deleteMany(txs.filter { !isLocked(ymOf(it.ts)) }.map { it.id }, SyncClock.now())
+                val unlockedIds = all.filter { !isLocked(ymOf(it.ts)) }.map { it.id }
+                val now = SyncClock.now()
+                unlockedIds.chunked(500).forEach { dao.deleteMany(it, now) }
             }
             val incoming = list.filter { it.id !in lockedIds && !isLocked(ymOf(it.ts)) }
-            dao.insertAll(incoming.map { it.toEntity(updatedAt = SyncClock.now()) })
+            if (incoming.isNotEmpty()) {
+                dao.insertAll(incoming.map { it.toEntity(updatedAt = SyncClock.now(), dirty = dirty) })
+            }
             if (lockedRows.isNotEmpty()) notifyLocked(ymOf(lockedRows.first().ts))
             AppStore.notifyChanged()
         }
@@ -534,7 +576,7 @@ class TxStore(context: Context) {
             val ts = date.atTime(10, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
             list.add(newTx("income", 2500.0, "生活费", "other", "爸妈打的生活费", ts))
         }
-        replaceAll(list)
+        replaceAll(list, dirty = 0)
     }
 }
 

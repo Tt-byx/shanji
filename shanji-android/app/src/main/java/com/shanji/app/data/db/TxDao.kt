@@ -25,6 +25,10 @@ interface TxDao {
     @Query("SELECT * FROM txs WHERE deleted = 0 ORDER BY ts DESC")
     suspend fun listAll(): List<TxEntity>
 
+    /** v1.38：按 id 批量取（同步清脏前复核 updatedAt 用），避免拿过期 id 快照清掉新改动 */
+    @Query("SELECT * FROM txs WHERE id IN (:ids)")
+    suspend fun listByIds(ids: List<String>): List<TxEntity>
+
     @Query("SELECT COUNT(*) FROM txs WHERE deleted = 0")
     suspend fun count(): Int
 

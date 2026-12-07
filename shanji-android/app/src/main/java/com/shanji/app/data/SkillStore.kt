@@ -386,11 +386,20 @@ class SkillStore(context: Context) {
 
     fun remove(id: String) {
         val now = System.currentTimeMillis()
-        scope.launch { dao.softDelete(id, now) }
+        scope.launch {
+            dao.softDelete(id, now)
+            // v1.38：删除后必须重排闹钟。软删行不在 listAll() 里，调度器的 cancel 扫不到它，
+            // 残留闹钟会每天准点唤醒进程、再查库发现已删才退出（白耗电）。
+            runCatching { SkillScheduler.rescheduleAsync(ctx) }
+        }
     }
 
     fun setEnabled(id: String, enabled: Boolean) {
-        scope.launch { dao.setEnabled(id, if (enabled) 1 else 0, System.currentTimeMillis()) }
+        scope.launch {
+            dao.setEnabled(id, if (enabled) 1 else 0, System.currentTimeMillis())
+            // 关掉的技能同样要撤掉闹钟
+            if (!enabled) runCatching { SkillScheduler.rescheduleAsync(ctx) }
+        }
     }
 
     /**

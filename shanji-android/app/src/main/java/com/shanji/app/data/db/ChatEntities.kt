@@ -52,6 +52,10 @@ interface ConversationDao {
 
     @Query("UPDATE conversations SET deleted = 1 WHERE id = :id")
     suspend fun softDelete(id: String)
+
+    /** v1.38：只动 updatedAt 一列。原来 touch 走整行 REPLACE，会覆盖并发写入的 summary/title */
+    @Query("UPDATE conversations SET updatedAt = :now WHERE id = :id")
+    suspend fun touch(id: String, now: Long)
 }
 
 @Dao

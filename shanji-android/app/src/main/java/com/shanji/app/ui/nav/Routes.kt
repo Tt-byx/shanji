@@ -61,12 +61,10 @@ sealed interface TabRoute : Route {
 @Serializable data object RecurringRoute : Route
 @Serializable data object LoginRoute : Route
 
-// TODO v1.21 R2-A：重复账单检测页。
-// 路由先占好位（NavHost 里已指向 Text("建设中") 占位页）；对应代理实现页面后，
-// 只需把 NavHost 里那一行占位换成真 Composable，深链/返回语义都不用再动。
+// 重复账单检测页（v1.21 上线）：NavHost 里已接真实 DuplicateScreen，返回 = popBackStack。
 @Serializable data object DuplicateRoute : Route
 
-// TODO v1.21 R2-B：批量归类建议页。同 R2-A，占位路由先行。
+// 批量归类建议页（v1.21 上线）：同上，NavHost 指向 BulkClassifyScreen。
 @Serializable data object BulkClassifyRoute : Route
 
 // v1.22 T-3：「AI 记忆」管理页（我的 → AI 助手 → 我教过它什么）。

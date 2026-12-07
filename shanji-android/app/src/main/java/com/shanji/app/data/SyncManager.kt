@@ -391,7 +391,18 @@ object SyncManager {
         }
 
         // 5) 本地脏标记清零
-        if (dirty.isNotEmpty()) db.txDao().clearDirty(dirty.map { it.id })
+        // v1.38：只清「推送期间没再被编辑」的行。原来按 id 无差别清脏：push 耗时几秒里
+        // 用户改了其中一笔 → 该行 dirty=1 被抹掉，新改动永不再上传（且 pull 可能覆盖它）。
+        if (dirty.isNotEmpty()) {
+            val pushedAt = dirty.associate { it.id to it.updatedAt }
+            // 分片：全量重传时脏行可能上千条，一条 IN (...) 会超过旧机 SQLite 的 999 变量上限
+            val unchanged = dirty.chunked(500).flatMap { chunk ->
+                db.txDao().listByIds(chunk.map { it.id })
+                    .filter { pushedAt[it.id] == it.updatedAt }
+                    .map { it.id }
+            }
+            unchanged.chunked(500).forEach { db.txDao().clearDirty(it) }
+        }
 
         AppStore.notifyChanged()
         // 水位变了但行没变，主动通知「未同步提示」重算（否则刚同步完还挂着旧数字）

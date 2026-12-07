@@ -64,6 +64,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -80,7 +81,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.shanji.app.data.Account
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.Categories
@@ -135,9 +138,15 @@ fun HomeScreen(
     val ignoredDupKeys = remember(dataVersion, ignoreVersion) {
         com.shanji.app.data.DuplicateIgnoreStore.load(context)
     }
-    val dupGroupCount = remember(dataVersion, ignoredDupKeys) {
-        DuplicateDetector.findDuplicates(txs)
-            .count { com.shanji.app.data.DuplicateIgnoreStore.groupKey(it.ids) !in ignoredDupKeys }
+    // v1.38：全表两两比对不能再放组合期（原来 remember(dataVersion) 里同步跑）——
+    // 每次保存/同步 dataVersion++ 都要在主线程重跑一遍，账本上千笔后切回首页明显掉帧。
+    // 改成 IO 里算、结果回填状态；角标只用算好的数。
+    var dupGroupCount by remember { mutableStateOf(0) }
+    LaunchedEffect(dataVersion, ignoredDupKeys) {
+        dupGroupCount = withContext(Dispatchers.Default) {
+            DuplicateDetector.findDuplicates(txs)
+                .count { com.shanji.app.data.DuplicateIgnoreStore.groupKey(it.ids) !in ignoredDupKeys }
+        }
     }
 
     /* ---------------- 列表多选模式（调研文档 UI 优化 #17）----------------
@@ -316,7 +325,8 @@ fun HomeScreen(
             else if (viewYm.year == YearMonth.now().year) "${viewYm.monthValue}月"
             else "${viewYm.year}年${viewYm.monthValue}月"
             Text(
-                "已超支 ¥" + fmtAmount(summary.expense - totalBudget),
+                // 文案跟随浏览月份：原来看历史月也只写「已超支」，看不出是哪个月（monthLabel 算了却没用）
+                "${monthLabel}已超支 ¥" + fmtAmount(summary.expense - totalBudget),
                 fontSize = 13.sp, color = com.shanji.app.ui.theme.Red,
                 lineHeight = 19.sp,
                 modifier = Modifier
@@ -766,8 +776,13 @@ internal fun TxRow(
     val cat = Categories.of(tx.category)
     val isTransfer = tx.type == "transfer"
     val accounts = com.shanji.app.data.AppStore.accounts
-    // U9：cat.bg 全是浅色底，深色主题下会变成一屏亮白圆块 → 按主题取色
-    val dark = androidx.compose.foundation.isSystemInDarkTheme()
+    // U9：cat.bg 全是浅色底，深色主题下会变成一屏亮白圆块 → 按主题取色。
+    // v1.38：判据必须是**应用内**主题。原来用 isSystemInDarkTheme()——用户在本 App 里
+    // 选了深色、系统仍是浅色时，页面底色变黑而这里走浅色分支，冒出一排亮白圆块（反向同理）。
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val avatarBg = if (dark) Color(if (isTransfer) 0xFFFFFFFF else cat.color).copy(alpha = 0.18f)
+    else if (isTransfer) MaterialTheme.colorScheme.surfaceVariant else Color(cat.bg)
+    val avatarFg = if (isTransfer) MaterialTheme.colorScheme.onSurfaceVariant else Color(cat.color)
     Row(
         Modifier.fillMaxWidth()
             .then(
@@ -792,18 +807,14 @@ internal fun TxRow(
     ) {
         leading()
         Box(
-            Modifier.size(40.dp).background(
-                if (dark) Color(if (isTransfer) 0xFFFFFFFF else cat.color).copy(alpha = 0.18f)
-                else Color(if (isTransfer) 0xFFF3F3F6 else cat.bg),
-                CircleShape
-            ),
+            Modifier.size(40.dp).background(avatarBg, CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 // 对账行用「账」而不是分类首字：它的分类只是个占位（other），真相在 merchant「账户对账」
                 if (isTransfer) "转" else if (tx.type == "adjust") "账" else cat.label.take(1),
                 fontSize = 16.sp,
-                color = Color(if (isTransfer) 0xFF6B7280 else cat.color),
+                color = avatarFg,
                 fontWeight = FontWeight.Medium
             )
         }

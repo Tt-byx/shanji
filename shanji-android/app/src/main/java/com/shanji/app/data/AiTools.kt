@@ -31,6 +31,17 @@ object AiTools {
         "subscribe_scan" to "subscribe"
     )
 
+    /**
+     * 内部动作名 → 协议工具名。
+     *
+     * 审计落库统一用**协议名**：ToolHealth 的 WRITE_TOOLS、待办页的采纳分支都按
+     * snake_case 写死比对，而执行链路用的是内部名（addTx/tx_update/budget_set）——
+     * 原来两边对不上，「采纳率自动关工具」永远没有样本、待办页点采纳等于什么都没做。
+     * 已经是协议名的原样返回（幂等）。
+     */
+    fun wireName(fn: String): String =
+        NAME_TO_FN.entries.firstOrNull { it.value == fn }?.key ?: fn
+
     private const val CATS = """["dining","transport","shopping","daily","entertainment","health","education","other"]"""
 
     /**

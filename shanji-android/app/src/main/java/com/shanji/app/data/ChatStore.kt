@@ -131,9 +131,10 @@ object ChatStore {
     private val seq = java.util.concurrent.atomic.AtomicLong(0)
 
     private suspend fun touch(context: Context, convId: String) {
-        val dao = db(context).conversationDao()
-        val c = dao.get(convId) ?: return
-        dao.upsert(c.copy(updatedAt = System.currentTimeMillis()))
+        // v1.38：改成单列 UPDATE。原来 get() 再 upsert() 整行 REPLACE：
+        // 长会话后台压缩正在写 summary 时，这里会把**旧 summary 写回**，
+        // 而前半段消息随后已被删掉 → 上下文真的丢了；重命名中的 title 同样会被改回去。
+        db(context).conversationDao().touch(convId, System.currentTimeMillis())
     }
 
     /**

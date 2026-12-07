@@ -145,9 +145,27 @@ object ChatStreamManager {
         scope.launch {
             var retries = 0
             var lastError: Throwable? = null
+            // v1.38：整轮总预算。原来只有「重试 8 次」这一道上限，单次读最长 90s，
+            // 合计能把输入框锁住约 12 分钟，屏幕上只有「▍」和三点动画、没有任何错误提示。
+            val deadline = System.currentTimeMillis() + 90_000L
+            suspend fun giveUp() {
+                val err = lastError
+                val partial = _snapshots.value[messageId]?.text?.isNotBlank() == true
+                val msg = when {
+                    partial -> null                        // 有部分内容：降级为完整回复
+                    err != null -> SyncManager.friendlyError(err)
+                    else -> "网络中断，回复未完成"
+                }
+                // A-02：没拿到正文的网络失败按失败终态计（有部分内容仍算成功回复）
+                finish(context, messageId, msg, failed = msg != null)
+            }
             while (true) {
                 val snap = _snapshots.value[messageId] ?: return@launch
                 if (snap.status != Status.STREAMING) return@launch
+                if (System.currentTimeMillis() > deadline) {
+                    giveUp()
+                    return@launch
+                }
                 val offset = snap.text.length
                 try {
                     val body = ApiFactory.ai(context)
@@ -162,23 +180,32 @@ object ChatStreamManager {
                     retries++
                 } catch (e: Exception) {
                     lastError = e
+                    // v1.38：不可重试的错误（任务过期 404 / 鉴权 401 / 额度 403）立即收尾，
+                    // 原来一律重试 8 次，用户只会看到「一直在思考」。
+                    if (!retryable(e)) {
+                        giveUp()
+                        return@launch
+                    }
                     retries++
                     android.util.Log.w("SHANJI", "stream read#$retries id=${messageId.take(8)}: ${e.message}")
                 }
                 if (retries > 8) {
-                    val partial = _snapshots.value[messageId]?.text?.isNotBlank() == true
-                    val msg = when {
-                        partial -> null                        // 有部分内容：降级为完整回复
-                        lastError != null -> SyncManager.friendlyError(lastError!!)
-                        else -> "网络中断，回复未完成"
-                    }
-                    // A-02：没拿到正文的网络失败按失败终态计（有部分内容仍算成功回复）
-                    finish(context, messageId, msg, failed = msg != null)
+                    giveUp()
                     return@launch
                 }
                 delay(minOf(500L * retries, 5000L))
             }
         }
+    }
+
+    /** 这次失败值不值得重连：4xx（除 408/429）是确定性的，重试只是拖时间 */
+    private fun retryable(e: Throwable): Boolean = when (e) {
+        is retrofit2.HttpException -> {
+            val code = e.code()
+            code == 408 || code == 429 || code >= 500
+        }
+        is java.io.IOException -> true
+        else -> true
     }
 
     /**

@@ -111,6 +111,9 @@ object UndoStore {
         val sp = prefs(context)
         val fp = fingerprint(entry)
         if (sp.getLong(KEY_CONSUMED, Long.MIN_VALUE) == fp) return false
+        // TTL 在 peek 里判过一次，这里必须再判：有的入口 peek 后手持 entry 很久
+        // （按钮回调），过期快照仍会被重放，把账改回用户早已不想要的旧状态。
+        if (System.currentTimeMillis() - entry.at > TTL_MS) return false
         // 登记 + 作废快照一次提交：避免只登记没清，下一次又弹出同样的撤销
         sp.edit().putLong(KEY_CONSUMED, fp).remove(KEY_PENDING).apply()
         return true

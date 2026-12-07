@@ -38,14 +38,18 @@ object RecurringScheduler {
                         .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
                     val accountId = if (accounts.list.any { it.id == r.accountId }) r.accountId
                         else accounts.defaultId()
-                    store.add(
+                    // v1.38：先确认账单真的写进库，再推进锚点。
+                    // 原来两条写库都是 fire-and-forget：落在已结账月被拦下 / 进程在两次写入之间被杀，
+                    // 锚点照常前进 → 这一期账单永久丢失且没有任何提示。
+                    val ok = store.addAndWait(
                         newTx(
                             r.type, r.amount, r.merchant, r.category,
                             note = "周期自动记账", ts = ts, source = "recurring",
                             accountId = accountId
                         )
                     )
-                    // 先推进锚点再继续：中途被杀也只丢当期，不会下次重复补
+                    if (!ok) break
+                    // 写库成功才推进锚点：中途被杀只丢当期，不会下次重复补
                     recurring.markRun(r.id, runDate.toString())
                     cursor = runDate
                     generated++

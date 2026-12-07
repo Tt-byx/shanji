@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.shanji.app.ui.common.IosBackTitle
+import com.shanji.app.ui.common.IosProgressBar
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.Categories
@@ -227,10 +228,10 @@ private fun BudgetCard2(d: MonthlyReviewData) {
                     fontSize = 12.sp
                 )
                 Spacer(Modifier.height(6.dp))
-                LinearProgressIndicator(
-                    progress = { ratio.coerceIn(0.0, 1.0).toFloat() },
-                    modifier = Modifier.fillMaxWidth().height(6.dp),
-                    color = if (ratio > 1) Red else MaterialTheme.colorScheme.primary
+                IosProgressBar(
+                    progress = ratio.coerceIn(0.0, 1.0).toFloat(),
+                    color = if (ratio > 1) Red else MaterialTheme.colorScheme.primary,
+                    height = 6.dp
                 )
             }
         }

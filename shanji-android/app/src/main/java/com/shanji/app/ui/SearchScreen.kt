@@ -347,10 +347,19 @@ fun SearchScreen(onBack: () -> Unit, onEdit: (String) -> Unit = {}) {
                         // 空态说「哪几个条件卡住了」，不是一句没有信息量的「没有匹配」
                         Text(emptyHint, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (hasAny) {
+                            // v1.38：原来只有 padding、没有 clickable —— 用户按提示去点，
+                            // 什么都不会发生。这里与工具条那颗走同一套动作。
                             Text(
                                 "清除全部",
                                 fontSize = 12.sp, color = Primary,
-                                modifier = Modifier.padding(top = 4.dp)
+                                modifier = Modifier
+                                    .heightIn(min = 44.dp)
+                                    .clickable {
+                                        f.clearAll()
+                                        aiQuery = ""
+                                        aiError = ""
+                                    }
+                                    .padding(top = 8.dp, end = 8.dp)
                             )
                         }
                     }

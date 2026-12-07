@@ -80,6 +80,11 @@ object Ledger {
             var e = t.ts
             e = e * 31 + Math.round(t.amount * 100)
             e = e * 31 + t.category.hashCode()
+            // v1.38：type/账户/商户也要混进来。原来改「支出↔收入」、改挂账户、改商户
+            // 指纹都不变，统计页与热力图 remember(指纹) 不失效，停在旧值上。
+            e = e * 31 + t.type.hashCode()
+            e = e * 31 + t.accountId.hashCode()
+            e = e * 31 + t.merchant.hashCode()
             h = h xor e
         }
         return h
@@ -206,7 +211,7 @@ object Ledger {
         if (month.isEmpty()) return out
         val total = month.sumOf { it.amount }
         if (total <= 0) return out
-        val fmt = { n: Double -> String.format("%,.2f", n) }
+        val fmt = { n: Double -> String.format(java.util.Locale.US, "%,.2f", n) }
 
         categoryBreakdown(month).firstOrNull()?.let { top ->
             out.add("本月「${top.cat.label}」花了 ¥${fmt(top.amount)}，占总支出 ${Math.round(top.amount / total * 100)}%")
@@ -251,7 +256,8 @@ object Ledger {
     }
 }
 
-fun fmtAmount(n: Double): String = String.format("%,.2f", n)
+/** 展示用金额：显式 Locale.US —— 德语区默认输出 "1.234,56"，回填输入框会被解析成 1.2345 */
+fun fmtAmount(n: Double): String = String.format(java.util.Locale.US, "%,.2f", n)
 
 /**
  * 数字**输入框**专用格式化：不带千分位。

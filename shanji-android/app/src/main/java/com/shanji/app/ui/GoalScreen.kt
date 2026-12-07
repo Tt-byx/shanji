@@ -33,6 +33,7 @@ import com.shanji.app.ui.common.IosDivider
 import com.shanji.app.ui.common.IosFormSheetOverlay
 import com.shanji.app.ui.common.IosGroup
 import com.shanji.app.ui.common.IosNumberRow
+import com.shanji.app.ui.common.IosProgressBar
 import com.shanji.app.ui.common.IosSectionHeader
 import com.shanji.app.ui.common.IosTextFieldRow
 import com.shanji.app.ui.common.IosTextButton
@@ -119,6 +120,9 @@ fun GoalScreen(onBack: () -> Unit) {
 @Composable
 private fun GoalCard(g: Goal, p: GoalMath.Progress) {
     val pct = if (g.target <= 0) 0f else (p.saved / g.target).coerceIn(0.0, 1.0).toFloat()
+    // v1.38：删除原来是一键永久删除、无确认无撤销，且按钮就在标题右侧——
+    // 误触代价是目标连同进度一起消失。全 App 其它删除都走二次确认，这里补齐。
+    var confirmDelete by remember { mutableStateOf(false) }
     IosGroup {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -127,14 +131,14 @@ private fun GoalCard(g: Goal, p: GoalMath.Progress) {
                     style = MaterialTheme.typography.headlineMedium,
                     modifier = Modifier.weight(1f)
                 )
-                IosTextButton("删除", color = Red) { AppStore.goals.remove(g.id) }
+                IosTextButton("删除", color = Red) { confirmDelete = true }
             }
             Spacer(Modifier.height(10.dp))
-            LinearProgressIndicator(
-                progress = { pct },
+            IosProgressBar(
+                progress = pct,
                 color = if (p.done) Green else MaterialTheme.colorScheme.primary,
                 trackColor = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.fillMaxWidth().height(6.dp)
+                height = 6.dp
             )
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth()) {
@@ -167,5 +171,16 @@ private fun GoalCard(g: Goal, p: GoalMath.Progress) {
                 )
             }
         }
+    }
+    if (confirmDelete) {
+        ConfirmDeleteDialog(
+            title = "删除这个目标？",
+            message = "「${g.name}」的进度记录会一起消失",
+            onConfirm = {
+                confirmDelete = false
+                AppStore.goals.remove(g.id)
+            },
+            onDismiss = { confirmDelete = false }
+        )
     }
 }
