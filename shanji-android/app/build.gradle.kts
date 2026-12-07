@@ -21,8 +21,8 @@ android {
         applicationId = "com.shanji.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 54
-        versionName = "1.35.2"
+        versionCode = 56
+        versionName = "1.36.0"
         buildConfigField("String", "SERVER_URL", "\"$serverUrl\"")
     }
 

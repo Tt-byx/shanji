@@ -14,7 +14,6 @@ import androidx.core.content.ContextCompat
 import com.shanji.app.MainActivity
 import com.shanji.app.R
 import com.shanji.app.data.db.AppDatabase
-import com.shanji.app.data.db.ConversationEntity
 import com.shanji.app.data.net.AiChatMsg
 import com.shanji.app.data.net.AiChatReq
 import kotlinx.coroutines.flow.first
@@ -52,6 +51,9 @@ object SkillRunner {
     private const val ID_BASE = 7600
     private const val CONV_PREFIX = "skill_auto_"
 
+    /** 技能固定会话 id：手动运行、定时运行、通知、详情页「运行记录」共用同一个落点 */
+    fun convIdFor(skillId: String): String = CONV_PREFIX + skillId
+
     /**
      * 执行一次定时技能。
      *
@@ -69,8 +71,8 @@ object SkillRunner {
         // 页面型技能只是快捷入口，没有可自动执行的提示词，定时没有意义（UI 也不给它设定时）
         if (skill.deleted != 0 || skill.enabled == 0 || skill.kind != "agent" || skill.schedHour !in 0..23) return
 
-        val convId = CONV_PREFIX + skillId
-        ensureConversation(app, convId, "技能｜${skill.name}")
+        val convId = convIdFor(skillId)
+        ChatStore.ensureConversation(app, convId, "技能｜${skill.name}")
         // 先落用户消息：从通知点进会话时，能看清这条结论回答的是哪个问题
         ChatStore.append(app, convId, "user", skill.prompt)
 
@@ -125,23 +127,6 @@ object SkillRunner {
     }
 
     /**
-     * 固定会话的建立（幂等）。
-     *
-     * 为什么不走 ChatStore：它只提供 newConversation（随机 id）与 latestOrCreate，
-     * 没有"按指定 id 建会话"的口子。但只 append 不建会话行的话，消息会落进一个
-     * conversations 表里不存在的会话——聊天列表看不见、点通知也跳不到，等于白跑。
-     * 所以这里用同一个 DAO 补一行（重复执行是 upsert），ChatStore 本身不需要改。
-     */
-    private suspend fun ensureConversation(context: Context, convId: String, title: String) {
-        val dao = AppDatabase.getInstance(context).conversationDao()
-        if (dao.get(convId) != null) return
-        val now = System.currentTimeMillis()
-        dao.upsert(
-            ConversationEntity(id = convId, title = title, createdAt = now, updatedAt = now)
-        )
-    }
-
-    /**
      * 通知：标题给"哪个技能"，正文给结论开头。
      *
      * 没有 POST_NOTIFICATIONS 权限时静默跳过——本次执行本身已经完成（结论在会话里），
@@ -164,6 +149,8 @@ object SkillRunner {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("nav", "chat")
+            // v1.36：点通知直接进这条技能的固定会话，不再落在聊天列表让用户自己找
+            putExtra("conversationId", convIdFor(skillId))
         }
         // 通知 id 用技能 id 的固定低位段（与 ProactiveAi 同套路）：同一技能的多次执行互相覆盖，不堆一屏
         val id = ID_BASE + (skillId.hashCode() and 0x3ff)

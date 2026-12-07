@@ -48,6 +48,28 @@ data class Skill(
 )
 
 /**
+ * 编辑/新建技能的表单草稿（v1.36）。
+ *
+ * 为什么单独一个 data class：编辑与新建复用同一张表单，UI 只持有草稿，
+ * 落库时由 [SkillStore] 统一保住 runCount / lastRunAt / createdAt 这些用户数据。
+ */
+data class SkillDraft(
+    val id: String? = null,
+    val name: String = "",
+    val icon: String = "✨",
+    val desc: String = "",
+    val kind: String = "agent",
+    val route: String = "",
+    val prompt: String = "",
+    val trigger: String = "",
+    val source: String = "user"
+)
+
+/** 页面型技能的目标页：这些 route 在本版本里存在，导入时才允许建成 page */
+fun isKnownSkillRoute(route: String): Boolean =
+    route in setOf("monthly_review", "recurring", "reconcile")
+
+/**
  * 内置技能库（调研 §五 机会 5 建议的第一批，以及机会 6 的续费体检）。
  *
  * 页面型：点一下直接进已做好的专用页（一次点击、零等待、结果可核对）。
@@ -277,16 +299,69 @@ class SkillStore(context: Context) {
         }
     }
 
-    fun add(name: String, desc: String, prompt: String, trigger: String, icon: String = "✨") {
-        if (name.isBlank() || prompt.isBlank()) return
+    private fun newId(): String = "sk_" + UUID.randomUUID().toString().replace("-", "").take(10)
+
+    /**
+     * 新建技能（一句话 / 表单）。名称与提示词为空时不落库，返回 null 让 UI 提示。
+     * 返回的是内存对象：调用方可以立刻拿到 id 做后续定位，不必等 Room 观察流回灌。
+     */
+    fun create(draft: SkillDraft): Skill? {
+        val name = draft.name.trim()
+        val prompt = draft.prompt.trim()
+        if (name.isBlank() || prompt.isBlank()) return null
         val now = System.currentTimeMillis()
         val s = Skill(
-            id = "sk_" + UUID.randomUUID().toString().replace("-", "").take(10),
-            name = name.trim().take(20), icon = icon.take(2), desc = desc.trim().take(60),
-            kind = "agent", prompt = prompt.trim(), source = "user",
-            trigger = trigger.trim(), sortOrder = 200, createdAt = now
+            id = newId(), name = name.take(20),
+            icon = draft.icon.ifBlank { "✨" }.take(2),
+            desc = draft.desc.trim().take(60).ifBlank { prompt.take(60) },
+            kind = "agent", prompt = prompt, source = "user",
+            trigger = draft.trigger.trim(), sortOrder = 200, createdAt = now
         )
         scope.launch { dao.upsert(s.toEntity(now)) }
+        return s
+    }
+
+    /**
+     * 保存编辑。只改文案四件套，运行次数 / 上次运行 / 创建时间 / 定时 / 来源全部沿用原行。
+     *
+     * 内置技能拒绝写入：seedBuiltins 每次启动都会按内置文案覆盖，允许编辑只会让用户
+     * 改完下次打开又变回去；想改内置技能走「复制为我的技能」。
+     */
+    fun update(draft: SkillDraft) {
+        val id = draft.id ?: return
+        val cur = list.firstOrNull { it.id == id } ?: return
+        if (cur.source == "builtin") return
+        val name = draft.name.trim()
+        val prompt = draft.prompt.trim()
+        if (name.isBlank() || prompt.isBlank()) return
+        val now = System.currentTimeMillis()
+        val s = cur.copy(
+            name = name.take(20),
+            icon = draft.icon.ifBlank { cur.icon }.take(2),
+            desc = draft.desc.trim().take(60).ifBlank { cur.desc },
+            prompt = prompt,
+            trigger = draft.trigger.trim()
+        )
+        scope.launch { dao.upsert(s.toEntity(now)) }
+    }
+
+    /** 把内置 / 模板技能复制成自己的可编辑副本；同名副本自动加序号 */
+    fun copyAsUser(s: Skill): Skill? {
+        val base = s.name.trim().take(16)
+        var name = "$base 副本"
+        var i = 2
+        while (list.any { it.name.trim() == name }) {
+            name = "$base 副本 $i"
+            i++
+        }
+        val now = System.currentTimeMillis()
+        val copy = s.copy(
+            id = newId(), name = name.take(20), source = "user", sortOrder = 200,
+            enabled = true, runCount = 0, lastRunAt = 0, createdAt = now,
+            schedHour = -1, schedMinute = 0
+        )
+        scope.launch { dao.upsert(copy.toEntity(now)) }
+        return copy
     }
 
     /**
@@ -342,20 +417,27 @@ class SkillStore(context: Context) {
         )
     )
 
-    /** 导入分享技能：失败返回 null（调用方给提示），成功返回技能名 */
-    fun importText(text: String): String? = runCatching {
+    /** 导入分享技能：失败返回 null（调用方给提示），成功返回落库的技能 */
+    fun importText(text: String): Skill? = runCatching {
         val share = json.decodeFromString(SkillShare.serializer(), text.trim())
-        if (share.name.isBlank() || (share.prompt.isBlank())) return null
+        if (share.name.isBlank()) return null
+        // 页面型必须命中本版本存在的目标页；否则按提示词型导入，提示词为空就判失败。
+        // v1.36 之前页面型技能导出后 prompt 为空，导入一律被拒——分享闭环在这里是断的。
+        val asPage = share.kind == "page" && isKnownSkillRoute(share.route)
+        if (!asPage && share.prompt.isBlank()) return null
         val now = System.currentTimeMillis()
         val s = Skill(
-            id = "sk_" + UUID.randomUUID().toString().replace("-", "").take(10),
-            name = share.name.trim().take(20), icon = share.icon.ifBlank { "✨" }.take(2),
-            desc = share.desc.trim().take(60), kind = "agent",
-            prompt = share.prompt.trim(), source = "shared",
-            trigger = share.trigger.trim(), sortOrder = 300, createdAt = now
+            id = newId(), name = share.name.trim().take(20),
+            icon = share.icon.ifBlank { "✨" }.take(2),
+            desc = share.desc.trim().take(60),
+            kind = if (asPage) "page" else "agent",
+            route = if (asPage) share.route else "",
+            prompt = if (asPage) "" else share.prompt.trim(),
+            source = "shared", trigger = share.trigger.trim(),
+            sortOrder = 300, createdAt = now
         )
         scope.launch { dao.upsert(s.toEntity(now)) }
-        s.name
+        s
     }.getOrNull()
 }
 

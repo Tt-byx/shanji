@@ -442,6 +442,10 @@ fun ChatScreen(
     /** v1.29 技能运行：外部递进来的提示词，会话就绪后自动发出一次 */
     autoPrompt: String? = null,
     onAutoPromptConsumed: () -> Unit = {},
+    /** v1.36 技能运行记录：外部指定要打开的会话（技能固定会话），一次性消费 */
+    initialConvId: String? = null,
+    initialConvTitle: String = "技能",
+    onInitialConvConsumed: () -> Unit = {},
     /** v1.31 #8/#9：把当前会话 id 报给宿主，待确认项按会话隔离 */
     onConversationChanged: (String?) -> Unit = {}
 ) {
@@ -449,6 +453,9 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     val items = remember { mutableStateListOf<ChatItem>() }
     var convId by remember { mutableStateOf<String?>(null) }
+    // v1.36：会话消息首次加载完成的 id。自动发送必须等它 —— 否则 send() 先加进内存的
+    // 用户气泡会被加载协程的 items.clear() 抹掉（技能一键运行踩到过）。
+    var loadedConvId by remember { mutableStateOf<String?>(null) }
     var input by remember { mutableStateOf("") }
     var startPending by remember { mutableStateOf(false) } // POST /chat/task 进行中
     // v1.25：本轮已跑了几次工具调用（0 = 首轮还没执行工具）。超过 MAX_TOOL_ROUNDS 就收束成纯对话轮。
@@ -1407,19 +1414,27 @@ fun ChatScreen(
 
     // v1.29 技能运行：技能页把提示词递进来，等会话就绪（convId 非空）且不忙时自动发出一次。
     // 只发一次：发完立刻清掉外部状态，用户再切页面不会重复触发。
-    LaunchedEffect(autoPrompt, convId) {
+    LaunchedEffect(autoPrompt, convId, loadedConvId) {
         val p = autoPrompt
-        if (p.isNullOrBlank() || convId == null || busy || input.isNotBlank()) return@LaunchedEffect
+        if (p.isNullOrBlank() || convId == null || loadedConvId != convId ||
+            busy || input.isNotBlank()
+        ) return@LaunchedEffect
         input = p
         onAutoPromptConsumed()
         send()
     }
 
     // ===== 初始：恢复未完成任务（规则5：杀进程/断线回来续传），再打开最近会话 =====
+    // v1.36：技能页/通知可以指定会话——优先打开指定会话，否则沿用「最近会话」。
     LaunchedEffect(Unit) {
         ChatStreamManager.resumePending(ctx)
-        val conv = withContext(Dispatchers.IO) { ChatStore.latestOrCreate(ctx) }
+        val target = initialConvId
+        val conv = withContext(Dispatchers.IO) {
+            if (target != null) ChatStore.ensureConversation(ctx, target, initialConvTitle)
+            else ChatStore.latestOrCreate(ctx)
+        }
         convId = conv.id
+        if (target != null) onInitialConvConsumed()
     }
 
     // v1.31 #8/#9：会话 id 交给宿主，待确认项按会话隔离
@@ -1447,6 +1462,8 @@ fun ChatScreen(
                 "$i:${c.id.take(6)}:${c.text.length}"
             }.joinToString(",")
         )
+        // 消息已灌进 items：此刻起才允许外部自动发送（见 autoPrompt 的 loadedConvId 闸门）
+        loadedConvId = cid
         isAtBottom = true
         // 打开会话定位到底部（不阻塞订阅：另起子协程）
         launch {

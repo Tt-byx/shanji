@@ -56,6 +56,19 @@ object ChatStore {
         return c
     }
 
+    /**
+     * 按指定 id 建会话（幂等）。技能固定会话用：手动运行 / 定时运行 / 通知 / 运行记录
+     * 都要落在同一个会话里；只 append 不建行的话，聊天列表看不见、点通知也跳不到。
+     */
+    suspend fun ensureConversation(context: Context, id: String, title: String): ConversationEntity {
+        val dao = db(context).conversationDao()
+        dao.get(id)?.let { return it }
+        val now = System.currentTimeMillis()
+        val c = ConversationEntity(id = id, title = title, createdAt = now, updatedAt = now)
+        dao.upsert(c)
+        return c
+    }
+
     suspend fun list(context: Context): List<ConversationEntity> =
         db(context).conversationDao().list()
 

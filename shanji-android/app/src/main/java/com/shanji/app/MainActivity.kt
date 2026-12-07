@@ -117,8 +117,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import com.shanji.app.ui.theme.ShanJiTheme
 
-/** 通知深链请求：id 每次自增，即使目标页相同也能触发 Compose 侧跳转 */
-data class NavReq(val id: Int, val target: String)
+/** 通知深链请求：id 每次自增，即使目标页相同也能触发 Compose 侧跳转；convId 可指定会话 */
+data class NavReq(val id: Int, val target: String, val convId: String? = null)
 
 class MainActivity : FragmentActivity() {
 
@@ -144,7 +144,10 @@ class MainActivity : FragmentActivity() {
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
             }
         }
-        navReq.value = NavReq(navReq.value.id + 1, intent?.getStringExtra("nav") ?: "home")
+        navReq.value = NavReq(
+            navReq.value.id + 1, intent?.getStringExtra("nav") ?: "home",
+            intent?.getStringExtra("conversationId")
+        )
         setContent {
             ShanJiTheme {
                 MainApp(navReq)
@@ -156,7 +159,10 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        navReq.value = NavReq(navReq.value.id + 1, intent.getStringExtra("nav") ?: "home")
+        navReq.value = NavReq(
+            navReq.value.id + 1, intent.getStringExtra("nav") ?: "home",
+            intent.getStringExtra("conversationId")
+        )
     }
 }
 
@@ -311,6 +317,9 @@ fun MainApp(nav: State<NavReq>) {
     var chatAutoPrompt by remember { mutableStateOf<String?>(null) }
     // v1.31 #9：AI 页当前会话 id——待确认预算/订阅按会话隔离，避免 A 会话的待办在 B 会话弹
     var chatConvId by remember { mutableStateOf<String?>(null) }
+    // v1.36 技能运行记录：技能页 / 定时通知指定要打开的会话（一次性消费）
+    var chatOpenConvId by remember { mutableStateOf<String?>(null) }
+    var chatOpenConvTitle by remember { mutableStateOf("技能") }
 
     // Snackbar 宿主在岗标记：RecordSheet 保存后靠它决定走 Snackbar 还是降级 Toast（v1.20 原样）
     DisposableEffect(Unit) {
@@ -356,6 +365,11 @@ fun MainApp(nav: State<NavReq>) {
         val route = routeOfNavTarget(target)
         if (route is TabRoute) {
             // Tab 根：走底栏同一套切换逻辑（popUpTo + saveState），不会把上一个 Tab 的状态弄丢
+            // v1.36：点技能通知 → AI 页并直接打开这条技能的固定会话
+            if (route == TabRoute.Chat && nav.value.convId != null) {
+                chatOpenConvId = nav.value.convId
+                chatOpenConvTitle = "技能"
+            }
             navController.navigateToTab(route)
         } else {
             parentTabOf(route)?.let { navController.navigateToTab(it) }
@@ -528,7 +542,11 @@ fun MainApp(nav: State<NavReq>) {
                         onEditTx = { id -> editingId = id; showRecord = true },
                         // v1.29：技能页递进来的提示词，AI 页就绪后自动发送
                         autoPrompt = chatAutoPrompt,
-                        onAutoPromptConsumed = { chatAutoPrompt = null }
+                        onAutoPromptConsumed = { chatAutoPrompt = null },
+                        // v1.36：技能页 / 通知指定的固定会话
+                        initialConvId = chatOpenConvId,
+                        initialConvTitle = chatOpenConvTitle,
+                        onInitialConvConsumed = { chatOpenConvId = null }
                     )
                 }
                 composable<TabRoute.Accounts> {
@@ -606,9 +624,17 @@ fun MainApp(nav: State<NavReq>) {
                                 "reconcile" -> navController.navigate(ReconcileRoute)
                             }
                         },
-                        // 提示词型技能：切到 AI 页自动发出（服务端 tool loop 多步执行）
-                        onRunAgent = { prompt ->
+                        // 提示词型技能：切到 AI 页，直接进入这条技能的固定会话并自动发出
+                        onRunAgent = { id, name, prompt ->
                             chatAutoPrompt = prompt
+                            chatOpenConvId = com.shanji.app.data.SkillRunner.convIdFor(id)
+                            chatOpenConvTitle = "技能｜$name"
+                            navController.navigateToTab(TabRoute.Chat)
+                        },
+                        // 详情页「运行记录」：打开同一条技能的固定会话
+                        onOpenSkillChat = { id, name ->
+                            chatOpenConvId = com.shanji.app.data.SkillRunner.convIdFor(id)
+                            chatOpenConvTitle = "技能｜$name"
                             navController.navigateToTab(TabRoute.Chat)
                         }
                     )

@@ -1,10 +1,10 @@
 package com.shanji.app.ui
 
-import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,23 +12,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,66 +32,102 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.shanji.app.data.AppStore
+import com.shanji.app.data.Skill
+import com.shanji.app.data.SkillCompiler
+import com.shanji.app.data.SkillDraft
+import com.shanji.app.data.SkillMarket
+import com.shanji.app.data.SkillScheduler
+import com.shanji.app.data.isKnownSkillRoute
 import com.shanji.app.ui.common.IosAlert
 import com.shanji.app.ui.common.IosBackTitle
 import com.shanji.app.ui.common.IosDivider
 import com.shanji.app.ui.common.IosFormSheetOverlay
 import com.shanji.app.ui.common.IosGroup
-import com.shanji.app.ui.common.IosNumberRow
 import com.shanji.app.ui.common.IosRow
+import com.shanji.app.ui.common.IosSearchField
 import com.shanji.app.ui.common.IosSectionHeader
+import com.shanji.app.ui.common.IosSegmented
+import com.shanji.app.ui.common.IosSwitchRow
 import com.shanji.app.ui.common.IosTextArea
-import com.shanji.app.ui.common.IosTextButton
-import androidx.compose.ui.unit.sp
-import com.shanji.app.data.AppStore
-import com.shanji.app.data.Skill
-import com.shanji.app.data.SkillCompiler
-import com.shanji.app.data.SkillMarket
-import com.shanji.app.data.SkillScheduler
+import com.shanji.app.ui.common.IosTextFieldRow
+import com.shanji.app.ui.common.IosWheel
 import com.shanji.app.ui.theme.Green
+import com.shanji.app.ui.theme.Primary
 import com.shanji.app.ui.theme.Red
 import kotlinx.coroutines.launch
 
 /**
- * Agent 技能页（v1.29，调研 §三 机会 5）。
+ * Agent 技能页（v1.36 重构）。
  *
  * 一个技能 = 一句话触发 → 一键跑完的流程：
- * - 页面型（月度复盘 / 订阅体检 / 导入后对账）：点「运行」直接进专用页，零等待；
- * - 提示词型：点「运行」切到 AI 页自动发出提示词，由服务端 tool loop 多步跑。
+ * - 页面型（月度复盘 / 订阅体检 / 导入后对账）：点运行直接进专用页，零等待；
+ * - 提示词型：点运行进入这条技能的固定会话，由服务端 tool loop 多步跑。
  *
- * 技能可导出成一行文本（JSON）发给别人，别人粘贴导入即得同款 —— 这是"技能可分享"的最小闭环，
- * 不做市场/审核/账号体系：分享成本比社区冷启动低得多，也不会把工具变成导流渠道。
+ * 为什么改成「分组列表 + 详情」：技能是有状态的东西（启停、定时、用过几次、上次结论），
+ * 旧版把五个文字按钮摊在卡片上，既看不出状态，也改不了提示词；现在列表只给状态与运行，
+ * 其余收进详情，编辑走同一张表单。
  */
 @Composable
 fun SkillScreen(
     onBack: () -> Unit,
     onRunPage: (String) -> Unit,
-    onRunAgent: (String) -> Unit
+    onRunAgent: (skillId: String, name: String, prompt: String) -> Unit,
+    onOpenSkillChat: (skillId: String, name: String) -> Unit = { _, _ -> }
 ) {
     val ctx = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val store = AppStore.skills
     val skills = store.list
+    val uiScope = rememberCoroutineScope()
 
-    var showAdd by remember { mutableStateOf(false) }
+    var filter by remember { mutableStateOf(0) }
+    var query by remember { mutableStateOf("") }
+    var detailId by remember { mutableStateOf<String?>(null) }
+    var editorDraft by remember { mutableStateOf<SkillDraft?>(null) }
+    var editorIsNew by remember { mutableStateOf(false) }
     var showImport by remember { mutableStateOf(false) }
-    var sentence by remember { mutableStateOf("") }
     var importText by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<Skill?>(null) }
-    // 定时弹层：schedTarget != null 即打开；输入先当字符串收，保存时再校验（数字键盘也可能粘进非法字符）
     var schedTarget by remember { mutableStateOf<Skill?>(null) }
-    var hourText by remember { mutableStateOf("") }
-    var minuteText by remember { mutableStateOf("") }
-    val uiScope = rememberCoroutineScope()
 
     fun toast(text: String) {
         Toast.makeText(ctx, text, Toast.LENGTH_SHORT).show()
+    }
+
+    fun startRun(s: Skill) {
+        if (!s.enabled) {
+            toast("「${s.name}」已停用")
+            return
+        }
+        store.markRun(s.id)
+        if (s.kind == "page") {
+            if (isKnownSkillRoute(s.route)) onRunPage(s.route) else toast("目标页不可用")
+        } else {
+            onRunAgent(s.id, s.name, s.prompt)
+        }
+    }
+
+    fun openNew() {
+        editorDraft = SkillDraft(icon = "✨")
+        editorIsNew = true
+    }
+
+    fun openEdit(s: Skill) {
+        editorDraft = SkillDraft(
+            id = s.id, name = s.name, icon = s.icon, desc = s.desc,
+            kind = s.kind, route = s.route, prompt = s.prompt,
+            trigger = s.trigger, source = s.source
+        )
+        editorIsNew = false
     }
 
     fun export(s: Skill) {
@@ -111,193 +142,302 @@ fun SkillScreen(
         }
     }
 
+    val q = query.trim()
+    val filtered = skills.filter { s ->
+        val hitFilter = when (filter) {
+            1 -> s.kind == "page"
+            2 -> s.kind == "agent"
+            3 -> s.schedHour in 0..23
+            else -> true
+        }
+        hitFilter && (
+            q.isBlank() || (s.name + s.desc + s.trigger + s.prompt).contains(q, ignoreCase = true)
+            )
+    }
+    val marketVisible = SkillMarket.all.filter { m ->
+        q.isBlank() || (m.name + m.desc).contains(q, ignoreCase = true)
+    }
+
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
     ) {
-        IosBackTitle("Agent 技能", onBack) {
-            IosTextButton("添加") { showAdd = true }
-        }
-
-        IosGroup {
-            IosRow("导入技能", chevron = true) { showImport = true }
-            IosDivider()
-            IosRow("一句话新建", chevron = true) { showAdd = true }
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        if (skills.isEmpty()) {
-            Text(
-                "还没有技能（内置技能正在装载）",
-                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 24.dp)
-            )
-        }
-
-        skills.forEach { s ->
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
-            ) {
-                Column(Modifier.padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(s.icon, fontSize = 20.sp)
-                        Spacer(Modifier.width(8.dp))
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(s.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                if (s.source == "shared") {
-                                    Text(
-                                        "  分享",
-                                        fontSize = 10.sp,
-                                        color = Green
-                                    )
-                                }
-                            }
-                            Text(
-                                if (s.kind == "page") "一键页 · 直接出结果" else "AI 多步执行",
-                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (s.enabled) {
-                            TextButton(onClick = {
-                                store.markRun(s.id)
-                                if (s.kind == "page") onRunPage(s.route) else onRunAgent(s.prompt)
-                            }) { Text("运行", fontSize = 13.sp, fontWeight = FontWeight.Medium) }
-                        } else {
-                            Text("已停用", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    if (s.desc.isNotBlank()) {
-                        Text(
-                            s.desc, fontSize = 12.sp, lineHeight = 17.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 6.dp)
-                        )
-                    }
-                    if (s.trigger.isNotBlank() && s.kind == "agent") {
-                        Text(
-                            "触发条件：${s.trigger}", fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    }
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 8.dp),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        if (s.runCount > 0) {
-                            Text(
-                                "用过 ${s.runCount} 次",
-                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.align(Alignment.CenterVertically).weight(1f)
-                            )
-                        } else {
-                            Spacer(Modifier.weight(1f))
-                        }
-                        TextButton(onClick = { store.setEnabled(s.id, !s.enabled) }) {
-                            Text(if (s.enabled) "停用" else "启用", fontSize = 12.sp)
-                        }
-                        // 只有提示词型技能能定时：页面型只是快捷入口，到点没有可自动执行的提示词
-                        if (s.kind == "agent") {
-                            TextButton(onClick = {
-                                schedTarget = s
-                                hourText = if (s.schedHour in 0..23) s.schedHour.toString() else ""
-                                minuteText = if (s.schedHour in 0..23) s.schedMinute.toString() else ""
-                            }) {
-                                Text(
-                                    if (s.schedHour in 0..23) {
-                                        "⏰ 每天 ${s.schedHour.toString().padStart(2, '0')}:" +
-                                            s.schedMinute.toString().padStart(2, '0')
-                                    } else {
-                                        "⏰ 定时"
-                                    },
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
-                        TextButton(onClick = { export(s) }) { Text("导出", fontSize = 12.sp) }
-                        if (s.source != "builtin") {
-                            TextButton(onClick = { deleteTarget = s }) {
-                                Text("删除", fontSize = 12.sp, color = Red)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(18.dp))
-
-        // 技能市场：放在我的技能下方 —— 先看自己的，缺什么再往下找模板，顺序即"轻重"
-        Text("技能市场", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        Text(
-            "现成模板，添加后就是你的技能：可改、可停用、可删除。",
-            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
-        )
-        SkillMarket.all.forEach { m ->
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+        Box(Modifier.padding(horizontal = 8.dp)) {
+            IosBackTitle("Agent 技能", onBack) {
+                Box(
+                    Modifier.size(44.dp).clickable(role = Role.Button) { openNew() },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(m.icon, fontSize = 20.sp)
-                    Spacer(Modifier.width(8.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(m.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            m.desc, fontSize = 11.sp, lineHeight = 16.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 2.dp)
-                        )
-                    }
-                    TextButton(onClick = {
-                        val added = store.addFromMarket(m)
-                        toast(if (added) "已添加到我的技能" else "已经在用了")
-                    }) { Text("添加", fontSize = 13.sp, fontWeight = FontWeight.Medium) }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(30.dp))
-    }
-
-    if (showAdd) {
-        IosFormSheetOverlay(
-            title = "新建技能",
-            onDismiss = { showAdd = false },
-            trailingText = "创建",
-            trailingEnabled = sentence.isNotBlank(),
-            onTrailing = {
-                val (name, prompt) = SkillCompiler.compile(sentence)
-                store.add(name = name, desc = sentence.trim().take(60), prompt = prompt, trigger = sentence)
-                sentence = ""
-                showAdd = false
-            }
-        ) {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                IosSectionHeader("一句话")
-                IosGroup {
-                    IosTextArea(
-                        value = sentence,
-                        placeholder = "例：以后每笔超过 200 的餐饮都标给我看",
-                        onChange = { sentence = it },
-                        minHeight = 140.dp
+                    Icon(
+                        Icons.Filled.Add, contentDescription = "新建技能",
+                        tint = Primary, modifier = Modifier.size(22.dp)
                     )
                 }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Box(Modifier.padding(horizontal = 16.dp)) {
+            IosSegmented(listOf("全部", "一键", "AI", "定时"), filter) { filter = it }
+        }
+        Spacer(Modifier.height(8.dp))
+        Box(Modifier.padding(horizontal = 16.dp)) {
+            IosSearchField(query, "搜索技能", { query = it })
+        }
+
+        IosSectionHeader("我的技能")
+        IosGroup {
+            when {
+                skills.isEmpty() -> {
+                    IosRow("新建技能", chevron = true, onClick = { openNew() })
+                }
+                filtered.isEmpty() -> {
+                    IosRow(
+                        "没有匹配的技能",
+                        titleColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                else -> filtered.forEachIndexed { i, s ->
+                    if (i > 0) IosDivider()
+                    IosRow(
+                        title = s.name,
+                        subtitle = subtitleOf(s),
+                        leading = { SkillIcon(s.icon) },
+                        trailing = { SkillTrailing(s) { startRun(s) } },
+                        onClick = { detailId = s.id }
+                    )
+                }
+            }
+            // 导入常驻在列表末端：列表非空时也要有入口，不能只在空态出现
+            IosDivider()
+            IosRow("导入技能", chevron = true, onClick = { showImport = true })
+        }
+
+        IosSectionHeader("模板")
+        IosGroup {
+            if (marketVisible.isEmpty()) {
+                IosRow(
+                    "没有匹配的模板",
+                    titleColor = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                marketVisible.forEachIndexed { i, m ->
+                    val added = skills.any { it.name.trim() == m.name.trim() }
+                    if (i > 0) IosDivider()
+                    IosRow(
+                        title = m.name,
+                        subtitle = m.desc,
+                        leading = { SkillIcon(m.icon) },
+                        trailing = {
+                            if (added) {
+                                Text("✓", fontSize = 17.sp, color = Green)
+                            } else {
+                                Icon(
+                                    Icons.Filled.Add, contentDescription = null,
+                                    tint = Primary, modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        },
+                        onClick = {
+                            if (added) {
+                                toast("已经在用了")
+                            } else if (store.addFromMarket(m)) {
+                                toast("已添加「${m.name}」")
+                            } else {
+                                toast("已经在用了")
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(96.dp))
+    }
+
+    // ---------------- 详情 ----------------
+    val detail = detailId?.let { id -> skills.firstOrNull { it.id == id } }
+    if (detail != null) {
+        val canEdit = detail.source != "builtin"
+        IosFormSheetOverlay(
+            title = detail.name,
+            onDismiss = { detailId = null },
+            trailingText = if (canEdit) "编辑" else null,
+            onTrailing = { openEdit(detail) }
+        ) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                IosSectionHeader("概览")
+                IosGroup {
+                    IosSwitchRow("启用", detail.enabled) { on ->
+                        store.setEnabled(detail.id, on)
+                    }
+                    IosDivider()
+                    IosRow("类型", value = if (detail.kind == "page") "一键页" else "AI 多步")
+                    IosDivider()
+                    IosRow("来源", value = sourceLabel(detail.source))
+                    if (detail.runCount > 0) {
+                        IosDivider()
+                        IosRow("使用", value = "${detail.runCount} 次 · ${ago(detail.lastRunAt)}")
+                    }
+                }
+
+                if (detail.trigger.isNotBlank()) {
+                    IosSectionHeader("触发词")
+                    IosGroup {
+                        IosTextArea(
+                            detail.trigger, "", {}, minHeight = 0.dp, readOnly = true
+                        )
+                    }
+                }
+
+                if (detail.kind == "agent" && detail.prompt.isNotBlank()) {
+                    IosSectionHeader("提示词")
+                    IosGroup {
+                        IosTextArea(
+                            detail.prompt, "", {}, minHeight = 0.dp, readOnly = true
+                        )
+                    }
+                }
+
+                if (detail.kind == "agent") {
+                    IosSectionHeader("每天自动执行")
+                    IosGroup {
+                        IosSwitchRow("定时执行", detail.schedHour in 0..23) { on ->
+                            if (on) {
+                                schedTarget = detail
+                            } else {
+                                uiScope.launch {
+                                    store.setSchedule(detail.id, -1, 0)
+                                    SkillScheduler.rescheduleAsync(ctx)
+                                    toast("已关闭定时")
+                                }
+                            }
+                        }
+                        if (detail.schedHour in 0..23) {
+                            IosDivider()
+                            IosRow(
+                                "执行时间",
+                                value = "${pad2(detail.schedHour)}:${pad2(detail.schedMinute)}",
+                                chevron = true
+                            ) { schedTarget = detail }
+                        }
+                    }
+
+                    IosSectionHeader("记录")
+                    IosGroup {
+                        IosRow("运行记录", value = "${detail.runCount} 次", chevron = true) {
+                            detailId = null
+                            onOpenSkillChat(detail.id, detail.name)
+                        }
+                    }
+                }
+
+                IosSectionHeader("操作")
+                IosGroup {
+                    IosRow("立即运行", chevron = true) {
+                        detailId = null
+                        startRun(detail)
+                    }
+                    IosDivider()
+                    IosRow("导出技能", chevron = true) { export(detail) }
+                    if (detail.source == "builtin") {
+                        IosDivider()
+                        IosRow("复制为我的技能", chevron = true) {
+                            val c = store.copyAsUser(detail)
+                            toast(if (c != null) "已复制为「${c.name}」" else "复制失败")
+                        }
+                    }
+                    if (canEdit) {
+                        IosDivider()
+                        IosRow("删除技能", titleColor = Red) {
+                            detailId = null
+                            deleteTarget = detail
+                        }
+                    }
+                }
+
                 Spacer(Modifier.height(24.dp))
             }
         }
     }
 
+    // ---------------- 新建 / 编辑 ----------------
+    editorDraft?.let { draft ->
+        var name by remember(draft) { mutableStateOf(draft.name) }
+        var icon by remember(draft) { mutableStateOf(draft.icon) }
+        var trigger by remember(draft) { mutableStateOf(draft.trigger) }
+        var prompt by remember(draft) { mutableStateOf(draft.prompt) }
+        var sentence by remember(draft) { mutableStateOf("") }
+
+        IosFormSheetOverlay(
+            title = if (editorIsNew) "新建技能" else "编辑技能",
+            onDismiss = { editorDraft = null },
+            trailingText = if (editorIsNew) "创建" else "保存",
+            trailingEnabled = name.isNotBlank() && prompt.isNotBlank(),
+            onTrailing = {
+                val d = draft.copy(name = name, icon = icon, trigger = trigger, prompt = prompt)
+                if (editorIsNew) {
+                    val s = store.create(d)
+                    toast(if (s != null) "已创建「${s.name}」" else "名称和提示词不能为空")
+                } else {
+                    store.update(d)
+                    toast("已保存")
+                }
+                editorDraft = null
+            }
+        ) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                if (editorIsNew) {
+                    IosSectionHeader("一句话")
+                    IosGroup {
+                        IosTextArea(
+                            sentence,
+                            "例：每笔超过 200 的餐饮都标给我看",
+                            { sentence = it },
+                            minHeight = 96.dp
+                        )
+                        IosDivider()
+                        IosRow("生成提示词", chevron = true) {
+                            if (sentence.isBlank()) {
+                                toast("先写一句话")
+                            } else {
+                                val (n, p) = SkillCompiler.compile(sentence)
+                                name = n
+                                prompt = p
+                                trigger = sentence.trim()
+                            }
+                        }
+                    }
+                }
+
+                IosSectionHeader("名称与图标")
+                IosGroup {
+                    IosTextFieldRow("名称", name, "技能名") { name = it.take(20) }
+                    IosDivider()
+                    IosTextFieldRow("图标", icon, "✨") { icon = it.take(2) }
+                }
+
+                IosSectionHeader("触发词")
+                IosGroup {
+                    IosTextArea(
+                        trigger, "一句话触发（可留空）", { trigger = it }, minHeight = 72.dp
+                    )
+                }
+
+                IosSectionHeader("提示词")
+                IosGroup {
+                    IosTextArea(
+                        prompt, "让 AI 做什么、查哪些数据、结论要什么格式",
+                        { prompt = it }, minHeight = 160.dp
+                    )
+                }
+
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+
+    // ---------------- 导入 ----------------
     if (showImport) {
         IosFormSheetOverlay(
             title = "导入技能",
@@ -305,22 +445,17 @@ fun SkillScreen(
             trailingText = "导入",
             trailingEnabled = importText.isNotBlank(),
             onTrailing = {
-                val ok = store.importText(importText) != null
+                val s = store.importText(importText)
                 importText = ""
                 showImport = false
-                android.widget.Toast.makeText(
-                    ctx, if (ok) "技能已导入" else "这段文本不是技能",
-                    android.widget.Toast.LENGTH_SHORT
-                ).show()
+                toast(if (s != null) "已导入「${s.name}」" else "这段文本不是技能")
             }
         ) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                IosSectionHeader("技能文本")
                 IosGroup {
                     IosTextArea(
-                        value = importText,
-                        placeholder = "{\"name\":\"…\"}",
-                        onChange = { importText = it },
-                        minHeight = 160.dp
+                        importText, "{\"name\":\"…\"}", { importText = it }, minHeight = 180.dp
                     )
                 }
                 Spacer(Modifier.height(24.dp))
@@ -328,45 +463,54 @@ fun SkillScreen(
         }
     }
 
-    if (schedTarget != null) {
-        val t = schedTarget!!
+    // ---------------- 定时（滚轮） ----------------
+    schedTarget?.let { s ->
+        val nowCal = java.util.Calendar.getInstance()
+        var hour by remember(s.id) {
+            mutableStateOf(if (s.schedHour in 0..23) s.schedHour else nowCal.get(java.util.Calendar.HOUR_OF_DAY))
+        }
+        var minute by remember(s.id) {
+            mutableStateOf(if (s.schedHour in 0..23) s.schedMinute else 0)
+        }
+        val hours = remember { (0..23).map { pad2(it) } }
+        val minutes = remember { (0..59).map { pad2(it) } }
+
         IosFormSheetOverlay(
-            title = "定时执行「${t.name}」",
+            title = "每天执行「${s.name}」",
             onDismiss = { schedTarget = null },
-            trailingText = "每天执行",
-            trailingEnabled = hourText.isNotBlank() && minuteText.isNotBlank(),
+            trailingText = "保存",
             onTrailing = {
-                val h = hourText.toIntOrNull()
-                val m = minuteText.toIntOrNull()
-                if (h == null || m == null || h !in 0..23 || m !in 0..59) {
-                    toast("时间填 0-23 / 0-59")
-                } else {
-                    schedTarget = null
-                    // 先落库再重排：顺序反了会按旧时刻挂闹钟（见 SkillStore.setSchedule 注释）
-                    uiScope.launch {
-                        store.setSchedule(t.id, h, m)
-                        SkillScheduler.rescheduleAsync(ctx)
-                        toast(
-                            "每天 ${h.toString().padStart(2, '0')}:" +
-                                m.toString().padStart(2, '0') + " 自动执行"
-                        )
-                    }
+                schedTarget = null
+                uiScope.launch {
+                    store.setSchedule(s.id, hour, minute)
+                    SkillScheduler.rescheduleAsync(ctx)
+                    toast("每天 ${pad2(hour)}:${pad2(minute)} 自动执行")
                 }
             }
         ) {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                IosSectionHeader("时间")
-                IosGroup {
-                    IosNumberRow("小时", hourText, { hourText = it }, suffix = "时", decimal = false)
-                    IosDivider()
-                    IosNumberRow("分钟", minuteText, { minuteText = it }, suffix = "分", decimal = false)
+            Column(Modifier.fillMaxSize()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Text(
+                        "小时", fontSize = 13.sp, textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        "分钟", fontSize = 13.sp, textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(Modifier.fillMaxWidth()) {
+                    Box(Modifier.weight(1f)) { IosWheel(hours, hour) { hour = it } }
+                    Box(Modifier.weight(1f)) { IosWheel(minutes, minute) { minute = it } }
                 }
                 IosSectionHeader("操作")
                 IosGroup {
                     IosRow("关闭定时", titleColor = MaterialTheme.colorScheme.onSurfaceVariant) {
                         schedTarget = null
                         uiScope.launch {
-                            store.setSchedule(t.id, -1, 0)
+                            store.setSchedule(s.id, -1, 0)
                             SkillScheduler.rescheduleAsync(ctx)
                             toast("已关闭定时")
                         }
@@ -377,6 +521,7 @@ fun SkillScreen(
         }
     }
 
+    // ---------------- 删除 ----------------
     deleteTarget?.let { t ->
         IosAlert(
             title = "删除「${t.name}」？",
@@ -391,12 +536,71 @@ fun SkillScreen(
     }
 }
 
-/** 供其他地方复用的入口判断：这条路是不是本 App 的页面型技能目标 */
-fun isKnownSkillRoute(route: String): Boolean =
-    route in setOf("monthly_review", "recurring", "reconcile")
+/** 列表行图标：34dp 浅底圆角方块 + 一个 emoji（比图标字体轻，跨设备一致） */
+@Composable
+private fun SkillIcon(icon: String) {
+    Box(
+        Modifier.size(34.dp)
+            .background(
+                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
+                RoundedCornerShape(9.dp)
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(icon, fontSize = 18.sp)
+    }
+}
 
-/** 技能页里运行提示词型技能时需要的跳转回调（MainActivity 注入，走 AI 页自动发送） */
-typealias RunSkillAgent = (prompt: String) -> Unit
+/** 行尾：启用时是运行按钮（Shortcuts 式），停用时是状态文字 */
+@Composable
+private fun SkillTrailing(s: Skill, onRun: () -> Unit) {
+    if (s.enabled) {
+        Box(
+            Modifier.size(32.dp).background(Primary, CircleShape)
+                .clickable(role = Role.Button, onClick = onRun),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Filled.PlayArrow, contentDescription = "运行",
+                tint = Color.White, modifier = Modifier.size(18.dp)
+            )
+        }
+    } else {
+        Text("已停用", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
 
-@Suppress("unused")
-private fun noop(ctx: Context) = Unit
+private fun pad2(n: Int): String = n.toString().padStart(2, '0')
+
+private fun sourceLabel(source: String): String = when (source) {
+    "builtin" -> "内置"
+    "market" -> "模板"
+    "shared" -> "分享"
+    else -> "自建"
+}
+
+/** 相对时间：列表里只给「几分钟前 / 几天前」，不铺完整时间戳 */
+private fun ago(ts: Long): String {
+    if (ts <= 0) return "未运行"
+    val diff = System.currentTimeMillis() - ts
+    if (diff < 60_000) return "刚刚"
+    val min = diff / 60_000
+    return when {
+        min < 60 -> "${min} 分钟前"
+        min < 24 * 60 -> "${min / 60} 小时前"
+        min < 7 * 24 * 60 -> "${min / (24 * 60)} 天前"
+        else -> {
+            val cal = java.util.Calendar.getInstance().apply { timeInMillis = ts }
+            "${cal.get(java.util.Calendar.MONTH) + 1} 月 ${cal.get(java.util.Calendar.DAY_OF_MONTH)} 日"
+        }
+    }
+}
+
+/** 列表副标题：状态一眼可读，顺序按「是否在跑 → 何时跑 → 用过几次」 */
+private fun subtitleOf(s: Skill): String {
+    val parts = mutableListOf(if (s.kind == "page") "一键页" else "AI 多步")
+    if (!s.enabled) parts.add(0, "已停用")
+    if (s.schedHour in 0..23) parts += "每天 ${pad2(s.schedHour)}:${pad2(s.schedMinute)}"
+    if (s.runCount > 0) parts += "用过 ${s.runCount} 次 · ${ago(s.lastRunAt)}"
+    return parts.joinToString(" · ")
+}

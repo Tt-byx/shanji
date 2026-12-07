@@ -39,6 +39,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -61,6 +63,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalView
@@ -172,6 +175,7 @@ fun IosDivider(startIndent: Dp = 16.dp) {
 fun IosRow(
     title: String,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
     value: String? = null,
     leading: (@Composable () -> Unit)? = null,
     chevron: Boolean = false,
@@ -200,12 +204,19 @@ fun IosRow(
             leading()
             Spacer(Modifier.width(12.dp))
         }
-        Text(
-            title,
-            style = MaterialTheme.typography.bodyLarge,
-            color = titleColor,
-            modifier = Modifier.weight(1f)
-        )
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = titleColor)
+            if (subtitle != null) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 1.dp)
+                )
+            }
+        }
         if (value != null) {
             Spacer(Modifier.width(8.dp))
             Text(
@@ -623,34 +634,105 @@ fun IosTextFieldRow(
     }
 }
 
-/** 表单多行文本（技能描述 / 导入文本）：无框线，固定最小高度，内部可滚 */
+/** 表单多行文本（技能描述 / 导入文本）：无框线，固定最小高度，内部可滚；readOnly 只做展示 */
 @Composable
 fun IosTextArea(
     value: String,
     placeholder: String,
     onChange: (String) -> Unit,
     modifier: Modifier = Modifier,
-    minHeight: Dp = 120.dp
+    minHeight: Dp = 120.dp,
+    readOnly: Boolean = false
 ) {
     Box(
         modifier.fillMaxWidth().heightIn(min = minHeight)
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        if (value.isEmpty()) {
+        if (readOnly) {
             Text(
-                placeholder,
+                value.ifBlank { placeholder },
                 style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                color = if (value.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                else MaterialTheme.colorScheme.onSurface
+            )
+        } else {
+            if (value.isEmpty()) {
+                Text(
+                    placeholder,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onChange,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                    color = MaterialTheme.colorScheme.onSurface
+                ),
+                modifier = Modifier.fillMaxWidth().bringIntoViewOnFocus()
             )
         }
+    }
+}
+
+/** iOS 搜索框：灰底圆角、放大镜、右侧清除；只做输入，不做解释 */
+@Composable
+fun IosSearchField(
+    value: String,
+    placeholder: String,
+    onChange: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier.fillMaxWidth().height(36.dp)
+            .background(
+                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                RoundedCornerShape(10.dp)
+            )
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            Icons.Filled.Search,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(Modifier.width(6.dp))
         BasicTextField(
             value = value,
             onValueChange = onChange,
+            singleLine = true,
             textStyle = MaterialTheme.typography.bodyLarge.copy(
                 color = MaterialTheme.colorScheme.onSurface
             ),
-            modifier = Modifier.fillMaxWidth().bringIntoViewOnFocus()
+            modifier = Modifier.weight(1f),
+            decorationBox = { inner ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty()) {
+                        Text(
+                            placeholder,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                        )
+                    }
+                    inner()
+                }
+            }
         )
+        if (value.isNotEmpty()) {
+            Box(
+                Modifier.size(24.dp).clickable(role = Role.Button) { onChange("") },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
     }
 }
 
@@ -670,8 +752,14 @@ fun IosSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onChange,
+            // iOS 语义：开=绿轨白钮，关=浅灰轨白钮（Material 默认关态是灰钮，对比度太低）
             colors = SwitchDefaults.colors(
-                checkedTrackColor = com.shanji.app.ui.theme.Green
+                checkedThumbColor = Color.White,
+                checkedTrackColor = com.shanji.app.ui.theme.Green,
+                checkedBorderColor = Color.Transparent,
+                uncheckedThumbColor = Color.White,
+                uncheckedTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                uncheckedBorderColor = Color.Transparent
             )
         )
     }
