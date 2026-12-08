@@ -21,4 +21,8 @@ interface BudgetSnapshotDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(list: List<BudgetSnapshotEntity>)
+
+    /** v1.39：同步时基校准后平移历史行（见 SyncManager.rebaseUpdatedAt） */
+    @Query("UPDATE budget_snapshot SET updatedAt = updatedAt + :delta")
+    suspend fun shiftUpdatedAt(delta: Long)
 }

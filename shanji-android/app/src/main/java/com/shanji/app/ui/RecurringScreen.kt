@@ -27,7 +27,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,6 +51,7 @@ import com.shanji.app.ui.common.IosNumberRow
 import com.shanji.app.ui.common.IosRow
 import com.shanji.app.ui.common.IosSectionHeader
 import com.shanji.app.ui.common.IosTextFieldRow
+import com.shanji.app.ui.common.IosToggle
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.Categories
@@ -117,7 +117,7 @@ fun RecurringScreen(onBack: () -> Unit) {
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
+            .padding(horizontal = 16.dp)
     ) {
         IosBackTitle("固定支出", onBack)
 
@@ -365,7 +365,7 @@ private fun FixedCard(r: Recurring, onEdit: () -> Unit, onToggle: (Boolean) -> U
                     val tagAuto = r.autoRecord
                     Text(
                         if (tagAuto) "自动记账" else "到期提醒",
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         color = if (tagAuto) Green else Primary,
                         modifier = Modifier
                             .background(
@@ -389,9 +389,11 @@ private fun FixedCard(r: Recurring, onEdit: () -> Unit, onToggle: (Boolean) -> U
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Switch(
+            // 卡片里已有商户/规则/金额信息，开关单独在右侧：用不带标签的 IosToggle（苹果绿），
+            // 整行不是「标签 + 开关」形态，所以不换成 IosSwitchRow
+            IosToggle(
                 checked = r.enabled,
-                onCheckedChange = onToggle
+                onChange = onToggle
             )
             // H4：右箭头提示卡片可点开编辑（原来只有开关，用户不知道能点）
             Icon(

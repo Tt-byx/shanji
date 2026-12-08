@@ -158,7 +158,7 @@ fun AccountsScreen(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
             // v1.20 修过的 P0：账户多了会撑破屏幕，必须整页可滚
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
+            .padding(horizontal = 16.dp)
     ) {
         IosPageTitle("账户") {
             IosTextButton("转账") { onTransfer() }

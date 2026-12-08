@@ -26,7 +26,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,6 +62,7 @@ import com.shanji.app.ui.common.IosProgressDialog
 import com.shanji.app.ui.common.IosRow
 import com.shanji.app.ui.common.IosSectionHeader
 import com.shanji.app.ui.common.IosSegmented
+import com.shanji.app.ui.common.IosSliderRow
 import com.shanji.app.ui.common.IosSwitchRow
 import com.shanji.app.ui.common.IosTextFieldRow
 import com.shanji.app.ui.common.IosTextButton
@@ -607,40 +607,38 @@ if (showResync) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 IosSectionHeader("提醒线")
                 IosGroup {
-                    IosRow("预算用到", value = "$pct%")
-                }
-                IosGroup(Modifier.padding(top = 12.dp)) {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        Slider(
-                            value = th.toFloat(),
-                            onValueChange = { v ->
-                                // 拖动是连续的，落盘前先按 0.1 取整并夹紧，避免写出 0.8732 这种脏值
-                                val nv = (Math.round(v * 10) / 10.0)
-                                    .coerceIn(
-                                        com.shanji.app.data.BudgetStore.THRESHOLD_MIN,
-                                        com.shanji.app.data.BudgetStore.THRESHOLD_MAX
-                                    )
-                                if (nv != th) {
-                                    th = nv
-                                    com.shanji.app.data.AppStore.budgets
-                                        .setThreshold(context, nv)
-                                }
-                            },
-                            valueRange = com.shanji.app.data.BudgetStore.THRESHOLD_MIN.toFloat()..
-                                com.shanji.app.data.BudgetStore.THRESHOLD_MAX.toFloat(),
-                            steps = 14
-                        )
-                        Row(Modifier.fillMaxWidth()) {
-                            Text(
-                                "50%", fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                    // 滑杆行自带「标签 + 当前值」，原来单独一行 IosRow("预算用到", "$pct%") 就重复了，去掉。
+                    // 拖动是连续的，落盘前先按 0.1 取整并夹紧，避免写出 0.8732 这种脏值（原逻辑不变）。
+                    IosSliderRow(
+                        label = "预算用到",
+                        valueLabel = "$pct%",
+                        value = th.toFloat(),
+                        range = com.shanji.app.data.BudgetStore.THRESHOLD_MIN.toFloat()..
+                            com.shanji.app.data.BudgetStore.THRESHOLD_MAX.toFloat(),
+                        steps = 14
+                    ) { v ->
+                        val nv = (Math.round(v * 10) / 10.0)
+                            .coerceIn(
+                                com.shanji.app.data.BudgetStore.THRESHOLD_MIN,
+                                com.shanji.app.data.BudgetStore.THRESHOLD_MAX
                             )
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                "200%", fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        if (nv != th) {
+                            th = nv
+                            com.shanji.app.data.AppStore.budgets
+                                .setThreshold(context, nv)
                         }
+                    }
+                    // 滑杆不画刻度，两端各标一下范围
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        Text(
+                            "50%", fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            "200%", fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
                 Spacer(Modifier.height(24.dp))
@@ -793,7 +791,8 @@ pendingImport?.let { backup ->
                         val importUndo = UndoEntry(
                             kind = "import",
                             label = "已导入 ${r.affected} 笔账单",
-                            payload = UndoStore.encodeIds(importedIds)
+                            payload = UndoStore.encodeIds(importedIds),
+                            at = System.currentTimeMillis()
                         )
                         UndoStore.put(context, importUndo)
                         undoEntry = importUndo
@@ -817,18 +816,19 @@ pendingImport?.let { backup ->
     }
 }
 
-/** 毫秒时间戳 → 本地「yyyy-MM-dd HH:mm」；同步卡片两行时间共用，避免两套格式 */
-private fun fmtSyncTime(ms: Long): String = java.time.Instant.ofEpochMilli(ms)
-    .atZone(java.time.ZoneId.systemDefault())
-    .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+/** 毫秒时间戳 → 统一日期时刻口径（v1.39：原来与其它页面各写各的格式） */
+private fun fmtSyncTime(ms: Long): String = com.shanji.app.ui.common.dateTimeLabel(
+    java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime()
+)
 
 /** 毫秒 → 秒（保留 1 位小数）；AI 调用明细的「均 X.Xs」「X.Xs」共用。 */
-private fun fmtAiSeconds(ms: Long): String = String.format("%.1f", ms / 1000.0)
+private fun fmtAiSeconds(ms: Long): String =
+    String.format(java.util.Locale.US, "%.1f", ms / 1000.0)
 
-/** 毫秒时间戳 → 本地「MM-dd HH:mm」；最近调用只看最近几天，不需要年份。 */
-private fun fmtAiCallTime(ms: Long): String = java.time.Instant.ofEpochMilli(ms)
-    .atZone(java.time.ZoneId.systemDefault())
-    .format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm"))
+/** 毫秒时间戳 → 统一的「月日 时刻」口径（v1.39 与全 App 一起收口） */
+private fun fmtAiCallTime(ms: Long): String = com.shanji.app.ui.common.dateTimeLabel(
+    java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime()
+)
 
 @Composable
 private fun StatItem(value: String, label: String, modifier: Modifier = Modifier) {

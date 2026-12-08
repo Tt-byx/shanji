@@ -48,4 +48,8 @@ interface RecurringDao {
 
     @Query("UPDATE recurring SET deleted = 1, updatedAt = :updatedAt WHERE id = :id")
     suspend fun softDelete(id: String, updatedAt: Long)
+
+    /** v1.39：同步时基校准后平移历史行（见 SyncManager.rebaseUpdatedAt） */
+    @Query("UPDATE recurring SET updatedAt = updatedAt + :delta")
+    suspend fun shiftUpdatedAt(delta: Long)
 }

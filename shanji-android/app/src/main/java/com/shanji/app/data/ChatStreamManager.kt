@@ -110,12 +110,29 @@ object ChatStreamManager {
     }
 
     /**
+     * v1.39：彻底丢弃一条快照（用户长按删除消息时调用）。
+     *
+     * 原来删除只在 UI 侧记一个 `deletedIds` 下闸，快照仍留在内存里：
+     * 切走再切回来时 StateFlow replay 会把它重新加回列表（看起来删了又活了）。
+     * 这里把它摘掉，并清掉 pending 与动作消费标记，避免杀进程后恢复成一条幽灵流。
+     * 仍处于流式中被删的任务：读协程下一个循环发现快照没了就自行退出，也不会再落库。
+     */
+    fun drop(context: Context, messageId: String) {
+        _snapshots.update { it - messageId }
+        synchronized(actConsumed) { actConsumed.remove(messageId) }
+        clearPending(context.applicationContext, messageId)
+    }
+
+    /**
      * 断线/杀进程恢复（规则5）：把本地记录的未完成任务重新接上，
      * offset=0 → 服务端补发完整内容；服务端任务已完成则直接拉到完整消息。
      */
     fun resumePending(context: Context) {
         val app = context.applicationContext
-        val set = prefs(app).getStringSet(KEY_PENDING, emptySet()) ?: emptySet()
+        // v1.39：读也走同一把锁，避免读到某个 savePending 正在改写的中间态集合
+        val set = synchronized(pendingLock) {
+            prefs(app).getStringSet(KEY_PENDING, emptySet())?.toSet() ?: emptySet()
+        }
         for (entry in set) {
             val parts = entry.split("|")
             if (parts.size < 2) continue
@@ -360,34 +377,58 @@ object ChatStreamManager {
             return true
         }
         ChatStore.append(context, convId, if (failed) "error" else "assistant", text, id = messageId)
+        // v1.39 脱敏：原来还打 head=${text.take(30)}，AI 正文片段会进 logcat（用户隐私/截图外泄）。
+        // 排障只需要 id 前缀与长度，正文一律不打。
         android.util.Log.d(
             "SHANJI",
-            "persist ok id=${messageId.take(8)} conv=${convId.take(6)} len=${text.length} head=${text.take(30)}"
+            "persist ok id=${messageId.take(8)} conv=${convId.take(6)} len=${text.length}"
         )
         return true
     }
 
+    /** 未落库终态快照的存活上限（v1.39）：10 分钟还没落库也没人消费就强制裁剪，防 map 只增不减 */
+    private const val SNAP_TTL_MS = 10 * 60 * 1000L
+
     /** 裁掉已落库、无待处理动作的终态快照，防 map 无限增长 */
     private fun pruneFinished() {
+        val now = System.currentTimeMillis()
         _snapshots.update { m ->
             val consumed = synchronized(actConsumed) { actConsumed.toSet() }
             m.filterValues { s ->
-                s.status == Status.STREAMING ||
-                    !s.persisted ||
-                    (s.act != null && s.messageId !in consumed)
+                // v1.39：**未落库**的终态快照加 10 分钟上限强制裁剪。原来这一类会永远留在 map 里
+                // （`!persisted` 恒为真 → 既不入库也没人消费），内存只增不减。
+                // 只裁未落库的：已落库但动作行还没被消费的快照必须留着——那份动作还没执行，
+                // 丢掉等于用户的操作凭空消失（写类动作的持久化另外还有 PendingConfirm 兜底）。
+                val expired = s.status != Status.STREAMING && !s.persisted && s.startedAt > 0 &&
+                    now - s.startedAt >= SNAP_TTL_MS
+                !expired && (
+                    s.status == Status.STREAMING ||
+                        !s.persisted ||
+                        (s.act != null && s.messageId !in consumed)
+                    )
             }
         }
     }
 
     // ---------- pending 持久化（杀进程后恢复用） ----------
 
-    private fun savePending(context: Context, id: String, convId: String, allowAct: Boolean) {
-        val s = prefs(context).getStringSet(KEY_PENDING, emptySet())!!.toMutableSet()
-        s.add("$id|$convId|${if (allowAct) 1 else 0}")
-        prefs(context).edit().putStringSet(KEY_PENDING, s).apply()
-    }
+    /**
+     * v1.39：pending 集合是「读-改-写」流程，SharedPreferences 没有 CAS，必须串行化。
+     * getStringSet 返回的是**快照副本**：两个流同时 savePending/clearPending 时各自
+     * "读旧集合 → 改本地副本 → put 回去"，后写的那次会覆盖前一次新增的 id，
+     * 表现为杀进程后只恢复其中一个流（另一个的缓冲与续传就此丢失）。
+     * 用一把进程内锁把整个读改写包住；量极小，不值得上单线程 actor。
+     */
+    private val pendingLock = Any()
 
-    private fun clearPending(context: Context, id: String) {
+    private fun savePending(context: Context, id: String, convId: String, allowAct: Boolean) =
+        synchronized(pendingLock) {
+            val s = prefs(context).getStringSet(KEY_PENDING, emptySet())!!.toMutableSet()
+            s.add("$id|$convId|${if (allowAct) 1 else 0}")
+            prefs(context).edit().putStringSet(KEY_PENDING, s).apply()
+        }
+
+    private fun clearPending(context: Context, id: String) = synchronized(pendingLock) {
         val p = prefs(context)
         val s = p.getStringSet(KEY_PENDING, emptySet())!!.toMutableSet()
         if (s.removeAll { it.startsWith("$id|") }) p.edit().putStringSet(KEY_PENDING, s).apply()

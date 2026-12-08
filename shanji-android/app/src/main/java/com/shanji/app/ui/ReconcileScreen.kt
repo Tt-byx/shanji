@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -22,7 +21,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,10 +34,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.shanji.app.ui.common.IosAlert
 import com.shanji.app.ui.common.IosBackTitle
+import com.shanji.app.ui.common.IosNumberRow
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.Account
 import com.shanji.app.data.AppStore
@@ -294,7 +292,7 @@ fun ReconcileScreen(onBack: () -> Unit) {
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
+            .padding(horizontal = 16.dp)
     ) {
         IosBackTitle("账户对账", onBack)
 
@@ -342,14 +340,25 @@ fun ReconcileScreen(onBack: () -> Unit) {
 
         Spacer(Modifier.height(16.dp))
 
-        // 实际余额
-        OutlinedTextField(
-            value = actualText,
-            onValueChange = { actualText = it },
-            label = { Text("实际余额（银行/支付宝里看到的）") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        // 实际余额填的是金额 → iOS 表单数字行（右对齐、无框线、单位在后）。
+        // 包一层卡片：行自带 16dp 内边距，裸放会比页面其它文字多缩进一档，看起来像误缩进。
+        Card(
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             modifier = Modifier.fillMaxWidth()
+        ) {
+            IosNumberRow(
+                label = "实际余额",
+                value = actualText,
+                onChange = { actualText = it }
+            )
+        }
+        // 原来「银行/支付宝里看到的」写在同一 label 里；表单行塞长 label 会换行撑高，
+        // 挪到卡片下作一行说明，信息不丢、行高稳定
+        Text(
+            "填银行 / 支付宝里看到的余额",
+            fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp)
         )
 
         Spacer(Modifier.height(10.dp))

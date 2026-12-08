@@ -79,15 +79,17 @@ class AccountStore(context: Context) {
     fun of(id: String): Account? = list.firstOrNull { it.id == id }
 
     fun add(name: String, type: String, initialBalance: Double) {
-        val acc = Account(
-            id = "acc_" + UUID.randomUUID().toString().take(8),
-            name = name.trim().take(12), type = type,
-            initialBalance = initialBalance, isDefault = false,
-            // D11：取现有最大 sortOrder+1（list.size 在冷启动未回流时是 0，会撞第一条）
-            sortOrder = (list.maxOfOrNull { it.sortOrder } ?: -1) + 1
-        )
-        // A15：账户行参与云同步 LWW，updatedAt 走统一时基（SyncClock），不用裸本机时钟
-        scope.launch { dao.insert(acc.toEntity(SyncClock.now())) }
+        // A15：账户行参与云同步 LWW，updatedAt 走统一时基（SyncClock），不用裸本机时钟。
+        // v1.39：sortOrder 在协程里读库的 MAX——原来读状态列表，冷启动未回流时得到 0 会撞第一条。
+        scope.launch {
+            val acc = Account(
+                id = "acc_" + UUID.randomUUID().toString().take(8),
+                name = name.trim().take(12), type = type,
+                initialBalance = initialBalance, isDefault = false,
+                sortOrder = dao.maxSortOrder() + 1
+            )
+            dao.insert(acc.toEntity(SyncClock.now()))
+        }
     }
 
     fun update(account: Account) {
@@ -207,10 +209,8 @@ class AccountStore(context: Context) {
 
     fun setDefault(id: String) {
         scope.launch {
-            // 两条 SQL 用同一个时间戳：旧默认行也要带上 updatedAt 才能把"取消默认"同步出去
-            val now = SyncClock.now()
-            dao.clearDefault(now)
-            dao.setDefault(id, now)
+            // v1.38/v1.39：两条 SQL 共用同一时间戳，且放进一个事务（见 AccountDao.switchDefault）
+            dao.switchDefault(id, SyncClock.now())
         }
     }
 

@@ -28,14 +28,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,10 +59,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import com.shanji.app.ui.common.IosAlert
 import com.shanji.app.ui.common.IosBackTitle
+import com.shanji.app.ui.common.IosCheckmark
 import com.shanji.app.ui.common.IosFormSheetOverlay
 import com.shanji.app.ui.common.IosGroup
 import com.shanji.app.ui.common.IosSectionHeader
 import com.shanji.app.ui.common.IosTextButton
+import com.shanji.app.ui.common.IosToggle
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.AiCallException
 import com.shanji.app.data.AiClient
@@ -349,7 +347,8 @@ fun BulkClassifyScreen(onBack: () -> Unit, onApplied: (Int) -> Unit) {
             UndoEntry(
                 kind = KIND_BULK_CATEGORY,
                 label = "批量归类 ${keep.size} 笔",
-                payload = encodeBulkUndo(undoPairs)
+                payload = encodeBulkUndo(undoPairs),
+                at = System.currentTimeMillis()
             )
         )
 
@@ -408,7 +407,7 @@ fun BulkClassifyScreen(onBack: () -> Unit, onApplied: (Int) -> Unit) {
 
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 20.dp)
+            .padding(horizontal = 16.dp)
     ) {
         // ---------------- 页头 ----------------
         IosBackTitle("批量归类", onBack) {
@@ -678,11 +677,9 @@ private fun PickRow(tx: Tx, picked: Boolean, onToggle: () -> Unit) {
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // onCheckedChange = null：勾选框只显示状态，点击全部交给整行，避免"点框"和"点行"两条路径打架
-        Checkbox(
-            checked = picked, onCheckedChange = null,
-            colors = CheckboxDefaults.colors(checkedColor = Primary)
-        )
+        // 勾选标记只画状态：点击全部交给整行 toggleable（role 也在行上），
+        // 所以这里 onClick = null，保持"点框/点行"只有一条路径，和原来 onCheckedChange = null 等价。
+        IosCheckmark(checked = picked)
         Box(
             // Cat.color 是 Long（见 Model.kt），要包成 Color 才能 copy(alpha)
             Modifier.size(38.dp).background(Color(cat.color).copy(alpha = 0.16f), CircleShape),
@@ -757,13 +754,14 @@ private fun SuggestionRow(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Switch(
-                checked = s.accepted, onCheckedChange = { onToggleAccept() },
-                colors = SwitchDefaults.colors(checkedTrackColor = Primary)
+            // 这一行是「开关在上、状态文字在下」的竖排，不是标签+开关整行，所以用独立 IosToggle 而不是 IosSwitchRow
+            IosToggle(
+                checked = s.accepted,
+                onChange = { onToggleAccept() }
             )
             Text(
                 if (s.accepted) "采纳" else "不采纳",
-                fontSize = 10.sp,
+                fontSize = 11.sp,
                 color = if (s.accepted) MaterialTheme.colorScheme.onSurfaceVariant else Red
             )
         }

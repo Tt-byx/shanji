@@ -156,6 +156,18 @@ private val auditIo = kotlinx.coroutines.CoroutineScope(
     kotlinx.coroutines.SupervisorJob() + Dispatchers.IO
 )
 
+/**
+ * v1.39：工具二轮 follow-up 用**进程级** scope，不再用页面 scope。
+ * 原来 runFollowUp 里是 `scope.launch`（rememberCoroutineScope）：用户「改完账立刻切 Tab」时
+ * 页面销毁 → 协程被取消 → 动作已经执行了，AI 的结论却永远不来；而动作行早被 consumeAct 消费，
+ * 也不会补发，界面上就是「做了但没人说话」。
+ * 用 Main.immediate 而不是 IO：二轮里要写 Compose 状态（items / startPending / toolRound），
+ * 这些必须在主线程做；DB 调用本来就已经各自 withContext(Dispatchers.IO)。
+ */
+private val followUpScope = kotlinx.coroutines.CoroutineScope(
+    kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate
+)
+
 /** [系统] 开头是查账回传的内部消息：只进 AI 上下文，不上屏 */
 private fun visible(msgs: List<com.shanji.app.data.db.ChatMessageEntity>): List<com.shanji.app.data.db.ChatMessageEntity> =
     msgs.filterNot { it.role == "user" && it.content.startsWith("[系统]") }
@@ -710,7 +722,8 @@ fun ChatScreen(
     fun runFollowUp(resultText: String, cid: String, round: Int) {
         val more = round < MAX_TOOL_ROUNDS
         startPending = true // 同步置位：上一轮 DONE 到下一轮任务创建之间 busy 不出现空窗
-        scope.launch {
+        // v1.39：进程级 scope（见 [followUpScope]）——用户切 Tab / 页面销毁也要把这一轮跑完
+        followUpScope.launch {
             // 上一轮回复已由 ChatStreamManager 以 messageId 幂等落库，这里只补工具结果
             withContext(Dispatchers.IO) { ChatStore.append(ctx, cid, "user", "[系统] $resultText") }
             val mem = withContext(Dispatchers.IO) { ChatStore.buildMemory(ctx, cid) }
@@ -734,8 +747,9 @@ fun ChatScreen(
                     val msg = it.message ?: "没查成，稍后再试"
                     // T-5：本地发起失败同样走统一失败态（role=error → 气泡位置给一行提示 + 重试）；
                     // 落库也用 "error"（ChatStore 约定：失败消息只给 UI 看，不进模型上下文）
-                    items.add(ChatItem("e${System.nanoTime()}", "error", msg))
+                    // v1.39：页面可能已切走/销毁，会话不匹配就只落库、不往当前界面投屏（避免串会话）
                     withContext(Dispatchers.IO) { ChatStore.append(ctx, cid, "error", msg) }
+                    if (cid == convId) items.add(ChatItem("e${System.nanoTime()}", "error", msg))
                 }
         }
     }
@@ -910,8 +924,8 @@ fun ChatScreen(
      */
     fun handleAct(actJson: String, cid: String) {
         // v1.25：act 可能是 tool_calls（工具模式）或 actions（老 #ACT#），统一解析成同一份动作
-        val actions = AiTools.parseAct(actJson)
-        if (actions.isEmpty()) return
+        val parsed = AiTools.parseAct(actJson)
+        if (parsed.isEmpty()) return
 
         // v1.22：AI 权限分级（auto / suggest / preview / disabled），与 AI 记忆页同一把开关
         val policy = runCatching {
@@ -982,8 +996,36 @@ fun ChatScreen(
 
         // v1.22 权限=预览：只回显将要做什么，不落库
         if (policy == "preview") {
-            actions.forEach { results.add("仅预览：${it.fn} ${AiTools.rawJson(it.params)}") }
+            parsed.forEach { results.add("仅预览：${it.fn} ${AiTools.rawJson(it.params)}") }
             flush()
+            return
+        }
+
+        // v1.39：**被关掉的工具挡不住 #ACT# 文本协议**——"关掉"只意味着首轮 schema 不再下发，
+        // 模型在正文或二轮里仍可能手写 #ACT#（老协议缓存、模型"记性"、或真的换了协议形态）。
+        // 关掉是"不该调"，不是"界面上悄悄不动"：命中就跳过执行、落一条 rejected 审计、
+        // 并在对话里给一句明确回执（静默会让用户以为它已经执行了）。
+        val disabledNow = com.shanji.app.data.ToolHealth.disabled(ctx)
+        val blocked = parsed.filter { com.shanji.app.data.AiTools.wireName(it.fn) in disabledNow }
+        if (blocked.isNotEmpty()) {
+            blocked.forEach { a ->
+                val wire = com.shanji.app.data.AiTools.wireName(a.fn)
+                val label = com.shanji.app.data.ToolHealth.WRITE_TOOLS
+                    .firstOrNull { it.first == wire }?.second ?: wire
+                audit(a, "工具已关闭，未执行", decision = "rejected")
+                val receipt = "「$label」已被关闭，这次没有执行。可在「AI 记忆 → 工具健康度」里重新打开。"
+                items.add(ChatItem("r${System.nanoTime()}", "assistant", receipt))
+                // 回执也落库：切走再回来还在，别让"没执行"看起来像没发生过
+                auditIo.launch {
+                    withContext(Dispatchers.IO) { ChatStore.append(ctx, cid, "assistant", receipt) }
+                }
+            }
+            android.util.Log.w("SHANJI", "act blocked by tool health count=${blocked.size}")
+        }
+        // 只放行没被关闭的工具，其余照旧按 fn 分派
+        val actions = parsed.filter { com.shanji.app.data.AiTools.wireName(it.fn) !in disabledNow }
+        if (actions.isEmpty()) {
+            startPending = false // 全部被跳过：没有需要等二轮的，别让输入框停在"忙"
             return
         }
 
@@ -1351,7 +1393,8 @@ fun ChatScreen(
         val cid = convId ?: return
         input = ""; startPending = true; toolRound = 0
         showStoppedHint = false // UI#13：开始新一轮，「已停止」提示只属于上一条
-        android.util.Log.d("SHANJI", "send: 发送 q=${q.take(30)}")
+        // v1.39 脱敏：原来打 q.take(30)，用户原话进了 logcat（隐私外泄）。只留长度可排障
+        android.util.Log.d("SHANJI", "send: 发送 qLen=${q.length}")
         items.add(ChatItem("u${System.nanoTime()}", "user", q))
         // 规则5：用户发送 → 强制滚到底（即使此前在上面翻历史）；reduced-motion 跳过平滑
         isAtBottom = true
@@ -1417,14 +1460,34 @@ fun ChatScreen(
 
     // v1.29 技能运行：技能页把提示词递进来，等会话就绪（convId 非空）且不忙时自动发出一次。
     // 只发一次：发完立刻清掉外部状态，用户再切页面不会重复触发。
-    LaunchedEffect(autoPrompt, convId, loadedConvId) {
+    // v1.39：① busy 也纳入 LaunchedEffect 的 key —— 原来 busy 时直接 return，而 key 之后不再变化，
+    //        这条提示词就永远发不出去，还会一直挂在 autoPrompt 里污染下一次切会话的自动发送；
+    //        busy 变 false 时 effect 会重跑，于是真的能发出去。
+    //        ② 再加一道 30s 兜底：等不到就提示并清掉待发提示词，不让它无限期挂着。
+    // 用 rememberUpdatedState 读最新值：协程里 delay 之后读到的必须是当前状态，不是启动瞬间的捕获值。
+    val autoPromptReady by rememberUpdatedState(convId != null && loadedConvId == convId)
+    val autoPromptBusy by rememberUpdatedState(busy)
+    val autoPromptInput by rememberUpdatedState(input)
+    LaunchedEffect(autoPrompt, convId, loadedConvId, busy) {
         val p = autoPrompt
-        if (p.isNullOrBlank() || convId == null || loadedConvId != convId ||
-            busy || input.isNotBlank()
-        ) return@LaunchedEffect
-        input = p
-        onAutoPromptConsumed()
-        send()
+        if (p.isNullOrBlank()) return@LaunchedEffect
+        if (autoPromptReady && !autoPromptBusy && autoPromptInput.isBlank()) {
+            input = p
+            onAutoPromptConsumed()
+            send()
+            return@LaunchedEffect
+        }
+        // 还没就绪 / 会话忙 / 输入框有草稿：先不发，等 key 变化让 effect 重跑
+        delay(30_000)
+        if (!(autoPromptReady && !autoPromptBusy && autoPromptInput.isBlank())) {
+            // 30s 仍发不出去：清掉待发状态（否则下次切会话会突然冒出来）+ 明确告知
+            onAutoPromptConsumed()
+            android.widget.Toast.makeText(
+                ctx,
+                "会话一直很忙，这条技能没有发出去（可在技能页重新运行）",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     // ===== 初始：恢复未完成任务（规则5：杀进程/断线回来续传），再打开最近会话 =====
@@ -1455,14 +1518,18 @@ fun ChatScreen(
         val cid = convId ?: return@LaunchedEffect
         batchCuts.clear()   // 新会话：批次揭示进度清零（历史消息按全文初始化，不重播）
         batchSettled.clear()
+        // v1.39：已删除消息 id 集合同样随会话清空。原来只增不减，长会话切来切去会一直涨；
+        // 它的作用只是「别让还在内存里的流快照把刚删掉的消息加回列表」，属于当前会话的临时态。
+        deletedIds.clear()
         // UI#13：停止标记与「已停止」提示只属于上一个会话，切走即清
         stoppedIds.clear()
         showStoppedHint = false
         val msgs = withContext(Dispatchers.IO) { ChatStore.messages(ctx, cid) }
+        // v1.39 脱敏：去掉 lastHead=${...content.take(30)}（AI 正文片段进 logcat），只留 id 与长度
         android.util.Log.d(
             "SHANJI",
-            "conv load id=${cid.take(6)} count=${msgs.size} lastId=${msgs.lastOrNull()?.id?.take(8)} " +
-                "lastHead=${msgs.lastOrNull()?.content?.take(30)}"
+            "conv load id=${cid.take(6)} count=${msgs.size} " +
+                "lastId=${msgs.lastOrNull()?.id?.take(8)} lastLen=${msgs.lastOrNull()?.content?.length ?: 0}"
         )
         items.clear()
         visible(msgs).forEach { items.add(ChatItem(it.id, it.role, cleanText(it.content))) }
@@ -1904,6 +1971,9 @@ fun ChatScreen(
             onConfirm = {
                 confirmDelMsg = null
                 deletedIds.add(target.id)
+                // v1.39：同时把内存快照摘掉。deletedIds 只在本次页面存活期内挡 replay，
+                // 而切会话会清空它（防只增不减）；不摘快照的话切走再回来已删消息会被加回列表。
+                ChatStreamManager.drop(ctx, target.id)
                 items.removeAll { it.id == target.id }
                 scope.launch {
                     withContext(Dispatchers.IO) { ChatStore.deleteMessage(ctx, target.id) }
@@ -2182,19 +2252,30 @@ private fun ChatBubble(
             // ===== 段落批次揭示：本地播放队列，攒到安全边界整批 ~520ms 淡入 =====
             val currentText by rememberUpdatedState(displayText)
             val currentStreaming by rememberUpdatedState(m.streaming)
-            if (m.id !in batchCuts) {
-                // 空缓冲新任务 → 从零攒批；已有缓冲（切回/历史）→ 立即全文渲染（规则4）
-                val instant = !(m.streaming && displayText.isEmpty())
-                batchCuts[m.id] = if (instant) listOf(displayText.length) else emptyList()
-                batchSettled[m.id] = if (instant) 1 else 0
-                android.util.Log.d(
-                    "SHANJI", "batch init id=${m.id.take(6)} instant=$instant len=${displayText.length}"
-                )
+            // v1.39：批次表初始化从「组合期直接写 SnapshotStateMap」挪到 effect 里。
+            // 原来的写法是 composition 里 `if (m.id !in batchCuts) { batchCuts[m.id] = … }`，
+            // 属 Compose 反模式：重组期间写状态会让同一帧内反复触发重组，快照写入与布局不同步。
+            LaunchedEffect(m.id) {
+                if (m.id !in batchCuts) {
+                    // 空缓冲新任务 → 从零攒批；已有缓冲（切回/历史）→ 立即全文渲染（规则4）
+                    val instant = !(m.streaming && displayText.isEmpty())
+                    batchCuts[m.id] = if (instant) listOf(displayText.length) else emptyList()
+                    batchSettled[m.id] = if (instant) 1 else 0
+                    android.util.Log.d(
+                        "SHANJI", "batch init id=${m.id.take(6)} instant=$instant len=${displayText.length}"
+                    )
+                }
             }
             // 终态一律整段渲染：补链后文本长度会变（插入 [金额](shanji-trace:…)），
             // 流式期间攒下的切割点是按旧长度算的，继续沿用会把结尾截掉或错位。
             // 只有 m.streaming 期间才走批次揭示；定稿/历史消息直接一整块。
-            val cuts = if (m.streaming) (batchCuts[m.id] ?: emptyList()) else listOf(displayText.length)
+            // 首帧 effect 还没跑：用与初始化同口径的临时值（有缓冲=整段、空缓冲=空列表），
+            // 避免先闪一个光标再跳成全文。
+            val cuts = if (m.streaming) {
+                batchCuts[m.id] ?: if (displayText.isEmpty()) emptyList() else listOf(displayText.length)
+            } else {
+                listOf(displayText.length)
+            }
             // 批次切割与 MarkdownText 一律用 displayText（流式时它就等于 bodyText，补链只在终态发生）
             val full = displayText
 

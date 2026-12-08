@@ -39,10 +39,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -101,6 +99,8 @@ import com.shanji.app.ui.common.IosRow
 import com.shanji.app.ui.common.IosSectionHeader
 import com.shanji.app.ui.common.IosTextButton
 import com.shanji.app.ui.common.ChipFlow
+import com.shanji.app.ui.common.EmptyState
+import com.shanji.app.ui.common.IosCheckmark
 import com.shanji.app.ui.common.PillChip
 import com.shanji.app.ui.theme.Amber
 import com.shanji.app.ui.theme.BorderSubtle
@@ -209,7 +209,7 @@ fun HomeScreen(
             .onSizeChanged { boxSize = it }
             .background(MaterialTheme.colorScheme.background)
     ) {
-    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         // 页头：iOS Large Title + 月份切换
         Row(
             Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
@@ -346,20 +346,12 @@ fun HomeScreen(
                 Modifier.fillMaxWidth().padding(top = 64.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(
-                    "还没有账单",
-                    fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                // 空态走统一件（图标 + 标题 + 说明 + iOS 文字按钮）：原来那颗 Material 实心按钮是本页唯一的安卓形状
+                EmptyState(
+                    title = "还没有账单",
+                    hint = "记下第一笔，这个月的账就从这里开始",
+                    action = { IosTextButton("记一笔") { onAdd(viewYm) } }
                 )
-                Spacer(Modifier.height(16.dp))
-                Button(
-                    onClick = { onAdd(viewYm) },
-                    shape = RoundedCornerShape(24.dp),
-                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                        containerColor = com.shanji.app.ui.theme.Primary
-                    )
-                ) {
-                    Text("记一笔", fontSize = 14.sp, color = Color.White)
-                }
             }
         } else {
             LazyColumn(
@@ -398,9 +390,10 @@ fun HomeScreen(
                                                         Modifier.size(48.dp),
                                                         contentAlignment = Alignment.Center
                                                     ) {
-                                                        Checkbox(
+                                                        // 换成 iOS 圆形勾（Material Checkbox 是圆角方框，与全页语言不一致）；onClick 仍是 Role.Checkbox 语义
+                                                        IosCheckmark(
                                                             checked = checked,
-                                                            onCheckedChange = { toggle(tx.id) }
+                                                            onClick = { toggle(tx.id) }
                                                         )
                                                     }
                                                 }
@@ -564,7 +557,8 @@ private fun SelectionActionBar(
         color = MaterialTheme.colorScheme.surface,
         shadowElevation = 8.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)
+        // 与页面根容器同为 16dp：操作栏悬在列表上方，留 20dp 会比列表行左右各窄 4dp，勾选时看着"歪一条线"
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp)
     ) {
         Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
             Row(Modifier.fillMaxWidth()) {
@@ -721,6 +715,7 @@ internal fun deleteTxsWithUndo(
                 kind = "txDelete",
                 label = label,
                 payload = UndoStore.encodeIds(r.affectedIds),
+                at = System.currentTimeMillis(),
                 toolCallId = toolCallId
             )
             UndoStore.put(context, entry)

@@ -52,4 +52,23 @@ interface AccountDao {
 
     @Query("UPDATE accounts SET isDefault = 1, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setDefault(id: String, updatedAt: Long)
+
+    /**
+     * v1.39：切换默认账户必须一个事务。原来 clearDefault + setDefault 是两条独立 SQL，
+     * 中间被杀/异常就变成"全部 isDefault=0" → defaultId() 退化成排序第一条，
+     * 记账默认账户悄悄漂到微信上（用户不会察觉，只会在某天发现记错账户）。
+     */
+    @androidx.room.Transaction
+    suspend fun switchDefault(id: String, now: Long) {
+        clearDefault(now)
+        setDefault(id, now)
+    }
+
+    /** v1.39：新账户排序号取库里的 MAX。原来读 Compose 状态列表，冷启动未回流时是 0，会撞第一条 */
+    @Query("SELECT COALESCE(MAX(sortOrder), -1) FROM accounts")
+    suspend fun maxSortOrder(): Int
+
+    /** v1.39：同步时基校准后平移历史行，让本地 updatedAt 与服务端同源（见 SyncManager.rebaseUpdatedAt） */
+    @Query("UPDATE accounts SET updatedAt = updatedAt + :delta")
+    suspend fun shiftUpdatedAt(delta: Long)
 }

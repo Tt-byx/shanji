@@ -9,6 +9,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -39,8 +42,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -57,7 +62,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
@@ -469,7 +477,12 @@ fun IosWheel(
             (closest?.index ?: state.firstVisibleItemIndex).coerceIn(0, values.lastIndex)
         }
     }
-    LaunchedEffect(selected) { onSelected(selected) }
+    LaunchedEffect(selected) {
+        // 防抖：fling 过程中 selected 每帧都在变，直接回调会让表单状态每帧重写一次、
+        // 整页（含预算跑道）跟着重组。停稳 80ms 再回调一次即可。
+        kotlinx.coroutines.delay(80)
+        onSelected(selected)
+    }
 
     Box(modifier.height(itemHeight * 5)) {
         LazyColumn(
@@ -602,6 +615,9 @@ fun IosTextFieldRow(
     label: String,
     value: String,
     placeholder: String,
+    // v1.39：token 这类密钥字段要掩码。录屏 / 旁人肩窥时明文回显等于直接泄露。
+    // 注意必须在 onChange 之前：尾随 lambda 只能绑到最后一个参数。
+    masked: Boolean = false,
     onChange: (String) -> Unit
 ) {
     Row(
@@ -619,6 +635,11 @@ fun IosTextFieldRow(
                 textAlign = TextAlign.End
             ),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            visualTransformation = if (masked) {
+                androidx.compose.ui.text.input.PasswordVisualTransformation()
+            } else {
+                androidx.compose.ui.text.input.VisualTransformation.None
+            },
             modifier = Modifier.widthIn(min = 80.dp, max = 220.dp).bringIntoViewOnFocus(),
             decorationBox = { inner ->
                 Box(contentAlignment = Alignment.CenterEnd) {
@@ -684,7 +705,9 @@ fun IosSearchField(
     value: String,
     placeholder: String,
     onChange: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // v1.39：搜索页进页要自动弹键盘，把焦点请求器开放给调用方
+    focusRequester: FocusRequester? = null
 ) {
     Row(
         modifier.fillMaxWidth().height(36.dp)
@@ -709,7 +732,9 @@ fun IosSearchField(
             textStyle = MaterialTheme.typography.bodyLarge.copy(
                 color = MaterialTheme.colorScheme.onSurface
             ),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).then(
+                if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier
+            ),
             decorationBox = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (value.isEmpty()) {
@@ -725,12 +750,13 @@ fun IosSearchField(
         )
         if (value.isNotEmpty()) {
             Box(
-                Modifier.size(24.dp).clickable(role = Role.Button) { onChange("") },
+                // 热区 40dp：原来 24dp 拇指点不准，且读屏只听到「搜索框」
+                Modifier.size(40.dp).clickable(role = Role.Button) { onChange("") },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     Icons.Filled.Close,
-                    contentDescription = null,
+                    contentDescription = "清除",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(14.dp)
                 )
@@ -772,6 +798,7 @@ fun IosSwitchRow(
  * 滑杆行：标签 + 当前值在上，滑杆在下。
  * 值只在右侧显示（不画刻度），iOS 的滑杆靠位置与数值表达，不靠说明文字。
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun IosSliderRow(
     label: String,
@@ -790,16 +817,46 @@ fun IosSliderRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+        val span = (range.endInclusive - range.start)
+        val stepSize = if (steps > 0) span / (steps + 1) else 0f
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = onChange,
+            // 离散取值由这里自己吸附。为什么不用 Slider 的 steps 参数：
+            // M3 1.3 的 steps 会在轨道上画一串"停止点"圆点，且默认拇指是竖条 handle——
+            // 那是 Material 的滑杆语言，与 iOS"白圆拇指 + 纯色轨道"完全是两套。
+            onValueChange = { v ->
+                onChange(
+                    if (stepSize > 0f) {
+                        range.start + Math.round((v - range.start) / stepSize) * stepSize
+                    } else v.coerceIn(range.start, range.endInclusive)
+                )
+            },
             valueRange = range,
-            steps = steps.coerceAtLeast(0),
+            steps = 0,
             colors = SliderDefaults.colors(
-                thumbColor = Primary,
-                activeTrackColor = Primary,
+                thumbColor = Color.Transparent,
+                activeTrackColor = MaterialTheme.colorScheme.primary,
                 inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
             ),
+            thumb = {
+                Box(
+                    Modifier
+                        .size(22.dp)
+                        .shadow(2.dp, CircleShape)
+                        .background(Color.White, CircleShape)
+                )
+            },
+            // 轨道末端默认会画一个"停止点"蓝点（M3 的完工指示），iOS 滑杆没有这个记号
+            track = { state ->
+                SliderDefaults.Track(
+                    sliderState = state,
+                    colors = SliderDefaults.colors(
+                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                        inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+                    ),
+                    drawStopIndicator = null
+                )
+            },
             modifier = Modifier.fillMaxWidth()
         )
     }
@@ -935,6 +992,123 @@ fun IosProgressBar(
                     .clip(RoundedCornerShape(999.dp))
                     .background(color)
             )
+        }
+    }
+}
+
+/**
+ * iOS 圆形勾选（列表多选）。
+ *
+ * 为什么自绘：Material 的 Checkbox 是圆角方框 + 对勾，是 Android 的视觉语言；
+ * iOS List 的多选是「空心细圆 → 选中变实心圆 + 白勾」，而本 App 的 role 早已按
+ * Role.Checkbox/RadioButton 写好，只差这一层皮。
+ */
+@Composable
+fun IosCheckmark(
+    checked: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    size: Dp = 22.dp
+) {
+    val mark = when {
+        checked -> Primary
+        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
+    }
+    Box(
+        modifier
+            .then(
+                if (onClick != null) Modifier
+                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                    // 用 toggleable 而不是 clickable：读屏才会播报「已勾选 / 未勾选」，
+                    // 只用 clickable + role 时 TalkBack 只会念「按钮」。
+                    .toggleable(value = checked, role = Role.Checkbox) { onClick() }
+                else Modifier
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(if (checked) mark else Color.Transparent)
+                .then(if (checked) Modifier else Modifier.border(1.5.dp, mark, CircleShape)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (checked) {
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(size * 0.62f)
+                )
+            }
+        }
+    }
+}
+
+/** 独立开关（不带标签行）：语义色与 IosSwitchRow 完全一致，开=绿轨白钮 */
+@Composable
+fun IosToggle(
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onChange,
+        enabled = enabled,
+        modifier = modifier,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = Color.White,
+            checkedTrackColor = com.shanji.app.ui.theme.Green,
+            checkedBorderColor = Color.Transparent,
+            uncheckedThumbColor = Color.White,
+            uncheckedTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+            uncheckedBorderColor = Color.Transparent
+        )
+    )
+}
+
+/**
+ * iOS 日期选择（年 / 月 / 日 三列滚轮）。
+ *
+ * 为什么不再用 Material 的 DatePickerDialog：那是整月网格 + Material 头部色块，
+ * 与记账弹层里「今天 / 昨天 / 前天 + 时分滚轮」的 iOS 语言并排放在一起会打架。
+ */
+@Composable
+fun IosDatePickerOverlay(
+    title: String,
+    date: java.time.LocalDate,
+    onPick: (java.time.LocalDate) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var year by remember { mutableStateOf(date.year) }
+    var month by remember { mutableStateOf(date.monthValue) }
+    var day by remember { mutableStateOf(date.dayOfMonth) }
+    val years = (date.year - 5..date.year + 5).toList()
+    val maxDay = java.time.YearMonth.of(year, month).lengthOfMonth()
+    IosFormSheetOverlay(
+        title = title,
+        onDismiss = onDismiss,
+        trailingText = "完成",
+        onTrailing = {
+            onPick(java.time.LocalDate.of(year, month, day.coerceIn(1, maxDay)))
+            onDismiss()
+        }
+    ) {
+        Row(Modifier.fillMaxSize()) {
+            IosWheel(years.map { "${it}年" }, years.indexOf(year), Modifier.weight(1f)) {
+                year = years[it]
+                day = day.coerceIn(1, java.time.YearMonth.of(year, month).lengthOfMonth())
+            }
+            IosWheel((1..12).map { "${it}月" }, month - 1, Modifier.weight(1f)) {
+                month = it + 1
+                day = day.coerceIn(1, java.time.YearMonth.of(year, month).lengthOfMonth())
+            }
+            IosWheel((1..maxDay).map { "${it}日" }, day.coerceIn(1, maxDay) - 1, Modifier.weight(1f)) {
+                day = it + 1
+            }
         }
     }
 }

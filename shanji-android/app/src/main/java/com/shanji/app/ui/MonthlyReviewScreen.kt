@@ -64,7 +64,7 @@ fun MonthlyReviewScreen(onBack: () -> Unit) {
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
+            .padding(horizontal = 16.dp)
     ) {
         IosBackTitle("月度复盘", onBack)
 
@@ -76,7 +76,8 @@ fun MonthlyReviewScreen(onBack: () -> Unit) {
         ) {
             TextButton(onClick = { ym = ym.minusMonths(1) }) { Text("‹ 上月") }
             Text(
-                ym.format(DateTimeFormatter.ofPattern("yyyy 年 M 月")),
+                // v1.39：统一成 ymLabel 口径（中文排版年月之间不加空格）
+                com.shanji.app.ui.common.ymLabel(ym),
                 fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(horizontal = 16.dp)
             )
@@ -164,7 +165,8 @@ private fun CatCard(d: MonthlyReviewData) {
             Text("分类变化", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             d.cats.take(6).forEachIndexed { i, c ->
-                if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.background)
+                // 分隔线用 outline：深色下 background 与 surface 几乎同色，线会整条消失
+                if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                 Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(c.label, fontSize = 13.sp, modifier = Modifier.weight(1f))
                     Text("¥${fmtAmount(c.amount)}", fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -192,7 +194,8 @@ private fun TopCard(d: MonthlyReviewData) {
             Text("大额支出", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             d.top.forEachIndexed { i, t ->
-                if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.background)
+                // 同上：深色主题下只有 outline 能保持一条可见的分隔
+                if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                 Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(t.merchant.ifBlank { "未命名" }, fontSize = 13.sp)

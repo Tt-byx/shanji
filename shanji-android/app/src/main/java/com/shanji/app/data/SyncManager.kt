@@ -317,7 +317,13 @@ object SyncManager {
 
         // v1.34.1：重传模式——先把本机全部账单标脏，随后 listDirty() 才会带上它们。
         // 必须放在登录校验之后：未登录时不能擅自改库。
+        // v1.39：标脏同时**留回滚快照**。markAllDirty 会把 updatedAt 抬到 now，
+        // 若本轮 push 因断网/超时失败，这批行会一直以"本地最新"身份存在，
+        // 下一次普通 autoSync（用户无感）就会把它们推上去覆盖其它设备的更新——
+        // 重传的授权被悄悄延续到了后续所有同步。
+        var revertState: Map<String, Pair<Long, Int>>? = null
         if (fullResync) {
+            revertState = db.txDao().listAllWithDeleted().associate { it.id to (it.updatedAt to it.dirty) }
             db.txDao().markAllDirty(SyncClock.now())
             bumpRevision()
         }
@@ -325,20 +331,34 @@ object SyncManager {
         // 1) push：脏账单 + 全量账户/预算/固定支出（列表很小，全量推由服务端 LWW 裁决）
         val dirty = db.txDao().listDirty()
         val pushStart = System.currentTimeMillis()
-        val pushResp = api.push(
-            bearer,
-            PushRequest(
-                txs = dirty,
-                accounts = db.accountDao().listAllWithDeleted(),   // 含墓碑（D4）
-                budgets = db.budgetDao().listAllWithDeleted(),      // 含墓碑（D4）
-                fixeds = db.recurringDao().listAllWithDeleted()   // 含墓碑：本地删除要能传播到其它设备
+        val pushResp = try {
+            api.push(
+                bearer,
+                PushRequest(
+                    txs = dirty,
+                    accounts = db.accountDao().listAllWithDeleted(),   // 含墓碑（D4）
+                    budgets = db.budgetDao().listAllWithDeleted(),      // 含墓碑（D4）
+                    fixeds = db.recurringDao().listAllWithDeleted()   // 含墓碑：本地删除要能传播到其它设备
+                )
             )
-        )
-        if (pushResp.code != 0) error(pushResp.message.ifEmpty { "推送失败" })
+        } catch (e: Exception) {
+            revertAfterFailedResync(db, revertState)
+            throw e
+        }
+        if (pushResp.code != 0) {
+            revertAfterFailedResync(db, revertState)
+            error(pushResp.message.ifEmpty { "推送失败" })
+        }
         // A15：push 成功后用服务端回传时间校准 LWW 时钟（rtt 用本地发起→收到的耗时估算）。
         // 为什么必须校准：LWW 比较必须两端同源，否则设备时钟偏快会永远赢（远端更新拉不下来）、
         // 偏慢则本地改动被服务端覆盖。calibrate 只改本地偏移量，不动系统时钟。
+        val offsetBefore = SyncClock.offset()
         SyncClock.calibrate(pushResp.data?.serverTime ?: 0L, System.currentTimeMillis() - pushStart)
+        // v1.39：校准后把本地已有行的 updatedAt 平移到服务端时基。
+        // 不这么做的话：设备时钟比服务端快 10 分钟时，旧行带着"未来时间"，
+        // 之后对它的编辑 updatedAt 反而更小，服务端 existingUpdated >= incoming 直接丢弃，
+        // 本地 dirty 又被清掉 → 这笔编辑永远上不了云（远端更新也永远拉不下来）。
+        rebaseUpdatedAt(db, SyncClock.offset() - offsetBefore)
 
         // 2) pull：since 增量（现有逻辑）+ 客户端侧续拉（A16）。
         // 服务端 pull 是 `where updatedAt > since`，没有 limit/offset 参数，一次就返回全部行，
@@ -347,6 +367,15 @@ object SyncManager {
         // serverTime 由服务端在查询**之前**取（System.currentTimeMillis()），可安全当新水位：
         // 查询期间/之后写入的行 updatedAt 必然 > serverTime，下一轮会再拉一次，不会漏。
         var since = lastSyncAt(context)
+        // v1.39：上一轮有「结账月的远端变更被跳过」时，本轮从那个点重拉。
+        // 不这么做的话，会跳过后把水位推过去，那一行（含远端删除）就再也拉不下来——
+        // 别的设备上删了锁定月的一笔，本机永远留着，账实不符。
+        // 30 天上限：锁定月不可变，长期挂着这扇窗只会让每轮都全量重拉。
+        val deferredFrom = prefs(context).getLong("syncDeferredFrom", 0L)
+        val deferredAlive = deferredFrom > 0L &&
+            System.currentTimeMillis() - deferredFrom < 30L * 24 * 3600 * 1000
+        if (deferredAlive && deferredFrom < since) since = deferredFrom
+        var skippedMinTs = 0L
         val firstSync = since == 0L
         var pulledTxs = 0
         var round = 0
@@ -365,7 +394,10 @@ object SyncManager {
             // 不要换成 SyncClock.now()——水位要和 pull 的 since 条件同源，否则会多拉或漏拉。
             SyncClock.calibrate(data.serverTime, pullRtt)
 
-            applyPull(db, data)   // 3) LWW 合并（分片落库，避免长时间独占 IO 线程）
+            applyPull(db, data)?.let { minTs ->
+                // 记下被月结拦下的最早一行：下一轮从这个点重拉（见上面的 deferredFrom）
+                skippedMinTs = if (skippedMinTs == 0L) minTs else minOf(skippedMinTs, minTs)
+            }   // 3) LWW 合并（分片落库，避免长时间独占 IO 线程）
             pulledTxs += data.txs.size
 
             // 4) 水位逐轮落库：这一轮已完整应用，断在下一轮也不会重复拉这一轮的数据
@@ -379,6 +411,12 @@ object SyncManager {
             val continuePull = rows >= PULL_ROUND_ROWS && advanced && round < PULL_MAX_ROUNDS
             if (!continuePull) break
         }
+
+        // 6) 结账月跳过记录：有就记下最早一条的时间戳（下轮从它重拉），
+        //    这一轮一条都没跳过说明早就落地了，把窗口清掉。
+        prefs(context).edit()
+            .putLong("syncDeferredFrom", if (skippedMinTs > 0L) skippedMinTs else 0L)
+            .apply()
 
         // v1.34.1：首次同步「云端 0 笔 + 本机有账」→ 提示重传；
         // 有脏行走过 push、或用户显式重传成功，提示自然消失。
@@ -423,17 +461,62 @@ object SyncManager {
         return db.monthLockDao().find(ym)?.let { it.unlockTrail.isBlank() } ?: false
     }
 
-    private suspend fun applyPull(db: AppDatabase, data: PullData) {
+    /**
+     * v1.39：重传失败时回滚被抬高的 updatedAt（连 dirty 一起还原）。
+     * 逐行写即可：只在失败路径跑一次，量小；单行失败也继续，别让回滚本身把同步搞崩。
+     */
+    private suspend fun revertAfterFailedResync(
+        db: AppDatabase,
+        state: Map<String, Pair<Long, Int>>?
+    ) {
+        if (state.isNullOrEmpty()) return
+        for ((id, v) in state) {
+            runCatching { db.txDao().restoreSyncState(id, v.first, v.second) }
+        }
+        android.util.Log.w(TAG, "重传失败，已回滚 ${state.size} 行的 updatedAt")
+    }
+
+    /**
+     * v1.39：把本地已落库的行按 delta 平移到服务端时基。
+     *
+     * 只在偏移真的变了（≥2s）时执行：网络抖动会让每次校准差几十毫秒，
+     * 每次都平移等于每轮同步都把全表改写一遍，白白触发小组件刷新。
+     */
+    private suspend fun rebaseUpdatedAt(db: AppDatabase, delta: Long) {
+        if (delta == 0L || kotlin.math.abs(delta) < 2000L) return
+        db.txDao().shiftUpdatedAt(delta)
+        db.accountDao().shiftUpdatedAt(delta)
+        db.budgetDao().shiftUpdatedAt(delta)
+        db.budgetSnapshotDao().shiftUpdatedAt(delta)
+        db.recurringDao().shiftUpdatedAt(delta)
+        android.util.Log.i(TAG, "时基平移 ${delta}ms：本地 updatedAt 已对齐服务端时钟")
+    }
+
+    private suspend fun applyPull(db: AppDatabase, data: PullData): Long? {
+        // v1.39：返回被「结账月」拦下的最早一条时间戳。调用方据此让下一轮从这个点重拉，
+        // 否则别的设备对锁定月的改动（尤其是删除）会因水位越过而永久丢失。
+        var skippedMin: Long? = null
         data.txs.chunked(APPLY_CHUNK).forEach { chunk ->
             for (r in chunk) {
                 // v1.30 D4：月结锁定是本地账目口径的承诺，远端一条 LWW 覆盖就能把它推翻。
                 // 锁定月既不允许被覆盖，也不允许被新增（否则锁定月合计会变）。
-                if (isLockedTs(db, r.ts)) continue
+                if (isLockedTs(db, r.ts)) {
+                    skippedMin = skippedMin?.let { minOf(it, r.updatedAt) } ?: r.updatedAt
+                    continue
+                }
                 val local = db.txDao().get(r.id)
                 if (local == null || r.updatedAt > local.updatedAt) {
                     // dirty=0：刚从服务端拉下来的行不是本地待推的变更。
                     // type/fee 都是整行落库（TxEntity 序列化自带），adjust 与手续费不会被过滤
                     db.txDao().insert(r.copy(dirty = 0))
+                } else if (r.updatedAt == local.updatedAt &&
+                    r.copy(dirty = 0) != local.copy(dirty = 0)
+                ) {
+                    // v1.39 平局：两端同一毫秒各改一版。服务端 merge 是 existingUpdated >= incoming
+                    // → 平局留服务端；客户端原来也平局留本地 → 两台设备永久各持一版，谁也说不清哪版算。
+                    // 这里不按方向覆盖（那会静默丢掉用户刚做的编辑），而是把本地版标脏并抬时间戳重推一次，
+                    // 让下一轮同步用一个确定的新时间分出胜负。
+                    db.txDao().markDirtyRepush(local.id, SyncClock.now())
                 }
             }
             yield()
@@ -441,6 +524,8 @@ object SyncManager {
         data.accounts.chunked(APPLY_CHUNK).forEach { chunk ->
             for (r in chunk) {
                 val local = db.accountDao().get(r.id)
+                // v1.39：这三类回到「严格大于才覆盖」——平局时按方向覆盖会静默改掉用户刚设的账户/预算，
+                // 跌幅远大于"暂时各持一版"（它们下一次编辑就会重新推上去）。
                 if (local == null || r.updatedAt > local.updatedAt) {
                     db.accountDao().insert(r)
                 }
@@ -465,5 +550,6 @@ object SyncManager {
             }
             yield()
         }
+        return skippedMin
     }
 }

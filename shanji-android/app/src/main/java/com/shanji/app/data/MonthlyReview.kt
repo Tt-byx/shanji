@@ -82,7 +82,7 @@ object MonthlyReview {
                 val pct = d / prevExpense * 100
                 add(
                     "环比上月支出${if (d >= 0) "增加" else "减少"} ¥${fmtAmount(kotlin.math.abs(d))}" +
-                        "（${if (pct >= 0) "+" else ""}${String.format("%.1f", pct)}%）"
+                        "（${if (pct >= 0) "+" else ""}${String.format(java.util.Locale.US, "%.1f", pct)}%）"
                 )
             }
             // D10（v1.30）：日均统一按「已过天数」算，和预消费拦截卡同一口径。

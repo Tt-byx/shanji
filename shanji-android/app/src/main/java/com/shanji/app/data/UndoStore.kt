@@ -35,8 +35,16 @@ data class UndoEntry(
     val label: String,
     /** 可重放的 JSON，由调用方解释 */
     val payload: String,
-    /** 生成时刻（毫秒）：5 分钟过期判断 + 幂等标识（同一毫秒内两条快照靠 kind/label 区分） */
-    val at: Long = System.currentTimeMillis(),
+    /**
+     * 生成时刻（毫秒）：5 分钟过期判断 + 幂等标识（同一毫秒内两条快照靠 kind/label 区分）。
+     *
+     * v1.39：**不能带默认值**。原来写成 `at: Long = System.currentTimeMillis()`，
+     * 而 kotlinx.serialization 在 encodeDefaults=false 下会把"值等于默认表达式"的字段整个省掉——
+     * 创建快照与序列化是同两行相邻代码、常落在同一毫秒，于是 `at` 被省略；
+     * 反序列化时又用默认值（= 解码那一刻的 now）填上，TTL 永远算成"刚发生"：
+     * 隔夜重进 App 仍会弹「撤销」，点下去能把账改回用户早已不要的旧状态。
+     */
+    val at: Long,
     /**
      * v1.29：这条撤销对应的工具调用 id（AI 执行的动作才有）。
      * 撤销时要把审计行改成 undone —— 否则"可追溯"只追溯了执行、没追溯翻案。
@@ -63,7 +71,12 @@ object UndoStore {
      */
     private const val TTL_MS = 5 * 60 * 1000L
 
-    private val json = Json { ignoreUnknownKeys = true }
+    // encodeDefaults=true：快照必须自描述，任何字段都不许因为"恰好等于默认值"被省掉（见 UndoEntry.at）
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    /** v1.39：过期判定收口。缺失/未来时间（时钟回拨）一律当过期，宁可少给一次撤销也不误放旧快照 */
+    private fun expired(entry: UndoEntry, now: Long = System.currentTimeMillis()): Boolean =
+        entry.at <= 0L || entry.at > now + 60_000L || now - entry.at > TTL_MS
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -85,7 +98,7 @@ object UndoStore {
             clear(context)
             return null
         }
-        if (System.currentTimeMillis() - entry.at > TTL_MS) {
+        if (expired(entry)) {
             clear(context)
             return null
         }
@@ -113,7 +126,7 @@ object UndoStore {
         if (sp.getLong(KEY_CONSUMED, Long.MIN_VALUE) == fp) return false
         // TTL 在 peek 里判过一次，这里必须再判：有的入口 peek 后手持 entry 很久
         // （按钮回调），过期快照仍会被重放，把账改回用户早已不想要的旧状态。
-        if (System.currentTimeMillis() - entry.at > TTL_MS) return false
+        if (expired(entry)) return false
         // 登记 + 作废快照一次提交：避免只登记没清，下一次又弹出同样的撤销
         sp.edit().putLong(KEY_CONSUMED, fp).remove(KEY_PENDING).apply()
         return true

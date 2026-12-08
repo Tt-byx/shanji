@@ -23,7 +23,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,6 +59,7 @@ import com.shanji.app.data.net.AiDupVerdict
 import com.shanji.app.data.round2
 import com.shanji.app.data.toLocalDateTime
 import com.shanji.app.ui.common.AiFailBanner
+import com.shanji.app.ui.common.IosCheckmark
 import com.shanji.app.ui.theme.Amber
 import com.shanji.app.ui.theme.Primary
 import com.shanji.app.ui.theme.Red
@@ -161,7 +161,7 @@ fun DuplicateScreen(onBack: () -> Unit, onEdit: (String) -> Unit) {
                         merchant = tx.merchant,
                         amount = tx.amount,
                         // 服务端只拿它看先后，不参与统计口径
-                        tsText = toLocalDateTime(tx.ts).format(DUP_TS_FMT),
+                        tsText = com.shanji.app.ui.common.dateTimeLabel(toLocalDateTime(tx.ts)),
                         category = tx.category
                     )
                 }
@@ -228,7 +228,7 @@ fun DuplicateScreen(onBack: () -> Unit, onEdit: (String) -> Unit) {
     val degradedSections = sections.filter { it.verdict?.isDuplicate == false }
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             // ---- 标题栏 ----
             IosBackTitle("疑似重复账单", onBack) {
                 // 只有存在候选才可点：没有候选时调 AI 是纯浪费 token
@@ -547,13 +547,11 @@ private fun DuplicateGroupCard(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // M3 Checkbox 自带 48dp 触摸区，这里再包一层是给整行定高，避免行高随复选框跳
-                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                        Checkbox(
-                            checked = tx.id in checkedIds,
-                            onCheckedChange = { onToggle(tx.id) }
-                        )
-                    }
+                    // 圆形勾选（iOS 语义），点击 = 切换这一笔；role 仍由 IosCheckmark 的 Checkbox 承担
+                    IosCheckmark(
+                        checked = tx.id in checkedIds,
+                        onClick = { onToggle(tx.id) }
+                    )
                     // 只读行：TxRow 的 enabled=false 不再注册点击（U4 的"假按钮"修法）
                     Box(Modifier.weight(1f)) {
                         TxRow(tx, enabled = false)

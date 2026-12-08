@@ -117,7 +117,7 @@ fun McpScreen(onBack: () -> Unit) {
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
+            .padding(horizontal = 16.dp)
     ) {
         IosBackTitle("MCP 接入", onBack)
 
@@ -386,7 +386,7 @@ fun McpScreen(onBack: () -> Unit) {
                     IosDivider()
                     IosTextFieldRow("端点", upUrl, "https://…/mcp") { upUrl = it }
                     IosDivider()
-                    IosTextFieldRow("Token", upToken, "可留空") { upToken = it }
+                    IosTextFieldRow("Token", upToken, "可留空", masked = true) { upToken = it }
                 }
                 IosSectionHeader("权限")
                 IosGroup {

@@ -117,7 +117,11 @@ object PendingConfirm {
 
     private var appContext: Context? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val json = Json { ignoreUnknownKeys = true }
+    // v1.39：encodeDefaults=true 必须开。四个待确认项都写成 `at: Long = System.currentTimeMillis()`，
+    // 而默认的 encodeDefaults=false 会把"值等于默认表达式"的字段整个省掉——
+    // 创建与序列化常在同一毫秒，于是 at 被省略；反序列化又用当时的 now 补上，
+    // fresh() 永远算成"刚发生"，几天前的 AI 写操作待确认项仍会被当成新项弹出来。
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     @Serializable
     private data class Box(
@@ -142,7 +146,8 @@ object PendingConfirm {
         val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null) ?: return
         val box = runCatching { json.decodeFromString<Box>(raw) }.getOrNull() ?: return
         val now = System.currentTimeMillis()
-        fun fresh(at: Long) = now - at < MAX_AGE_MS
+        // v1.39：缺失(0)/未来时间（时钟回拨）一律当过期，宁可少弹一次也不误放旧待确认项
+        fun fresh(at: Long) = at > 0L && at <= now + 60_000L && now - at < MAX_AGE_MS
         // 过期项直接丢弃前先把对应审计结掉：否则审计会永远停在 pending，待办角标常亮
         box.budgets.filterNot { fresh(it.at) }.forEach { settle(it.callId, "rejected") }
         box.subscribes.filterNot { fresh(it.at) }.forEach { settle(it.callId, "rejected") }

@@ -108,13 +108,15 @@ object SkillRunner {
             return
         }
         if (snap.status != ChatStreamManager.Status.DONE) {
-            Log.w(TAG, "skill 执行失败 id=$skillId: ${snap.text.take(60)}")
+            // v1.39 脱敏：原来打 snap.text.take(60)，AI 正文片段会进 logcat。只留长度可排障
+            Log.w(TAG, "skill 执行失败 id=$skillId len=${snap.text.length}")
             return
         }
         // persisted=false 表示这次没有真实结论（空回复/只有动作行，正文是 UI 的占位文案），
         // 定时任务每天推一条"没得出结论"只会让人关掉通知，所以只记日志
         if (!snap.persisted) {
-            Log.w(TAG, "skill 无结论 id=$skillId: ${snap.text.take(60)}")
+            // v1.39 脱敏：同上，正文片段不打
+            Log.w(TAG, "skill 无结论 id=$skillId len=${snap.text.length}")
             return
         }
         val text = snap.text.trim()

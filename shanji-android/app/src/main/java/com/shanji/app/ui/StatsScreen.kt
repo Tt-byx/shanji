@@ -376,11 +376,12 @@ fun StatsScreen(
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
+            .padding(horizontal = 16.dp)
     ) {
-        // 页头：Large Title + 周/月分段
+        // 页头两行：原来「统计 + 复盘 + 月结 + 日历 + 周/月分段」全挤一行，360dp 屏上大标题只剩约 36dp
+        // 必然折行；拆成「Large Title + 日历」/「复盘·月结 + 周月分段」，标题独占一行，动作按层级落到第二行
         Row(
-            Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp),
+            Modifier.fillMaxWidth().padding(top = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -388,6 +389,18 @@ fun StatsScreen(
                 style = MaterialTheme.typography.displayLarge,
                 modifier = Modifier.weight(1f)
             )
+            IconButton(onClick = onCalendar) {
+                Icon(
+                    Icons.Filled.CalendarMonth, "日历",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             // v1.26 月度复盘：一次点击出整份复盘
             TextButton(onClick = onReview) {
                 Text("复盘", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
@@ -401,13 +414,7 @@ fun StatsScreen(
                     else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(onClick = onCalendar) {
-                Icon(
-                    Icons.Filled.CalendarMonth, "日历",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(21.dp)
-                )
-            }
+            Spacer(Modifier.weight(1f))
             IosSegmented(
                 options = listOf("周", "月"),
                 selectedIndex = if (range == "week") 0 else 1,
@@ -798,10 +805,15 @@ private fun BarChart(points: List<TrendPoint>) {
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    if (p.expense <= 0) "—"
-                    else if (p.expense >= 1000) "¥%,.0f".format(p.expense)
-                    else "¥" + fmtAmount(p.expense),
-                    fontSize = 9.sp, fontFamily = FontFamily.Monospace,
+                    // 金额必须显式 Locale.US：原来的 "¥%,.0f".format(...) 走系统区域，德语区会输出 1.234 这种错数；
+                    // 不用 fmtAmount 是因为 11pt 在周视图约 40dp 窄列里放不下它的两位小数（会被裁成错数字），改短格式
+                    when {
+                        p.expense <= 0 -> "—"
+                        p.expense >= 10_000 -> "¥" + String.format(java.util.Locale.US, "%.0fk", p.expense / 1000)
+                        p.expense >= 1_000 -> "¥" + String.format(java.util.Locale.US, "%.1fk", p.expense / 1000)
+                        else -> "¥" + String.format(java.util.Locale.US, "%,.0f", p.expense)
+                    },
+                    fontSize = 11.sp, fontFamily = FontFamily.Monospace,
                     color = if (p.isCurrent) Primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )

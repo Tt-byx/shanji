@@ -82,6 +82,19 @@ object ToolHealth {
     /** 自动恢复需要的**新增**已决定样本数（只看关闭之后产生的） */
     const val RESTORE_SAMPLE = 5
 
+    /**
+     * v1.39 **时间窗自愈**：自动关闭满 7 天即自动解除（手动关掉的永不解除）。
+     *
+     * 为什么必须有这道时间闸：自动关掉的工具不再下发 schema（见 [disabled] 的过滤），
+     * 模型就再没有机会产生这条工具的新样本 → [decidedAfter] 恒为 null →
+     * v1.33 的自动恢复条件（新样本 ≥ [RESTORE_SAMPLE] 且采纳率回升）**永远不成立**。
+     * 也就是说「样本够才恢复」在自动关闭这条路径上是自相矛盾的：一旦关了，样本永远不够。
+     * 一次历史故障（模型旧版本、旧提示词、当时的账本结构）因此变成永久残疾，用户根本不会回来手动开。
+     *
+     * 7 天是权衡：足够跨过「模型换版本 / 提示词调整」的时间尺度，又短到用户不会觉得某个工具永远废了。
+     */
+    const val AUTO_HEAL_MS = 7L * 24 * 60 * 60 * 1000
+
     private const val PREFS = "shanji_tool_health"
     private const val KEY_DISABLED = "disabled"
     private const val KEY_AUTO = "auto_disabled"
@@ -90,12 +103,63 @@ object ToolHealth {
     private const val KEY_DIS_AT = "dis_at_"
     /** 手动恢复时刻：观察期只统计这之后的新决定 */
     private const val KEY_MAN_AT = "man_at_"
+    /**
+     * 自愈时刻（v1.39）：时间窗解除之后，只统计这之后产生的**新**决定。
+     * 没有它，自愈下一秒就会被「全部历史采纳率低」再关回去，等于没自愈。
+     */
+    private const val KEY_HEAL_AT = "heal_at_"
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /** 下一轮请求不该带的工具名 */
-    fun disabled(ctx: Context): Set<String> =
-        prefs(ctx).getStringSet(KEY_DISABLED, emptySet())?.toSet() ?: emptySet()
+    /**
+     * 下一轮请求不该带的工具名。
+     *
+     * v1.39：这里就是「判定 disabled 的入口」，所以**时间窗自愈放在这里**——
+     * 请求链路（ChatScreen 首轮 / 二轮 follow-up / SkillRunner）全都从这个函数取集合，
+     * 一处剔除，所有入口同时生效；剔除后立刻回写，避免再读到旧集合。
+     */
+    fun disabled(ctx: Context): Set<String> {
+        val p = prefs(ctx)
+        val raw = p.getStringSet(KEY_DISABLED, emptySet())?.toMutableSet() ?: mutableSetOf()
+        if (raw.isEmpty()) return emptySet()
+        val auto = p.getStringSet(KEY_AUTO, emptySet())?.toMutableSet() ?: mutableSetOf()
+        val manual = p.getStringSet(KEY_MANUAL, emptySet())?.toSet() ?: emptySet()
+        val edit = p.edit()
+        val healed = healExpired(p, raw, auto, manual, System.currentTimeMillis(), edit)
+        if (healed.isEmpty()) return raw
+        edit.putStringSet(KEY_DISABLED, raw).putStringSet(KEY_AUTO, auto).apply()
+        return raw
+    }
+
+    /**
+     * 剔除「自动关闭且关闭时间早于 now-[AUTO_HEAL_MS]」的项，并记下自愈时刻。
+     * 手动关闭的不解除：那是用户自己点的，只有他自己能开。
+     * 返回本次解除的工具名，调用方用来回写存储、并给本轮/本观察期一个宽限。
+     */
+    private fun healExpired(
+        p: android.content.SharedPreferences,
+        disabled: MutableSet<String>,
+        auto: MutableSet<String>,
+        manual: Set<String>,
+        now: Long,
+        edit: android.content.SharedPreferences.Editor
+    ): Set<String> {
+        // 关闭时刻缺失（0）= v1.32 遗留的自动关闭记录：那一版没记 dis_at，
+        // 不按「已超期」放过就永远救不回来（它同样属于自愈死锁）。
+        val healed = disabled.filter { name ->
+            name in auto && name !in manual &&
+                now - p.getLong(KEY_DIS_AT + name, 0L) >= AUTO_HEAL_MS
+        }.toSet()
+        healed.forEach { name ->
+            disabled.remove(name)
+            auto.remove(name)
+            edit.remove(KEY_DIS_AT + name)
+            edit.putLong(KEY_HEAL_AT + name, now)
+            // 只打工具名（非用户内容），用于验收「到底有没有自愈」
+            android.util.Log.d("SHANJI", "tool health self-heal name=$name")
+        }
+        return healed
+    }
 
     fun isAutoDisabled(ctx: Context, name: String): Boolean =
         prefs(ctx).getStringSet(KEY_AUTO, emptySet())?.contains(name) == true
@@ -128,15 +192,29 @@ object ToolHealth {
         val edit = p.edit()
         val now = System.currentTimeMillis()
         val out = RefreshResultBuilder()
+        // v1.39：先做时间窗自愈，再评估。顺序不能反——若先评估，① 会在同一轮里
+        // 用**全部历史**把刚自愈的工具又关回去（关闭 → 不下发 schema → 不产生新样本 的死锁仍在）。
+        val healed = healExpired(p, disabled, auto, manual, now, edit)
 
         for (raw in list) {
             // 注意：这里不能直接用 stats 里的 rate/sample —— 它们是**全部历史**口径。
             // 自动恢复必须只看"关闭之后"的新决定，所以下面单独算一次。
             val s = raw
+            // 自愈过的工具（以及历史遗留的关闭记录）只认「自愈之后」的新决定：
+            // 没攒够新样本前不再自动关，否则自愈等于白给——下一次 refresh 立刻又关回去。
+            val healAt = p.getLong(KEY_HEAL_AT + s.name, 0L)
+            val badNow = if (healAt > 0) {
+                val fresh = decidedAfter(rows, s.name, healAt)
+                fresh != null && fresh.sample >= RESTORE_SAMPLE && fresh.rate < THRESHOLD
+            } else {
+                s.lowAdoption
+            }
             // ① 手动关掉的永不自动开（用户的明确意志）；手动恢复过的也不再自动关
-            if (s.lowAdoption && s.name !in manual && disabled.add(s.name)) {
+            if (badNow && s.name !in manual && s.name !in healed && disabled.add(s.name)) {
                 auto.add(s.name)
                 edit.putLong(KEY_DIS_AT + s.name, now)
+                // 重新关掉：此后按正式评估口径，不再保留自愈宽限
+                edit.remove(KEY_HEAL_AT + s.name)
                 out.disabled.add(s.label)
             }
             // ② 自动恢复：自动关的、关闭之后新样本够且采纳率回升到恢复阈值
@@ -148,6 +226,7 @@ object ToolHealth {
                         disabled.remove(s.name)
                         auto.remove(s.name)
                         edit.remove(KEY_DIS_AT + s.name)
+                        edit.remove(KEY_HEAL_AT + s.name)
                         out.restored.add(s.label)
                     }
                 }
@@ -178,7 +257,9 @@ object ToolHealth {
         name: String,
         since: Long
     ): Stat? {
-        val fresh = rows.filter { it.toolName == name && it.at > since }
+        // v1.39：旧审计行可能存的是内部动作名（addTx/tx_update），而 name 是协议名；
+        // 不过 wireName 的话这批老样本永远算不到「新决定」里，自愈/恢复又变慢。
+        val fresh = rows.filter { AiTools.wireName(it.toolName) == name && it.at > since }
         val accepted = fresh.count { it.userDecision == "accepted" }
         val rejected = fresh.count { it.userDecision == "rejected" }
         val undone = fresh.count { it.userDecision == "undone" }
@@ -202,6 +283,7 @@ object ToolHealth {
             auto.remove(name)
             manual.add(name)
             edit.remove(KEY_DIS_AT + name)
+            edit.remove(KEY_HEAL_AT + name) // 用户手动开：清掉自愈宽限，观察期按 man_at 重新算
             edit.putLong(KEY_MAN_AT + name, System.currentTimeMillis())
         } else {
             disabled.add(name)
@@ -209,6 +291,7 @@ object ToolHealth {
             manual.remove(name)
             edit.remove(KEY_DIS_AT + name)
             edit.remove(KEY_MAN_AT + name)
+            edit.remove(KEY_HEAL_AT + name) // 手动关掉永不自动解除，自愈标记也一并清掉
         }
         edit.putStringSet(KEY_DISABLED, disabled)
             .putStringSet(KEY_AUTO, auto)

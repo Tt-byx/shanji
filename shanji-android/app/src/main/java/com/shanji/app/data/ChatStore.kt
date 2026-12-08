@@ -33,6 +33,13 @@ object ChatStore {
      * 足够保留语义，截断后加「…」提示模型这里被裁剪过。
      */
     private const val MAX_MSG_CHARS = 2000
+    /**
+     * v1.39：一次压缩请求里 transcript 的总字符上限。
+     * 原来 transcript 是**整段**拼进去的：长会话压到一半时（40 条 × 每条可达 2000 字）请求体
+     * 必然超过服务端硬上限 → 这次调用**一定**失败 → 摘要永远压不出来、每条消息都再试一次白烧配额。
+     * 6000 字符 ≈ 30 条正常中文消息，足够覆盖"最旧一半"里的事实；截断只丢更早的细节。
+     */
+    private const val MAX_TRANSCRIPT_CHARS = 6000
     /** A-11：同一会话两次压缩的最小间隔（30s 防抖：连发几条消息不该反复调 AI 压缩） */
     private const val COMPRESS_DEBOUNCE_MS = 30_000L
 
@@ -185,18 +192,30 @@ object ChatStore {
         val app = context.applicationContext // 后台协程比页面活得久，不持 Activity
         if (!compressing.add(conversationId)) return
         scope.launch {
+            // v1.39：本次是否**真的**发起过压缩。只有发起过才更新防抖时刻——
+            // 「没到阈值 / 命中防抖」不算尝试，否则会把本该压缩的时机凭空推后 30s。
+            var attempted = false
             try {
                 val all = db(app).chatMessageDao().listByConversation(conversationId)
                 if (all.size <= SUMMARIZE_AT) return@launch     // 没到阈值：不压
                 val last = lastCompressAt[conversationId] ?: 0L
                 // 30s 防抖：连发消息时只有第一条真正触发压缩
                 if (SystemClock.elapsedRealtime() - last < COMPRESS_DEBOUNCE_MS) return@launch
+                attempted = true
                 val oldSummary = db(app).conversationDao().get(conversationId)?.summary ?: ""
                 compress(app, conversationId, all, oldSummary)
-                lastCompressAt[conversationId] = SystemClock.elapsedRealtime()
-            } catch (_: Exception) {
-                // 压缩失败不影响聊天：摘要下次触发再试（与原来同步压缩的兜底一致）
+            } catch (e: Exception) {
+                // v1.39：失败不再**静默吞掉**——只记异常类型与消息长度（异常消息里可能带请求/响应
+                // 片段，会间接露出用户正文，所以不打 e.message）；压缩失败也不影响聊天，下一轮再试。
+                android.util.Log.w(
+                    "SHANJI",
+                    "compress fail conv=${conversationId.take(6)} type=${e.javaClass.simpleName} " +
+                        "msgLen=${e.message?.length ?: 0}"
+                )
             } finally {
+                // v1.39：防抖时刻改到 finally 写。原来只在成功路径写 → 一次失败之后**每条新消息**
+                // 都会重新发起一次同样的压缩（必然再失败），白烧 AI 调用。
+                if (attempted) lastCompressAt[conversationId] = SystemClock.elapsedRealtime()
                 compressing.remove(conversationId)
             }
         }
@@ -215,7 +234,7 @@ object ChatStore {
         // A-02：失败消息不参与摘要（错误文案不配当"长期记忆"）
         val speech = toCompress.filter { it.role != "error" }
         if (speech.isEmpty()) return // 这批全是失败消息：无摘要可压，不删原文，下次再试
-        val transcript = speech.joinToString("\n") { "${it.role}: ${it.content}" }
+        val transcript = buildTranscript(speech)
         val prompt = buildString {
             if (oldSummary.isNotBlank()) append("已有摘要：\n$oldSummary\n\n")
             append("把下面的对话压缩成摘要，保留用户提到的关键事实（偏好、常消费的店、目标等），80字以内，只输出摘要：\n")
@@ -227,5 +246,29 @@ object ChatStore {
         db(context).conversationDao().saveSummary(convId, summary, System.currentTimeMillis())
         val cutoff = keep.firstOrNull()?.createdAt ?: Long.MAX_VALUE
         db(context).chatMessageDao().deleteUpTo(convId, cutoff - 1)
+    }
+
+    /**
+     * v1.39：拼压缩用的 transcript，两级截断——
+     * ① 逐条过 [MAX_MSG_CHARS]（和进上下文的滑窗口径一致）；
+     * ② 总量截到 [MAX_TRANSCRIPT_CHARS]。
+     * 原来是把整段原文 join 进去：长会话一定能拼出超过服务端请求体上限的 prompt，
+     * 这次 AI 调用**必然**失败，摘要永远生成不出来，而且失败后每来一条消息都会再试一次。
+     * 截断选择保留「最旧一半里更靠前的部分」：摘要本来就是要记住早期事实，近期内容还在滑窗里。
+     */
+    private fun buildTranscript(speech: List<ChatMessageEntity>): String {
+        val sb = StringBuilder()
+        for (m in speech) {
+            val line = "${m.role}: ${capMsg(m.content)}"
+            // 越界就停在半行：宁可摘要少几句，也不要整请求被服务端打回
+            if (sb.length + line.length + 1 > MAX_TRANSCRIPT_CHARS) {
+                val room = MAX_TRANSCRIPT_CHARS - sb.length - 1
+                if (room > 0) sb.append(line.take(room))
+                break
+            }
+            if (sb.isNotEmpty()) sb.append('\n')
+            sb.append(line)
+        }
+        return sb.toString()
     }
 }

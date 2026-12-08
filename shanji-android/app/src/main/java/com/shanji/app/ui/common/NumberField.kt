@@ -1,20 +1,27 @@
 package com.shanji.app.ui.common
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.shanji.app.ui.theme.Primary
 
 /**
@@ -25,6 +32,11 @@ import com.shanji.app.ui.theme.Primary
  * （有的没设 KeyboardType，弹出全键盘）、两种长度上限、以及 `toDoubleOrNull` 之前的
  * "1.2.3" 非法态。把「键盘类型 + 非法字符过滤 + 触控高度 + 主题样式」一次收口，
  * 调用方只负责存字符串。
+ *
+ * v1.37 视觉改造：M3 描边框换成 iOS 无框输入（与 common/IosNumberRow 同一画法——
+ * 标签左、数字右对齐、单位在后，靠分组与分隔线分区）。这里用 BasicTextField + decorationBox
+ * 自绘，是为了保留 IosNumberRow 给不了的两样东西：调用方的 FocusRequester，以及
+ * ImeAction.Next 的成组跳转。
  *
  * 用法：
  * ```
@@ -43,7 +55,7 @@ import com.shanji.app.ui.theme.Primary
  *
  * @param value 受控值（原始字符串，未格式化，避免 "1,000" 这种带千分位的值再解析出错）
  * @param onValueChange 已过滤的回调：只会收到 [0-9]、可选一个小数点、最长 10 字符
- * @param label 字段标题（M3 label，浮在框线上）
+ * @param label 字段标题（行首标签，不再是浮在框线上的 M3 label）
  * @param decimal true = 允许小数（KeyboardType.Decimal）；false = 纯整数（KeyboardType.Number）
  * @param suffix 单位后缀（如"元""期"），可为空
  * @param focusRequester 可选的聚焦控制；传 null 表示不接管焦点
@@ -58,28 +70,60 @@ fun NumberField(
     suffix: String? = null,
     focusRequester: FocusRequester? = null
 ) {
-    OutlinedTextField(
-        value = value,
-        // 过滤放在组件内部：调用方不必每处重写一遍 filter，也不会漏掉"第二个小数点"这类情况
-        onValueChange = { raw -> onValueChange(sanitizeNumber(raw, decimal)) },
-        label = { Text(label, fontSize = 13.sp) },
-        singleLine = true,
-        suffix = suffix?.let { unit -> { Text(unit, fontSize = 13.sp) } },
-        textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.sp),
-        keyboardOptions = KeyboardOptions(
-            keyboardType = if (decimal) KeyboardType.Decimal else KeyboardType.Number,
-            imeAction = ImeAction.Next
-        ),
-        shape = RoundedCornerShape(12.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = Primary,
-            focusedContainerColor = MaterialTheme.colorScheme.surface,
-            unfocusedContainerColor = MaterialTheme.colorScheme.surface
-        ),
-        modifier = modifier
-            .heightIn(min = 48.dp) // 调研 #12：输入框也要保证 48dp 触控高度
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-    )
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 48.dp) // 调研 #12：输入框也要保证 48dp 触控高度
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f)
+        )
+        BasicTextField(
+            value = value,
+            // 过滤放在组件内部：调用方不必每处重写一遍 filter，也不会漏掉"第二个小数点"这类情况
+            onValueChange = { raw -> onValueChange(sanitizeNumber(raw, decimal)) },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.End
+            ),
+            // 键盘类型与原实现一致：小数走 Decimal、整数走 Number；ImeAction 仍是 Next
+            keyboardOptions = KeyboardOptions(
+                keyboardType = if (decimal) KeyboardType.Decimal else KeyboardType.Number,
+                imeAction = ImeAction.Next
+            ),
+            // 蓝色光标是 iOS 输入框里最直接的「可输入」信号（原来靠 M3 的 Primary 描边表达）
+            cursorBrush = SolidColor(Primary),
+            modifier = Modifier
+                .widthIn(min = 56.dp, max = 160.dp)
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .bringIntoViewOnFocus(),
+            // 无框线的空态占位：与 IosNumberRow 一致，显示灰色 "0" 而不是空白
+            decorationBox = { inner ->
+                Box(contentAlignment = Alignment.CenterEnd) {
+                    if (value.isEmpty()) {
+                        Text(
+                            "0",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                            textAlign = TextAlign.End
+                        )
+                    }
+                    inner()
+                }
+            }
+        )
+        if (suffix != null) {
+            Spacer(Modifier.width(6.dp))
+            Text(
+                suffix,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
 }
 
 /**
@@ -91,6 +135,8 @@ fun NumberField(
  *
  * 注意这里**不**做"最多两位小数"的限制：用户正打到 "12." 时会被打断；
  * 提交端统一 `toDoubleOrNull()` + `fmtAmount()` 收口，展示层不会出现三位小数。
+ *
+ * 别删别改：common/AppleUI.kt 的 IosNumberRow 也在调这个函数（同一份数字口径）。
  */
 internal fun sanitizeNumber(raw: String, decimal: Boolean): String {
     var out = raw.filter { it.isDigit() || (decimal && it == '.') }

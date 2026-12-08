@@ -69,10 +69,16 @@ class BudgetStore(context: Context) {
             snapshots.get(id)?.let { return@withContext it.amount }
 
             val current = currentAmount(scope, target)
+            val nowYm = YearMonth.now()
             // 未来月份不落快照：否则"下个月的预算"会被今天这个值冻住，之后改预算反倒不生效。
-            // 当前月与历史月才需要定格（历史是不可变的，当前月的值就是用户此刻看到的）。
-            if (ym > YearMonth.now()) return@withContext current
+            if (ym > nowYm) return@withContext current
+            // v1.39：历史月没有快照 = 那个月当时没设过预算，必须返回 0。
+            // 原来这条路径会拿"今天的预算"补写进历史月的快照并永久定格：
+            // 11 月把预算从 3000 改成 5000 后回头看 10 月，10 月就显示 5000，
+            // 连带 carryOver（上月结转）一起算错。
+            if (ym < nowYm) return@withContext 0.0
 
+            // 只有当前月才落快照（当前月的值就是用户此刻看到的）
             snapshots.upsert(
                 BudgetSnapshotEntity(
                     id = id, ym = key, scope = scope, category = target,

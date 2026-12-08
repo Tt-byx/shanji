@@ -512,7 +512,8 @@ class TxStore(context: Context) {
             val allowed = list - blocked
             if (blocked.isNotEmpty()) notifyLocked(ymOf(blocked.first().ts))
             if (allowed.isNotEmpty()) {
-                dao.insertAll(allowed.map { it.toEntity(updatedAt = SyncClock.now()) })
+                // v1.39：导入不能覆盖库里已有的同 id 行（那可能是用户手改过的），走 IGNORE
+                dao.insertAllIgnore(allowed.map { it.toEntity(updatedAt = SyncClock.now()) })
                 AppStore.notifyChanged()
             }
             // N2：导入提示要按实际写进库的条数报（锁定月被跳过的不能算进"已导入"）

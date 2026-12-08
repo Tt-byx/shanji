@@ -10,6 +10,9 @@
     <!-- 主动式 AI 推送（周报 / 超支预警 / 到期提醒）需要通知权限（Android 13+ 运行时申请） -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- v1.39：重启 / 改时区 / 改时间后要重排闹钟（周报、超支预警、订阅到期、技能定时）。
+         没有这个权限拿不到 BOOT_COMPLETED，重启后所有定时功能静默失效。 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Android 11+ 包可见性：不声明就查不到系统的语音识别服务 -->
     <queries>
@@ -23,6 +26,7 @@
         android:icon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
+        android:allowBackup="false"
         android:theme="@style/Theme.ShanJi">
 
         <activity
@@ -66,6 +70,19 @@
         <receiver
             android:name=".data.SkillAlarmReceiver"
             android:exported="false" />
+
+        <!-- v1.39：重启 / 改时区 / 改时间后重排闹钟。
+             exported=false 已够：系统广播仍能送达未导出的接收器，而外部应用不能伪造。 -->
+        <receiver
+            android:name=".data.BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- 桌面小组件：本月/今日支出 + 预算进度 -->
         <receiver

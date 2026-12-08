@@ -31,4 +31,8 @@ interface BudgetDao {
 
     @Query("SELECT * FROM budgets WHERE id = :id")
     suspend fun get(id: String): BudgetEntity?
+
+    /** v1.39：同步时基校准后平移历史行（见 SyncManager.rebaseUpdatedAt） */
+    @Query("UPDATE budgets SET updatedAt = updatedAt + :delta")
+    suspend fun shiftUpdatedAt(delta: Long)
 }

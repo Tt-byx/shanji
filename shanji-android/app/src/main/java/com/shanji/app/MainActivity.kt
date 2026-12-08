@@ -23,8 +23,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
@@ -113,6 +116,7 @@ import com.shanji.app.ui.nav.TabRoute
 import com.shanji.app.ui.nav.navigateToTab
 import com.shanji.app.ui.nav.tabRouteOrNull
 import com.shanji.app.ui.theme.Primary
+import com.shanji.app.ui.theme.Red
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -211,7 +215,7 @@ private data class TabItem(val route: TabRoute, val label: String, val icon: Ima
 
 /**
  * iOS 悬浮标签栏（Liquid Glass 的静态近似）：
- * 白色半透明胶囊、细描边、柔和阴影；图标在上、10pt 单词标签在下。
+ * 白色半透明胶囊、细描边、柔和阴影；图标在上、11pt 单词标签在下。
  * 只做导航，不承载动作（tab-bars.md › Best practices）。
  */
 @Composable
@@ -259,17 +263,31 @@ private fun IosTabBar(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
                 ) {
-                    Icon(
-                        tab.icon,
-                        contentDescription = tab.label,
-                        tint = if (selected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(23.dp)
-                    )
+                    // v1.36：todoCount 早就在签名里，但一直没画出来——现在只在 AI Tab 图标右上角画红点。
+                    // 不画数字（底栏 23dp 图标放不下一位数以上），超过 8dp 会压到相邻 Tab。
+                    Box(Modifier.size(23.dp)) {
+                        Icon(
+                            tab.icon,
+                            contentDescription = tab.label,
+                            tint = if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(23.dp)
+                        )
+                        if (tab.route == TabRoute.Chat && todoCount > 0) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 2.dp, y = (-2).dp)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Red)
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(2.dp))
                     Text(
                         tab.label,
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         color = if (selected) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurfaceVariant

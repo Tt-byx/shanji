@@ -25,6 +25,10 @@ interface TxDao {
     @Query("SELECT * FROM txs WHERE deleted = 0 ORDER BY ts DESC")
     suspend fun listAll(): List<TxEntity>
 
+    /** v1.39：重传回滚用——含墓碑的全部行（标脏会把墓碑也抬时间戳，回滚要一起还原） */
+    @Query("SELECT * FROM txs")
+    suspend fun listAllWithDeleted(): List<TxEntity>
+
     /** v1.38：按 id 批量取（同步清脏前复核 updatedAt 用），避免拿过期 id 快照清掉新改动 */
     @Query("SELECT * FROM txs WHERE id IN (:ids)")
     suspend fun listByIds(ids: List<String>): List<TxEntity>
@@ -34,6 +38,15 @@ interface TxDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(list: List<TxEntity>)
+
+    /**
+     * v1.39：导入路径专用——同 id 已存在时**保留本地那行**（IGNORE）。
+     *
+     * 原来 addAll 走 REPLACE：CSV / 分享导入里若撞上已有 id（内容指纹相同的同一笔），
+     * 会整行覆盖用户手改过的备注、分类、手续费，还会带着 updatedAt=now 反向推上云端。
+     */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIgnore(list: List<TxEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(tx: TxEntity)
@@ -121,4 +134,16 @@ interface TxDao {
     /* 某类型某时间段的笔数 + 总额（统计页顶部的本月支出/收入） */
     @Query("SELECT COUNT(*) AS count, COALESCE(SUM(amount),0) AS total FROM txs WHERE deleted = 0 AND type = :type AND ts >= :fromTs AND ts < :toTs")
     suspend fun sumByType(type: String, fromTs: Long, toTs: Long): AmountAgg
+
+    /** v1.39：同步时基校准后平移历史行（见 SyncManager.rebaseUpdatedAt） */
+    @Query("UPDATE txs SET updatedAt = updatedAt + :delta")
+    suspend fun shiftUpdatedAt(delta: Long)
+
+    /** v1.39：重传失败时回滚被抬高的 updatedAt（onlyDirty=false 时连 dirty 一起还原） */
+    @Query("UPDATE txs SET updatedAt = :updatedAt, dirty = :dirty WHERE id = :id")
+    suspend fun restoreSyncState(id: String, updatedAt: Long, dirty: Int)
+
+    /** v1.39：LWW 平局且内容不同 → 标脏并抬时间戳重推，让下一轮同步确定地分出胜负 */
+    @Query("UPDATE txs SET dirty = 1, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun markDirtyRepush(id: String, updatedAt: Long)
 }

@@ -50,6 +50,7 @@ import com.shanji.app.ui.common.IosFormSheetOverlay
 import com.shanji.app.ui.common.IosGroup
 import com.shanji.app.ui.common.IosRow
 import com.shanji.app.ui.common.IosSectionHeader
+import com.shanji.app.ui.common.dateLabel
 import androidx.compose.ui.unit.sp
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.Ledger
@@ -99,7 +100,7 @@ fun CalendarScreen(onBack: () -> Unit) {
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
+            .padding(horizontal = 16.dp)
     ) {
         IosBackTitle("日历", onBack) {
             IconButton(onClick = { ym = ym.minusMonths(1) }) {
@@ -218,7 +219,8 @@ fun CalendarScreen(onBack: () -> Unit) {
         val items = txs.filter { toLocalDateTime(it.ts).toLocalDate() == date }
             .sortedByDescending { it.ts }
         IosFormSheetOverlay(
-            title = "${date.monthValue}月${date.dayOfMonth}日",
+            // 日期口径统一走 dateLabel（今年 8月17日 / 跨年 2025年8月17日），不再手拼月日
+            title = dateLabel(date),
             onDismiss = { selectedDay = null }
         ) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {

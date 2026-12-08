@@ -24,25 +24,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,14 +40,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.shanji.app.ui.common.IosBackTitle
@@ -76,16 +63,18 @@ import com.shanji.app.data.normalizeCatKey
 import com.shanji.app.data.round2
 import com.shanji.app.ui.common.AiFailBanner
 import com.shanji.app.ui.common.ChipFlow
+import com.shanji.app.ui.common.IosDatePickerOverlay
+import com.shanji.app.ui.common.IosSearchField
 import com.shanji.app.ui.common.PillChip
 import com.shanji.app.ui.common.aiErrorText
+import com.shanji.app.ui.common.dateLabel
+import com.shanji.app.ui.common.money
 import com.shanji.app.ui.theme.Primary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
-import java.time.ZoneOffset
 import java.util.Locale
 import kotlin.math.abs
 
@@ -105,7 +94,7 @@ private const val AMOUNT_EPS = 1e-6
  *   分开过滤会让「N 个条件」「汇总行」「列表」三处口径互相不一致（搜索页最易出的错）。
  * - 关键词、类型、分类这些老能力全部保留，只是搬进了可折叠的筛选面板。
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(onBack: () -> Unit, onEdit: (String) -> Unit = {}) {
     val f = remember { SearchFilters() }
@@ -128,9 +117,6 @@ fun SearchScreen(onBack: () -> Unit, onEdit: (String) -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
-    val focus = remember { FocusRequester() }
-    // 进入页面自动聚焦输入框，省一次点击
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 
     val accountLabel = if (f.accountId.isEmpty()) "" else AppStore.accounts.nameOf(f.accountId)
     // 筛选入口的文案：「筛选 · 3」一眼看出有几个条件在生效，展开箭头跟随面板状态
@@ -221,34 +207,19 @@ fun SearchScreen(onBack: () -> Unit, onEdit: (String) -> Unit = {}) {
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
             .imePadding() // 键盘弹出时整页上推，不遮住输入框与结果
-            .padding(horizontal = 20.dp)
+            .padding(horizontal = 16.dp)
     ) {
         IosBackTitle("搜索账单", onBack)
 
-        // 关键词框：商户/备注/分类模糊匹配，纯数字按金额精确匹配（搜 8 只命中 ¥8.00）
-        OutlinedTextField(
+        // 关键词框统一用 IosSearchField（技能页同款）；v1.39 组件已开放焦点请求器，
+        // 进页面仍然自动聚焦并弹键盘（原来靠 Material 描边框自己的 FocusRequester）。
+        val searchFocus = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
+        androidx.compose.runtime.LaunchedEffect(Unit) { searchFocus.requestFocus() }
+        IosSearchField(
             value = f.query,
-            onValueChange = { f.query = it },
-            placeholder = { Text("搜商户、备注、分类或金额") },
-            singleLine = true,
-            shape = RoundedCornerShape(10.dp),
-            leadingIcon = {
-                Icon(
-                    Icons.Filled.Search, null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-            },
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Color.Transparent,
-                unfocusedBorderColor = Color.Transparent,
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant
-            ),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            // 键盘上的「搜索」只负责收键盘（本地过滤是实时的，不需要再点一次）
-            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-            modifier = Modifier.fillMaxWidth().focusRequester(focus)
+            placeholder = "搜商户、备注、分类或金额",
+            onChange = { f.query = it },
+            focusRequester = searchFocus
         )
         Spacer(Modifier.height(4.dp))
 
@@ -375,76 +346,41 @@ fun SearchScreen(onBack: () -> Unit, onEdit: (String) -> Unit = {}) {
         }
     }
 
-    // 日期选择：起始/结束分两次弹 M3 DatePickerDialog（项目记账页用的同一套 DatePicker）。
-    // 为什么分两步而不是自绘区间选择器：M3 的 DatePicker 没有现成的区间模式，
-    // 自绘要重新处理大小月/闰年/时区，出错面比多一次点击大得多。
+    // 日期选择：起始/结束各弹一次 iOS 滚轮日期（年/月/日三列），与记账弹层里的时间滚轮同一套语言。
+    // 仍分两步而不是自绘区间选择器：区间选择要重新处理大小月/闰年，出错面比多一次点击大得多。
     when (dateStep) {
-        1 -> DatePickerModal(
-            title = "选择起始日期",
-            initial = parseDay(f.fromDate) ?: LocalDate.now(),
-            onDismiss = { dateStep = 0 },
-            onConfirm = { picked ->
-                f.fromDate = picked.toString()
-                // 旧终点早于新起点 → 作废，避免留下反向区间
-                if (parseDay(f.toDate)?.isBefore(picked) == true) f.toDate = ""
-                dateStep = 2 // 紧接着问终点
-            }
-        )
+        1 -> {
+            // IosDatePickerOverlay 的「完成」是先 onPick 再 onDismiss（同步），用 picked 记住这次关闭是确认；
+            // 否则紧随其后的 onDismiss 会把 dateStep 归零，第二步「选结束日期」永远弹不出来
+            var picked by remember { mutableStateOf<LocalDate?>(null) }
+            IosDatePickerOverlay(
+                title = "选择起始日期",
+                date = parseDay(f.fromDate) ?: LocalDate.now(),
+                onPick = { p ->
+                    f.fromDate = p.toString()
+                    // 旧终点早于新起点 → 作废，避免留下反向区间
+                    if (parseDay(f.toDate)?.isBefore(p) == true) f.toDate = ""
+                    picked = p
+                },
+                onDismiss = { dateStep = if (picked != null) 2 else 0 }
+            )
+        }
 
-        2 -> DatePickerModal(
+        2 -> IosDatePickerOverlay(
             title = "选择结束日期（取消 = 只按起始日筛）",
-            initial = parseDay(f.toDate) ?: parseDay(f.fromDate) ?: LocalDate.now(),
-            onDismiss = { dateStep = 0 },
-            onConfirm = { picked ->
+            date = parseDay(f.toDate) ?: parseDay(f.fromDate) ?: LocalDate.now(),
+            onPick = { p ->
                 val start = parseDay(f.fromDate)
-                if (start != null && picked.isBefore(start)) {
+                if (start != null && p.isBefore(start)) {
                     // 终点早于起点：对调而不是报错，区间保持合法，用户不用重来
                     f.toDate = f.fromDate
-                    f.fromDate = picked.toString()
+                    f.fromDate = p.toString()
                 } else {
-                    f.toDate = picked.toString()
+                    f.toDate = p.toString()
                 }
-                dateStep = 0
-            }
-        )
-    }
-}
-
-/** M3 日期弹窗：确定时按 UTC 还原日期（DatePicker 内部就是 UTC 毫秒，不还原会跨时区差一天） */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun DatePickerModal(
-    title: String,
-    initial: LocalDate,
-    onDismiss: () -> Unit,
-    onConfirm: (LocalDate) -> Unit
-) {
-    val state = rememberDatePickerState(
-        initialSelectedDateMillis = initial.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-    )
-    DatePickerDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = {
-            TextButton(onClick = {
-                val picked = state.selectedDateMillis
-                    ?.let { Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate() }
-                    ?: initial
-                onConfirm(picked)
-            }) { Text("确定", color = Primary, fontWeight = FontWeight.SemiBold) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    ) {
-        DatePicker(
-            state = state,
-            // 复用 DatePicker 的标题槽位写中文说明：默认标题是英文「Select date」，
-            // 换成自己的后不额外占高度，小屏也不会有弹窗被截断的风险
-            title = {
-                Text(
-                    title,
-                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(start = 24.dp, top = 16.dp, end = 24.dp)
-                )
-            }
+            },
+            // 完成与取消都收回到「关」，因此不需要区分
+            onDismiss = { dateStep = 0 }
         )
     }
 }
@@ -754,19 +690,18 @@ private fun quickRanges(today: LocalDate): List<Triple<String, String, String>> 
     )
 }
 
-/** 区间文案：「8/17~8/23」；只有一端就是单边（起始/截止），一侧也照样有效 */
+/** 区间文案：「8月17日~8月23日」；只有一端就是单边（起始/截止），一侧也照样有效 */
 private fun dateRangeText(f: SearchFilters): String = when {
-    f.fromDate.isNotEmpty() && f.toDate.isNotEmpty() -> "${mdText(f.fromDate)}~${mdText(f.toDate)}"
-    f.fromDate.isNotEmpty() -> "${mdText(f.fromDate)} 起"
-    f.toDate.isNotEmpty() -> "至 ${mdText(f.toDate)}"
+    f.fromDate.isNotEmpty() && f.toDate.isNotEmpty() -> "${dayText(f.fromDate)}~${dayText(f.toDate)}"
+    f.fromDate.isNotEmpty() -> "${dayText(f.fromDate)} 起"
+    f.toDate.isNotEmpty() -> "至 ${dayText(f.toDate)}"
     else -> "选择日期"
 }
 
-/** yyyy-MM-dd → 8/17（筛选 chip 上放不下年份，同年内足够读） */
-private fun mdText(iso: String): String =
-    parseDay(iso)?.let { "${it.monthValue}/${it.dayOfMonth}" } ?: iso
+/** yyyy-MM-dd → dateLabel()（今年 8月17日 / 跨年 2025年8月17日）：日期口径与日历页同一份，不再自拼 8/17 */
+private fun dayText(iso: String): String = parseDay(iso)?.let { dateLabel(it) } ?: iso
 
-/** 金额转文本：整数不带小数尾巴（50 而不是 50.00）；小数固定两位 */
+/** 金额回填用：它写回输入框文本（AI 计划预填 minAmount/maxAmount），不能带 ¥ 或千分位，否则再解析会失败 */
 private fun numText(d: Double): String =
     if (d % 1.0 == 0.0) d.toLong().toString() else String.format(Locale.US, "%.2f", d)
 
@@ -791,14 +726,14 @@ private fun conditionParts(f: SearchFilters, accountLabel: String): List<String>
     val maxA = f.maxAmount.trim().toDoubleOrNull()
     when {
         minA != null && maxA != null ->
-            add("金额 ¥${numText(minOf(minA, maxA))}~¥${numText(maxOf(minA, maxA))}")
-        minA != null -> add("金额≥¥${numText(minA)}")
-        maxA != null -> add("金额≤¥${numText(maxA)}")
+            add("金额 ${money(minOf(minA, maxA))}~${money(maxOf(minA, maxA))}")
+        minA != null -> add("金额≥${money(minA)}")
+        maxA != null -> add("金额≤${money(maxA)}")
     }
     if (f.query.isNotBlank()) add("关键词「${f.query.trim()}」")
 }
 
-/** 条件摘要行：「分类=餐饮 · 8/17~8/23 · 金额≥¥50」 */
+/** 条件摘要行：「分类=餐饮 · 8月17日~8月23日 · 金额≥¥50.00」 */
 private fun summarize(f: SearchFilters, accountLabel: String): String =
     conditionParts(f, accountLabel).joinToString(" · ").ifEmpty { "全部账单" }
 

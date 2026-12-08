@@ -31,8 +31,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,8 +42,6 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -110,6 +106,7 @@ import com.shanji.app.ui.common.IosSectionHeader
 import com.shanji.app.ui.common.IosSegmented
 import com.shanji.app.ui.common.IosTextButton
 import com.shanji.app.ui.common.IosAlert
+import com.shanji.app.ui.common.IosDatePickerOverlay
 import com.shanji.app.ui.common.IosWheel
 import com.shanji.app.ui.common.bringIntoViewOnFocus
 import com.shanji.app.ui.common.PillChip
@@ -117,7 +114,6 @@ import com.shanji.app.ui.theme.ChipGray
 import com.shanji.app.ui.theme.Primary
 import com.shanji.app.ui.theme.Red
 import kotlinx.coroutines.launch
-import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -1247,25 +1243,13 @@ private fun InlineDatePicker(
             ) { m -> onChange(dateTime.withMinute(m)) }
         }
         if (showDatePicker) {
-            val dpState = rememberDatePickerState(
-                initialSelectedDateMillis = dateTime.toLocalDate().atStartOfDay(ZoneId.of("UTC"))
-                    .toInstant().toEpochMilli()
+            // iOS 年月日三列滚轮；只改「日期」，时分沿用当前 dateTime（与原来的更新方式一致）
+            IosDatePickerOverlay(
+                title = "选择日期",
+                date = dateTime.toLocalDate(),
+                onPick = { d -> onChange(d.atTime(dateTime.hour, dateTime.minute)) },
+                onDismiss = { showDatePicker = false }
             )
-            DatePickerDialog(
-                onDismissRequest = { showDatePicker = false },
-                confirmButton = {
-                    TextButton(onClick = {
-                        dpState.selectedDateMillis?.let {
-                            val d = Instant.ofEpochMilli(it).atZone(ZoneId.of("UTC")).toLocalDate()
-                            onChange(d.atTime(dateTime.hour, dateTime.minute))
-                        }
-                        showDatePicker = false
-                    }) { Text("确定", color = Primary, fontWeight = FontWeight.SemiBold) }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showDatePicker = false }) { Text("取消") }
-                }
-            ) { DatePicker(state = dpState) }
         }
     }
 }

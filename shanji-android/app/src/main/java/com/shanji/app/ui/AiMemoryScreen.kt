@@ -83,6 +83,14 @@ import kotlin.math.roundToInt
  *
  * 数据全在本机（SharedPreferences + Room），本页不做任何网络请求。
  */
+
+/**
+ * v1.39：规则的稳定 key。CatRule 没有 id（它不是 Room 实体），
+ * 只能用「判定条件」当身份：同一条规则的条件唯一，删/改中间一条后其余行不会错位。
+ */
+private fun catRuleKey(r: CatRule): String =
+    "${r.m}|${r.c}|${r.acc}|${r.aLo}|${r.aHi}|${r.hLo}|${r.hHi}"
+
 @Composable
 fun AiMemoryScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -185,33 +193,63 @@ fun AiMemoryScreen(onBack: () -> Unit) {
     /**
      * 采纳一条待办：真正落库（改账 / 删账），再回填「用户决定」。
      * add_tx 这类需要用户填表的动作不在这里执行 —— 留给记账页，避免静默写库。
+     *
+     * v1.39：落库必须带 [onDone]，只有数据层真的 `applied == true` 才记 accepted。
+     * 原来 `AppStore.store.update/remove` 是 fire-and-forget，函数一返回就 decide("accepted")：
+     * 锁定月会被数据层拦下（月结保护）却照样标了采纳 —— 审计与实际状态相反，
+     * 而「采纳率」还会被这份假数据污染（工具被错误地自动关闭）。
      */
     fun accept(t: ToolCallEntity) {
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                when (t.toolName) {
-                    "update_tx" -> {
-                        val id = argOf(t.execArgs, "id")
-                        val old = AppStore.store.txs.firstOrNull { it.id == id }
-                        if (old != null) {
-                            val cat = argOf(t.execArgs, "category")
-                            val amt = argOf(t.execArgs, "amount").toDoubleOrNull()
-                            val merch = argOf(t.execArgs, "merchant")
-                            AppStore.store.update(
-                                old.copy(
-                                    category = if (cat.isBlank()) old.category else cat,
-                                    amount = amt ?: old.amount,
-                                    merchant = if (merch.isBlank()) old.merchant else merch
-                                )
+        scope.launch {
+            // 数据层的 onDone 回调切到 Main 线程，用 CompletableDeferred 把结果等回本协程
+            val applied = kotlinx.coroutines.CompletableDeferred<Boolean>()
+            when (t.toolName) {
+                "update_tx" -> {
+                    val id = argOf(t.execArgs, "id")
+                    val old = AppStore.store.txs.firstOrNull { it.id == id }
+                    if (old == null) {
+                        // 目标账单已不在库里（被删/同步墓碑）：不能什么都不做还标采纳
+                        applied.complete(false)
+                    } else {
+                        // G11：分类入参先归一化，中文 label 或未知值不直接写进库
+                        val cat = com.shanji.app.data.normalizeCatKey(argOf(t.execArgs, "category"))
+                        val amt = argOf(t.execArgs, "amount").toDoubleOrNull()
+                        val merch = argOf(t.execArgs, "merchant")
+                        AppStore.store.update(
+                            old.copy(
+                                category = cat ?: old.category,
+                                amount = amt ?: old.amount,
+                                merchant = if (merch.isBlank()) old.merchant else merch
                             )
-                        }
+                        ) { ok -> applied.complete(ok) }
                     }
-                    "delete_tx" -> AppStore.store.remove(argOf(t.execArgs, "id"))
                 }
-                recordChatSuggestion(t)
-                com.shanji.app.data.db.AppDatabase.getInstance(context).toolCallDao().decide(t.id, "accepted")
+                "delete_tx" -> AppStore.store.remove(argOf(t.execArgs, "id")) { ok ->
+                    applied.complete(ok)
+                }
+                // 其他类（add_tx 交给记账页）没有本地落库这一步，采纳即视为已应用
+                else -> applied.complete(true)
+            }
+            // 回调可能因磁盘/锁异常不来，超时兜底不能把待办永久挂住
+            val ok = kotlinx.coroutines.withTimeoutOrNull(10_000L) { applied.await() } ?: false
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val dao = com.shanji.app.data.db.AppDatabase.getInstance(context).toolCallDao()
+                    if (ok) {
+                        recordChatSuggestion(t)
+                        dao.decide(t.id, "accepted")
+                    } else {
+                        // D4/N2：被月结拦下要如实记 rejected，界面上也要看得见
+                        dao.decide(t.id, "rejected")
+                    }
+                }
             }
             reloadTodo()
+            if (!ok) android.widget.Toast.makeText(
+                context,
+                "该月已结账或这笔账单已不存在，这条待办没有执行",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -224,39 +262,53 @@ fun AiMemoryScreen(onBack: () -> Unit) {
         }
     }
 
-    /** 落库一条待办（改账/删账）；add_tx 等留给记账页，避免静默写库 */
-    fun applyTool(t: ToolCallEntity) {
-        when (t.toolName) {
-            "update_tx" -> {
-                val id = argOf(t.execArgs, "id")
-                val old = AppStore.store.txs.firstOrNull { it.id == id }
-                if (old != null) {
-                    val cat = argOf(t.execArgs, "category")
-                    val amt = argOf(t.execArgs, "amount").toDoubleOrNull()
-                    val merch = argOf(t.execArgs, "merchant")
-                    AppStore.store.update(
-                        old.copy(
-                            category = if (cat.isBlank()) old.category else cat,
-                            amount = amt ?: old.amount,
-                            merchant = if (merch.isBlank()) old.merchant else merch
-                        )
-                    )
-                }
-            }
-            "delete_tx" -> AppStore.store.remove(argOf(t.execArgs, "id"))
+    /**
+     * 落库一条待办（改账/删账）；add_tx 等留给记账页，避免静默写库。
+     *
+     * v1.39：改成挂起 + 返回**真实**结果。原来 fire-and-forget，全部采纳时不管数据层有没有
+     * 拦下都照样 decide("accepted")——锁定月的待办会被记成「用户已采纳」。分类入参统一过
+     * [com.shanji.app.data.normalizeCatKey]（G11：中文 label / 未知 key 不写库）。
+     */
+    suspend fun applyTool(t: ToolCallEntity): Boolean = when (t.toolName) {
+        "update_tx" -> {
+            val id = argOf(t.execArgs, "id")
+            val old = AppStore.store.txs.firstOrNull { it.id == id } ?: return false
+            val cat = com.shanji.app.data.normalizeCatKey(argOf(t.execArgs, "category"))
+            val amt = argOf(t.execArgs, "amount").toDoubleOrNull()
+            val merch = argOf(t.execArgs, "merchant")
+            val applied = kotlinx.coroutines.CompletableDeferred<Boolean>()
+            AppStore.store.update(
+                old.copy(
+                    category = cat ?: old.category,
+                    amount = amt ?: old.amount,
+                    merchant = if (merch.isBlank()) old.merchant else merch
+                )
+            ) { ok -> applied.complete(ok) }
+            kotlinx.coroutines.withTimeoutOrNull(10_000L) { applied.await() } ?: false
         }
+        "delete_tx" -> {
+            val applied = kotlinx.coroutines.CompletableDeferred<Boolean>()
+            AppStore.store.remove(argOf(t.execArgs, "id")) { ok -> applied.complete(ok) }
+            kotlinx.coroutines.withTimeoutOrNull(10_000L) { applied.await() } ?: false
+        }
+        else -> true // 其他类待办没有本地落库这一步
     }
 
     /** v1.22：全部采纳（只对当前清单逐条落库，不静默跳过失败项） */
     fun acceptAll() {
         val items = todoList
-        scope.launch(Dispatchers.IO) {
+        scope.launch {
             items.forEach { t ->
+                // v1.39：按每一笔的真实落库结果记审计（被月结拦下的记 rejected，不能算采纳）
+                val ok = runCatching { applyTool(t) }.getOrDefault(false)
                 runCatching {
-                    applyTool(t)
-                    recordChatSuggestion(t)
-                    com.shanji.app.data.db.AppDatabase.getInstance(context)
-                        .toolCallDao().decide(t.id, "accepted")
+                    val dao = com.shanji.app.data.db.AppDatabase.getInstance(context).toolCallDao()
+                    if (ok) {
+                        recordChatSuggestion(t)
+                        dao.decide(t.id, "accepted")
+                    } else {
+                        dao.decide(t.id, "rejected")
+                    }
                 }
             }
             reloadTodo()
@@ -297,7 +349,9 @@ fun AiMemoryScreen(onBack: () -> Unit) {
                 )
             }
         } else {
-            items(rules) { rule ->
+            // v1.39：补稳定 key。CatRule 没有 id，用「判定条件」当身份；用下标当 key 会在
+            // 删掉中间一条后按位置复用行状态，暂停/删除可能落到相邻的那条规则上。
+            items(rules, key = { catRuleKey(it) }) { rule ->
                 RuleCard(
                     rule = rule,
                     onReclassify = { reclassifyTarget = rule },
@@ -355,7 +409,8 @@ fun AiMemoryScreen(onBack: () -> Unit) {
                     modifier = Modifier.padding(top = 10.dp, bottom = 6.dp)
                 )
             }
-            items(recent) { s -> SuggestionRow(s) }
+            // v1.39：留痕行的库主键即身份，补 key 后列表内容变化不会错位复用
+            items(recent, key = { it.id }) { s -> SuggestionRow(s) }
         }
 
         // v1.32 P2：工具健康度。这不是"看板数字"——样本够且采纳率 <70% 的工具，
@@ -367,13 +422,17 @@ fun AiMemoryScreen(onBack: () -> Unit) {
                     "采纳率 < ${com.shanji.app.data.ToolHealth.THRESHOLD}% → 下一轮不再下发给模型；" +
                     "关闭之后的新样本 ≥ ${com.shanji.app.data.ToolHealth.RESTORE_SAMPLE} 次且采纳率回升到 " +
                     "${com.shanji.app.data.ToolHealth.RESTORE_THRESHOLD}% → 自动重新打开（两个方向都只看新样本，" +
-                    "所以不会来回抖）。手动关闭的永不自动开。",
+                    "所以不会来回抖）。手动关闭的永不自动开。" +
+                    // v1.39：自动关闭满 7 天也会自动解除——关了就不发 schema，永远攒不到新样本，
+                    // 否则「样本回升才恢复」在自动关闭这条路上根本不可能成立。
+                    "自动关闭满 7 天自动解除（重新下发、重新积累样本）。",
                 fontSize = 11.sp, lineHeight = 16.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 6.dp)
             )
         }
-        items(toolHealth) { s ->
+        // v1.39：工具名即身份（每种工具一行），补 key 让开关行状态不随位置漂移
+        items(toolHealth, key = { it.name }) { s ->
             val disabled = remember(s, healthRevision) {
                 com.shanji.app.data.ToolHealth.disabled(context).contains(s.name)
             }
@@ -448,7 +507,8 @@ fun AiMemoryScreen(onBack: () -> Unit) {
                 )
             }
         } else {
-            items(extTools) { t ->
+            // v1.39：外部工具按名字唯一（服务端聚合口径），补 key 让「恢复中…」状态跟行不跟位置
+            items(extTools, key = { it.name }) { t ->
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -560,7 +620,9 @@ fun AiMemoryScreen(onBack: () -> Unit) {
                 )
             }
         } else {
-            items(todoList) { t -> TodoRow(t, onAccept = { accept(t) }, onReject = { reject(t) }) }
+            // v1.39：待办行有可交互状态（采纳/驳回），key 必须用库主键 ToolCallEntity.id：
+            // 用下标时删掉中间一条 → 后续行按位置复用状态，用户点「采纳」可能采纳到上一条。
+            items(todoList, key = { it.id }) { t -> TodoRow(t, onAccept = { accept(t) }, onReject = { reject(t) }) }
         }
 
         item { SectionTitle("工具调用记录") }
@@ -572,7 +634,8 @@ fun AiMemoryScreen(onBack: () -> Unit) {
                 )
             }
         } else {
-            items(toolLog) { t -> ToolCallRow(t) }
+            // v1.39：审计记录同样用库主键 id 做 key，刷新时新增/删除行不会让旧行内容串位
+            items(toolLog, key = { it.id }) { t -> ToolCallRow(t) }
         }
 
         // v1.29：读类工具在服务端直跑，客户端看不到——服务端落库后在这里回查，
@@ -586,7 +649,8 @@ fun AiMemoryScreen(onBack: () -> Unit) {
                 )
             }
         } else {
-            items(serverLog) { r -> ServerToolRow(r) }
+            // v1.39：id 是服务端审计表主键（AiController.ToolAuditRow 取 e.getId()），逐行唯一
+            items(serverLog, key = { it.id }) { r -> ServerToolRow(r) }
         }
     }
 

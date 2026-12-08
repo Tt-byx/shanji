@@ -39,18 +39,24 @@ object LocalParser {
         "进账", "退款", "报销", "红包", "利息", "分红", "卖了"
     )
 
-    /** 分类关键词，按优先级从上到下匹配（先命中先得）。 */
+    /**
+     * 分类关键词，按优先级从上到下匹配（先命中先得）。
+     *
+     * v1.39：去掉单字关键词「买 / 吃 / 喝」。它们排在 health、education 前面，
+     * 于是「买药」被判成购物、「买书」被判成购物、「喝药」被判成餐饮——
+     * 单字覆盖面太大，害处远大于好处（「咖啡」「食堂」「吃饭」这些双字词已经覆盖了真实表达）。
+     */
     private val CATEGORY_WORDS: List<Pair<String, List<String>>> = listOf(
         "dining" to listOf(
             "早饭", "早餐", "午饭", "午餐", "晚饭", "晚餐", "夜宵", "宵夜", "外卖",
-            "奶茶", "咖啡", "食堂", "餐厅", "吃饭", "吃面", "吃", "喝", "火锅", "烧烤", "零食"
+            "奶茶", "咖啡", "食堂", "餐厅", "吃饭", "吃面", "火锅", "烧烤", "零食"
         ),
         "transport" to listOf(
             "打车", "滴滴", "地铁", "公交", "高铁", "火车", "机票", "飞机", "加油", "油费",
             "停车", "单车", "共享", "网约车"
         ),
         "shopping" to listOf(
-            "淘宝", "京东", "拼多多", "超市", "盒马", "便利店", "购物", "买", "衣服", "鞋",
+            "淘宝", "京东", "拼多多", "超市", "盒马", "便利店", "购物", "衣服", "鞋",
             "优衣库", "日用品", "化妆品"
         ),
         "entertainment" to listOf(
@@ -151,9 +157,18 @@ object LocalParser {
         DATE_MD.find(text)?.let { m ->
             val month = m.groupValues[1].toIntOrNull() ?: return@let
             val day = m.groupValues[2].toIntOrNull() ?: return@let
-            // 取离今天最近的那一年：12月1号在11月说 = 今年12月；3月5号在11月说 = 今年3月（已过）
+            // 取离今天最近的那一次。v1.39 之前只处理"未来 180 天以上"：
+            // 12 月 20 日说「1月5号」会得到今年 1 月 5 日（过去 11 个半月），
+            // 账单静默落进错误月份、月度统计全偏。
+            // 口径：过去/未来两次里取更近的；一样近时偏向过去（记账多是补记）。
             val thisYear = runCatching { LocalDate.of(today.year, month, day) }.getOrNull() ?: return@let
-            return if (thisYear.isAfter(today.plusDays(180))) thisYear.minusYears(1) else thisYear
+            val prevYear = thisYear.minusYears(1)
+            val nextYear = thisYear.plusYears(1)
+            val past = if (thisYear.isAfter(today)) prevYear else thisYear
+            val future = if (thisYear.isBefore(today)) nextYear else thisYear
+            val backDays = java.time.temporal.ChronoUnit.DAYS.between(past, today)
+            val aheadDays = java.time.temporal.ChronoUnit.DAYS.between(today, future)
+            return if (aheadDays < backDays) future else past
         }
         return when {
             text.contains("大前天") -> today.minusDays(3)
