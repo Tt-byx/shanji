@@ -40,3 +40,7 @@ shanji-app.tar
 
 doc/
 .tmp/
+
+# 答辩材料与 PPT 工作区不入库（2026-12-08 指定）
+docs/
+ppt/

@@ -36,17 +36,17 @@
 
 | 明细 | 统计 | AI 财务沙盘 |
 |---|---|---|
-| <img src="docs/screenshots/ledger.png" width="250"/> | <img src="docs/screenshots/stats.png" width="250"/> | <img src="docs/screenshots/sandbox.png" width="250"/> |
+| <img src="assets/ui/ledger.png" width="250"/> | <img src="assets/ui/stats.png" width="250"/> | <img src="assets/ui/sandbox.png" width="250"/> |
 | 按天分组、分类色块、分享标记、结转与结余 | 预算进度、预消费提醒、AI 洞察（带可点金额）、趋势 | 四种情景 + 滑杆参数，结果看**区间**不看单点 |
 
 | 月度复盘 | Agent 技能 | AI 记一笔（工具调用 → 表单确认） |
 |---|---|---|
-| <img src="docs/screenshots/monthly-review.png" width="250"/> | <img src="docs/screenshots/skills.png" width="250"/> | <img src="docs/screenshots/agent-record.png" width="250"/> |
+| <img src="assets/ui/monthly-review.png" width="250"/> | <img src="assets/ui/skills.png" width="250"/> | <img src="assets/ui/agent-record.png" width="250"/> |
 | 一次点击出整月复盘：概览/关键数字/分类变化/大额支出 | Shortcuts 式技能列表，内置 9 个，一键运行或每天定时 | 说"记一笔打车 20"，AI 调 `add_tx` 打开表单预填，**保存由你按** |
 
 | 沙盘：余额轨迹与逐月 | 账户 |
 |---|---|
-| <img src="docs/screenshots/sandbox-result.png" width="250"/> | <img src="docs/screenshots/accounts.png" width="250"/> |
+| <img src="assets/ui/sandbox-result.png" width="250"/> | <img src="assets/ui/accounts.png" width="250"/> |
 | 余额点变红就表示该月结余转负；下方逐月列出累计与结余 | 总资产/负债/净值，四个默认账户，每个都能对账 |
 
 > 截图取自 v1.39.0（MuMu 模拟器，Android 15，1200×2670），数据为应用内置演示数据。
@@ -204,7 +204,8 @@ money/
 │  └─ app/src/test/          纯 Kotlin 单测（沙盘引擎 11 例）
 ├─ shanji-server/            自托管后端（Java，约 45 个文件 / 0.5 万行）
 │  └─ src/main/java/com/shanji/server/{auth,sync,ai,mcp,common,config}/
-├─ docs/screenshots/         README 用截图
+├─ assets/ui/                README 用界面截图
+├─ design/                   设计系统与可复用提示词（UI设计系统 / UI提示词）
 └─ doc/                      开发过程报告（本地保留，未入库）
 ```
 
@@ -324,6 +325,6 @@ gradle :app:testDebugUnitTest      # 沙盘引擎 11 个用例
 ## 反馈
 
 - 界面想复用？[设计系统](design/UI设计系统.md) 是可抄的令牌与组件规范，[提示词包](design/UI提示词.md) 有可直接粘贴的 5 段提示词（新页面 / 改造 / Web / 评审 / 一句话版）。
-- 答辩/汇报用 [PPT 大纲](ppt/PPT大纲.md)（47 页，含 23 张界面截图与逐页版式、讲稿、问答预案）。
+- 答辩/汇报用的 PPT 大纲（47 页，含 23 张界面截图、逐页讲稿与问答预案）在本地 `ppt/`，按 `.gitignore` 不入库。
 - 这是个人项目，issue / PR 都欢迎，尤其是**账目计算**与**同步冲突**这两类问题——它们最容易伤人，也最值得先修。
 - 如果你只想要一个不联网、不注册、能自己跑起来的账本：把 `shanji-android` 单独编出来就能用，后端与 AI 都是可选的。
