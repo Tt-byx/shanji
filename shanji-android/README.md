@@ -51,14 +51,22 @@ serverUrl=http://10.0.2.2:8080/
 gradle :app:testDebugUnitTest
 ```
 
-`app/src/test/` 下是纯 Kotlin 单测（AI 财务沙盘引擎 11 例），不依赖 Android 环境。
+`app/src/test/` 下是纯 Kotlin 单测（19 例：AI 财务沙盘引擎 11 + 支付通知解析 8），不依赖 Android 环境。
 
 ## 目录（主要文件）
 
 ```
 app/src/main/java/com/shanji/app/
-├─ MainActivity.kt        导航脚手架（5 Tab + 13 子页，类型化路由）
+├─ MainActivity.kt        导航脚手架（5 Tab + 14 子页，类型化路由）
 ├─ ShareCaptureActivity   分享截图/文本 → 填单页
+├─ capture/               v1.40 自动记账：通知监听 → 解析 → 去重 → 悬浮卡
+│  ├─ PaymentNotifyListener.kt  NotificationListenerService（系统绑定，不靠保活）
+│  ├─ CaptureCenter.kt          唯一入口：开关→权限→白名单→解析→去重→弹卡
+│  ├─ CaptureParse.kt           纯函数解析（金额打分 / 方向 / 商户），有单测
+│  ├─ CapturePrefs.kt           开关、权限状态、金额指纹与计数
+│  ├─ CaptureService.kt         前台服务（specialUse）+ 悬浮窗
+│  ├─ CaptureCardView.kt        悬浮确认卡（纯 View，浮层要独立于 Activity 生命周期）
+│  └─ CaptureNotifier.kt        常驻通知与"无悬浮窗权限"时的通知兜底
 ├─ data/
 │  ├─ Model.kt            Tx/Account 领域模型 + TxStore（Room 唯一数据源）
 │  ├─ db/                 Entity / Dao / Migrations（Room 2.6.1）
@@ -74,6 +82,16 @@ app/src/main/java/com/shanji/app/
 │  └─ net/                Retrofit + kotlinx-serialization
 ├─ ui/                    各页面 + common/（AppleUI 组件库）+ theme/
 └─ ui/widget/             桌面小组件
+```
+
+**自动记账的权限要手动给**（系统设置，无法自授）：
+`设置 → 通知 → 通知使用权` 勾选闪记；`设置 → 应用 → 闪记 → 显示在其他应用上层`（不给也能用，只是提示改成通知）；HyperOS 另需自启动 + 省电策略「无限制」。
+
+```bash
+# 开发时用 adb 一次开好，省得点
+adb shell cmd notification allow_listener com.shanji.app/com.shanji.app.capture.PaymentNotifyListener
+adb shell appops set com.shanji.app SYSTEM_ALERT_WINDOW allow
+adb shell dumpsys deviceidle whitelist +com.shanji.app
 ```
 
 ## 说明
