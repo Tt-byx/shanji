@@ -16,73 +16,64 @@ import com.shanji.app.R
 import java.util.Locale
 
 /**
- * 自动记账的两类通知：
- *  - 常驻通知（IMPORTANCE_MIN，静默）：前台服务必须有它，点开 → 设置页；
- *  - 提示通知（IMPORTANCE_HIGH）：悬浮卡权限没给时兜底用，点开 → 预填表单。
+ * 支付提示：**系统横幅通知**（Android 的 heads-up），不画自家悬浮窗。
+ *
+ * 为什么改成通知而不是悬浮卡（v1.41）：
+ *  ① 横幅由系统 SystemUI 绘制，样式与 QQ/微信/短信完全同源——HyperOS / MIUI / 其他 ROM
+ *    各自的主题、圆角、动效都自动正确，手搓的浮层永远差一点；
+ *  ② 不需要 `SYSTEM_ALERT_WINDOW`（少一个高敏权限），也不需要前台服务（少一条常驻通知，
+ *    这正是用户明确不要的东西）；
+ *  ③ 横幅本身能带动作按钮：`记一笔` / `忽略`，一点直达，交互并不比浮卡差。
+ *
+ * 代价（已写进 README 的已知边界）：提示落在通知栏里，系统横幅只亮几秒就收进通知栏，
+ * 不会像浮卡那样一直盖在付款页面上；且首次弹横幅依赖用户没关掉本 App 的"悬浮通知"。
  */
 object CaptureNotifier {
 
-    const val CH_SERVICE = "shanji_capture_service"
     const val CH_ALERT = "shanji_capture_alert"
-    const val ID_SERVICE = 7201
-    private const val ID_ALERT = 7202
-    private const val REQ_SERVICE = 7301
-    private const val REQ_ALERT = 7302
+    const val ID_ALERT = 7202
+    private const val REQ_OPEN = 7302
     private const val REQ_IGNORE = 7303
+    /** 提示在通知栏里最多留 5 分钟：自动过期的过期，免得一晚上攒一排 */
+    private const val TTL_MS = 5 * 60_000L
 
-    fun ensureChannels(ctx: Context) {
+    fun ensureChannel(ctx: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
-        if (nm.getNotificationChannel(CH_SERVICE) == null) {
-            nm.createNotificationChannel(
-                NotificationChannel(CH_SERVICE, "自动记账常驻", NotificationManager.IMPORTANCE_MIN).apply {
-                    description = "监听支付通知需要的常驻提示，常驻不等于打扰"
-                    setShowBadge(false)
-                }
-            )
-        }
-        if (nm.getNotificationChannel(CH_ALERT) == null) {
-            nm.createNotificationChannel(
-                NotificationChannel(CH_ALERT, "支付提示", NotificationManager.IMPORTANCE_HIGH).apply {
-                    description = "识别到付款后问你要不要记账"
-                }
-            )
-        }
-    }
-
-    /** 常驻通知（前台服务用） */
-    fun service(ctx: Context): android.app.Notification {
-        val pi = PendingIntent.getActivity(
-            ctx, REQ_SERVICE,
-            Intent(ctx, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra("nav", CaptureIntent.NAV_TARGET)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        // v1.40 的前台服务渠道留着会出现在「通知设置」里，升级上来的机器要顺手清掉
+        runCatching { nm.deleteNotificationChannel("shanji_capture_service") }
+        val existing = nm.getNotificationChannel(CH_ALERT)
+        // 渠道参数只在创建时生效，所以每次都要校验；不一致就删了重建（本渠道是自家提示，没有用户数据）
+        val ok = existing != null &&
+            existing.importance == NotificationManager.IMPORTANCE_HIGH &&
+            existing.shouldVibrate()
+        if (ok) return
+        if (existing != null) runCatching { nm.deleteNotificationChannel(CH_ALERT) }
+        nm.createNotificationChannel(
+            NotificationChannel(CH_ALERT, "支付提示", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "识别到付款后弹一条横幅问你要不要记账"
+                // 不响铃：金额提示不该在办公室响；但必须留震动——
+                // Android 认为"完全不发声也不震动"的通知不算中断，不会给横幅。
+                setSound(null, null)
+                enableVibration(true)
+                setShowBadge(false)
+            }
         )
-        return NotificationCompat.Builder(ctx, CH_SERVICE)
-            .setSmallIcon(R.drawable.ic_stat_shanji)
-            .setContentTitle("自动记账已开启")
-            .setContentText("识别到大额付款后会提醒你确认")
-            .setContentIntent(pi)
-            .setOngoing(true)
-            .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
-            .build()
     }
 
-    /** 悬浮卡不可用（没给悬浮窗权限或用户关掉了卡）时的兜底 */
-    fun alert(ctx: Context, d: CaptureDraft) {
-        ensureChannels(ctx)
+    /** 识别到一笔支付 → 弹横幅。点按或点「记一笔」都直达预填表单 */
+    fun show(ctx: Context, d: CaptureDraft) {
+        ensureChannel(ctx)
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) return
 
         val open = PendingIntent.getActivity(
-            ctx, REQ_ALERT,
+            ctx, REQ_OPEN,
             Intent(ctx, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                // nav 给 home：这次要的是"弹记账表单"，不是"跳设置页"
                 putExtra("nav", "home")
                 CaptureIntent.put(this, d)
             },
@@ -95,15 +86,20 @@ object CaptureNotifier {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+
         val amount = "¥" + String.format(Locale.CHINA, "%,.2f", d.amount)
+        val who = if (d.merchant.isNotBlank()) d.merchant else "付款"
         val n = NotificationCompat.Builder(ctx, CH_ALERT)
             .setSmallIcon(R.drawable.ic_stat_shanji)
             .setContentTitle("要记这一笔吗？$amount")
-            .setContentText("${d.channelLabel} · 点开直接填好表单")
+            .setContentText("${d.channelLabel} · $who")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("${d.channelLabel} · $who · 点开直接填好表单"))
             .setContentIntent(open)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .addAction(0, "记一笔", open)
             .addAction(0, "忽略", ignore)
+            .setAutoCancel(true)
+            .setTimeoutAfter(TTL_MS)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .build()
         runCatching {
             (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(ID_ALERT, n)
@@ -117,7 +113,7 @@ object CaptureNotifier {
     }
 }
 
-/** 通知上的「忽略」按钮（前台服务没在跑也能工作，所以放在独立的静态接收器里） */
+/** 横幅上「忽略」按钮：不打开 App 也能把这条提示清掉 */
 class CaptureActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == ACTION_IGNORE_ALERT) CaptureNotifier.cancelAlert(context.applicationContext)

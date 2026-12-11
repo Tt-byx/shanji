@@ -14,13 +14,9 @@
          没有这个权限拿不到 BOOT_COMPLETED，重启后所有定时功能静默失效。 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
-    <!-- v1.40 自动记账：识别到付款后弹悬浮卡问「要不要记这一笔」。
-         ① 悬浮卡要 SYSTEM_ALERT_WINDOW（也是 Android 12+ 后台起前台服务的豁免条件之一）；
-         ② 常驻监听必须是前台服务，类型 specialUse（dataSync 有 6 小时/天上限，不能用）；
-         ③ 电池白名单不是权限而是"别把我冻住"的申请入口（HyperOS 上尤其关键）。 -->
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- v1.41 自动记账：识别到付款后发一条系统横幅通知（HyperOS 原生样式），点「记一笔」进预填表单。
+         不再需要 SYSTEM_ALERT_WINDOW（不自绘浮层），也不再需要前台服务（v1.40 的常驻通知已按用户要求去掉）；
+         通知监听本身由系统绑定，不需要保活权限。只剩电池白名单这一个"别把我冻住"的申请入口。 -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- Android 11+ 包可见性：不声明就查不到系统的语音识别服务 -->
@@ -118,18 +114,7 @@
             </intent-filter>
         </service>
 
-        <!-- v1.40 自动记账②：常驻前台服务，持有悬浮卡窗口 + 抬高进程权重。
-             类型声明 specialUse：Android 14+ 强制要求，且不能借 dataSync（有 6 小时上限）。 -->
-        <service
-            android:name=".capture.CaptureService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="payment_capture" />
-        </service>
-
-        <!-- 兜底通知上的「忽略」按钮（服务没在跑也要能收） -->
+        <!-- 横幅上的「忽略」按钮（不打开 App 也能收掉这条提示） -->
         <receiver
             android:name=".capture.CaptureActionReceiver"
             android:exported="false" />

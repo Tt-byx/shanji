@@ -31,7 +31,6 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.shanji.app.capture.CaptureCenter
 import com.shanji.app.capture.CaptureChannel
 import com.shanji.app.capture.CapturePrefs
-import com.shanji.app.capture.CaptureService
 import com.shanji.app.ui.common.IosAlert
 import com.shanji.app.ui.common.IosBackTitle
 import com.shanji.app.ui.common.IosDivider
@@ -44,10 +43,13 @@ import com.shanji.app.ui.theme.Green
 import java.util.Locale
 
 /**
- * v1.40 自动记账设置页（我的 → 自动记账；也是常驻通知的深链落地页）。
+ * 自动记账设置页（我的 → 自动记账；也是点支付提示进不来的落地页说明）。
  *
- * 页面只做三件事：把三个系统权限摆到台面上（代码无法自授）、按来源分档开关、
- * 给 HyperOS 的保活入口。**不做"自动写入"**——识别结果一律只提示，用户点了才记账。
+ * v1.41 起这条路只有两件事要做：**给通知使用权**（否则收不到任何付款通知）与
+ * **别被系统冻住**（HyperOS 三项）。提示方式是系统横幅通知，样式由 SystemUI 决定，
+ * 所以这里不再有"悬浮卡"开关，也不再申请悬浮窗权限。
+ *
+ * 依旧**不做"自动写入"**：识别结果只提示，用户点了才记账。
  */
 @Composable
 fun CaptureSettingsScreen(onBack: () -> Unit) {
@@ -58,15 +60,12 @@ fun CaptureSettingsScreen(onBack: () -> Unit) {
 
     val enabled = remember(rev) { CapturePrefs.enabled(ctx) }
     val notif = remember(rev) { CapturePrefs.notificationAccess(ctx) }
-    val overlay = remember(rev) { CapturePrefs.overlayGranted(ctx) }
     val battery = remember(rev) { CapturePrefs.batteryWhitelisted(ctx) }
-    val card = remember(rev) { CapturePrefs.overlayCard(ctx) }
     val today = remember(rev) { CapturePrefs.todayCount(ctx) }
     val total = remember(rev) { CapturePrefs.totalCount(ctx) }
     val lastLabel = remember(rev) { CapturePrefs.lastAtLabel(ctx) }
 
     var showNotifGuide by remember { mutableStateOf(false) }
-    var showOverlayGuide by remember { mutableStateOf(false) }
 
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
@@ -80,12 +79,7 @@ fun CaptureSettingsScreen(onBack: () -> Unit) {
         IosGroup {
             IosSwitchRow("自动记账", enabled) { on ->
                 CapturePrefs.setEnabled(ctx, on)
-                if (on) {
-                    CaptureService.ensureRunning(ctx)
-                    if (!notif) showNotifGuide = true
-                } else {
-                    CaptureService.stop(ctx)
-                }
+                if (on && !notif) showNotifGuide = true
                 rev++
             }
             IosDivider()
@@ -98,14 +92,6 @@ fun CaptureSettingsScreen(onBack: () -> Unit) {
             )
             IosDivider()
             IosRow(
-                "悬浮窗",
-                value = if (overlay) "已开启" else "未开启",
-                valueColor = if (overlay) Green else Amber,
-                chevron = true,
-                onClick = { requestOverlay(ctx) }
-            )
-            IosDivider()
-            IosRow(
                 "忽略电池优化",
                 value = if (battery) "已加入" else "未加入",
                 valueColor = if (battery) Green else Amber,
@@ -113,7 +99,7 @@ fun CaptureSettingsScreen(onBack: () -> Unit) {
                 onClick = { requestBatteryWhitelist(ctx) }
             )
         }
-        Note("没有通知使用权就收不到任何付款通知；悬浮窗没开时改用通知提醒。两项都能随时关掉。")
+        Note("没有通知使用权就收不到任何付款通知。识别到付款后只发一条横幅通知提醒，不常驻、不读聊天内容。")
 
         IosSectionHeader("监听来源")
         IosGroup {
@@ -127,16 +113,8 @@ fun CaptureSettingsScreen(onBack: () -> Unit) {
         }
         Note("微信的付款凭证在聊天里，通知正文通常不带金额，这一档先留着等读屏通道；「其他 App」误报最多，建议先看几天再决定。")
 
-        IosSectionHeader("提示方式")
+        IosSectionHeader("提示")
         IosGroup {
-            IosSwitchRow("悬浮卡", card && overlay) { on ->
-                if (on && !overlay) showOverlayGuide = true
-                else {
-                    CapturePrefs.setOverlayCard(ctx, on)
-                    rev++
-                }
-            }
-            IosDivider()
             IosRow("今日识别", value = "$today 笔")
             IosDivider()
             IosRow("累计识别", value = if (total > 0) "$total 笔" else "—")
@@ -148,7 +126,11 @@ fun CaptureSettingsScreen(onBack: () -> Unit) {
                         " · " + CapturePrefs.lastChannel(ctx).label
                 )
             }
+            IosDivider()
+            // 横幅样式与开关都由系统管，这里给个直达入口，免得用户去设置里翻
+            IosRow("通知设置", chevron = true, onClick = { openNotificationSettings(ctx) })
         }
+        Note("提示是系统横幅通知（和 QQ、微信同一种样式），由系统绘制；想换成静默提示或关掉，在上面的「通知设置」里调。")
 
         IosSectionHeader("保活")
         IosGroup {
@@ -199,18 +181,6 @@ fun CaptureSettingsScreen(onBack: () -> Unit) {
             onDismiss = { showNotifGuide = false }
         )
     }
-    if (showOverlayGuide) {
-        IosAlert(
-            title = "需要悬浮窗权限",
-            message = "开了才能把提示卡直接盖在付款页面上；不开也还有通知提醒。",
-            confirmText = "去设置",
-            onConfirm = {
-                showOverlayGuide = false
-                requestOverlay(ctx)
-            },
-            onDismiss = { showOverlayGuide = false }
-        )
-    }
 }
 
 @Composable
@@ -249,11 +219,12 @@ private fun openSettingsSafely(ctx: Context, candidates: List<Intent>) {
 private fun appDetails(ctx: Context): Intent =
     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null))
 
-private fun requestOverlay(ctx: Context) {
+private fun openNotificationSettings(ctx: Context) {
     openSettingsSafely(
         ctx,
         listOf(
-            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.fromParts("package", ctx.packageName, null)),
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName),
             appDetails(ctx)
         )
     )

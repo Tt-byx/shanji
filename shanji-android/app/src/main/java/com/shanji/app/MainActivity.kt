@@ -370,10 +370,12 @@ fun MainApp(nav: State<NavReq>) {
     LaunchedEffect(Unit) {
         com.shanji.app.data.SyncManager.autoSync(ctx, "launch")
     }
-    // v1.40：自动记账的常驻服务在 App 打开时补起（进程被系统杀过也能自己恢复；
-    // 没授权通知使用权时 ensureRunning 内部直接返回，不会白挂一个前台服务）
+    // v1.41：自动记账不需要常驻服务了（系统绑定的通知监听 + 系统横幅通知），
+    // 这里不再拉起任何后台进程，App 打开时也只做一次渠道准备。
     LaunchedEffect(Unit) {
-        runCatching { com.shanji.app.capture.CaptureService.ensureRunning(ctx) }
+        if (com.shanji.app.capture.CapturePrefs.enabled(ctx)) {
+            com.shanji.app.capture.CaptureNotifier.ensureChannel(ctx)
+        }
     }
     // 撤销恢复：v1.20 的撤销快照只在内存里，弹层一关/进程一杀就没了。
     // v1.21 起写入 UndoStore（5 分钟窗口），重进 App 时如果还有未过期的可撤销操作就再给一次机会。

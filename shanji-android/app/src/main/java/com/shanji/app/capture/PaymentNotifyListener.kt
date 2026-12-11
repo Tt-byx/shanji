@@ -17,8 +17,9 @@ class PaymentNotifyListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        // 授权了但总开关没开时，也不应该白占一个前台服务
-        if (CapturePrefs.canListen(this)) CaptureService.ensureRunning(this)
+        // v1.41：不再拉起前台服务。通知监听由系统绑定，进程活着就有回调；
+        // 这里只补一次渠道创建，确保横幅通知的渠道在第一次识别前就存在。
+        if (CapturePrefs.enabled(this)) CaptureNotifier.ensureChannel(this)
     }
 
     override fun onListenerDisconnected() {

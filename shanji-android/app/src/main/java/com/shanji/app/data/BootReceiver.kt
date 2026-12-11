@@ -27,9 +27,8 @@ class BootReceiver : BroadcastReceiver() {
                 // 技能定时不在 AppStore.init 里，单独重排
                 runCatching { SkillScheduler.reschedule(app) }
                     .onFailure { android.util.Log.w(TAG, "技能闹钟重排失败：${it.message}") }
-                // v1.40 自动记账：前台服务不跨重启，开机要补起来，否则用户以为一直开着
-                runCatching { com.shanji.app.capture.CaptureService.ensureRunning(app) }
-                    .onFailure { android.util.Log.w(TAG, "自动记账服务未启动：${it.message}") }
+                // v1.41：自动记账已不再依赖前台服务（改由系统绑定的通知监听 + 系统横幅），
+                // 开机不需要拉起任何常驻服务；监听服务由系统在你勾选通知使用权后就一直握着。
             }
         }
     }

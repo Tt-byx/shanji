@@ -2,7 +2,6 @@ package com.shanji.app.capture
 
 import android.content.Context
 import android.os.PowerManager
-import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 
 /**
@@ -17,7 +16,6 @@ object CapturePrefs {
     private const val FILE = "shanji_capture"
 
     private const val K_ENABLED = "enabled"
-    private const val K_OVERLAY = "overlay"
     private const val K_PREFIX_CH = "ch_"
     private const val K_FP = "fp"                 // 指纹串：cents@ms;cents@ms;…
     private const val K_LAST_ANY = "last_any_ms"  // 全局节流（同一条通知被系统重发多次）
@@ -43,12 +41,6 @@ object CapturePrefs {
         prefs(ctx).edit().putBoolean(K_ENABLED, on).apply()
     }
 
-    fun overlayCard(ctx: Context): Boolean = prefs(ctx).getBoolean(K_OVERLAY, true)
-
-    fun setOverlayCard(ctx: Context, on: Boolean) {
-        prefs(ctx).edit().putBoolean(K_OVERLAY, on).apply()
-    }
-
     /** 其他 App 默认关：最容易误报的一档，开了要先看几天 */
     fun channelEnabled(ctx: Context, ch: CaptureChannel): Boolean =
         prefs(ctx).getBoolean(K_PREFIX_CH + ch.key, ch != CaptureChannel.OTHER)
@@ -62,10 +54,6 @@ object CapturePrefs {
     /** 通知使用权：用户在本机「通知 → 通知使用权」里勾了闪记 */
     fun notificationAccess(ctx: Context): Boolean = runCatching {
         NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName)
-    }.getOrDefault(false)
-
-    fun overlayGranted(ctx: Context): Boolean = runCatching {
-        Settings.canDrawOverlays(ctx)
     }.getOrDefault(false)
 
     fun batteryWhitelisted(ctx: Context): Boolean = runCatching {

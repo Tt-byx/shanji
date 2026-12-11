@@ -83,7 +83,8 @@ object CaptureCenter {
         )
         CapturePrefs.recordCapture(ctx, ch, r.amount, now)
         android.util.Log.i(TAG, "识别到一笔支付：${ch.label}，score=${r.score}")
-        CaptureService.raiseCard(ctx, draft)
+        // v1.41：不再走前台服务 + 自绘浮层，直接发系统横幅通知（见 CaptureNotifier 顶部注释）
+        CaptureNotifier.show(ctx, draft)
         return draft
     }
 
