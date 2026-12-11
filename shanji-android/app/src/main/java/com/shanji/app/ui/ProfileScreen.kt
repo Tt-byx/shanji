@@ -88,7 +88,9 @@ fun ProfileScreen(
     // v1.27 MCP 接入（外部 Agent）
     onMcp: () -> Unit = {},
     /** v1.29 Agent 技能库 */
-    onSkills: () -> Unit = {}
+    onSkills: () -> Unit = {},
+    /** v1.40 自动记账（监听支付通知 + 悬浮确认） */
+    onCapture: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -470,6 +472,13 @@ val loggedIn = remember(authVersion) {
 
         IosSectionHeader("智能")
         IosGroup {
+            IosRow(
+                "自动记账",
+                value = if (com.shanji.app.capture.CapturePrefs.canListen(context)) "开" else "关",
+                chevron = true,
+                onClick = onCapture
+            )
+            IosDivider()
             IosRow("固定支出", chevron = true, onClick = onRecurring)
             IosDivider()
             IosRow("AI 助手", chevron = true, onClick = { showAiSettings = true })

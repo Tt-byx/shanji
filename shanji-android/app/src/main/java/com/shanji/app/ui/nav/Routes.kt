@@ -87,6 +87,10 @@ sealed interface TabRoute : Route {
 // v1.37 AI 财务沙盘：what-if 情景推演（统计 → 沙盘）
 @Serializable data object SandboxRoute : Route
 
+// v1.40 自动记账：监听支付通知 + 悬浮确认（我的 → 自动记账）。
+// 也是深链目标：点常驻通知直接落到这页（协议值见 CaptureIntent.NAV_TARGET = "capture"）。
+@Serializable data object CaptureSettingsRoute : Route
+
 /**
  * 切 Tab 的标准写法（官方 bottom-navigation 模板）：
  * `popUpTo(起始页) { saveState = true }` 会把被弹掉的 Tab 状态存进 SaveableStateHolder，

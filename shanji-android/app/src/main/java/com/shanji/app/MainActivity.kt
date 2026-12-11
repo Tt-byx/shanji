@@ -91,6 +91,7 @@ import com.shanji.app.ui.AppSnack
 import com.shanji.app.ui.AiTxDraft
 import com.shanji.app.ui.BulkClassifyScreen
 import com.shanji.app.ui.CalendarScreen
+import com.shanji.app.ui.CaptureSettingsScreen
 import com.shanji.app.ui.ChatScreen
 import com.shanji.app.ui.DuplicateScreen
 import com.shanji.app.ui.HomeScreen
@@ -103,6 +104,7 @@ import com.shanji.app.ui.StatsScreen
 import com.shanji.app.ui.nav.AiMemoryRoute
 import com.shanji.app.ui.nav.BulkClassifyRoute
 import com.shanji.app.ui.nav.CalendarRoute
+import com.shanji.app.ui.nav.CaptureSettingsRoute
 import com.shanji.app.ui.nav.DuplicateRoute
 import com.shanji.app.ui.nav.LoginRoute
 import com.shanji.app.ui.nav.RecurringRoute
@@ -123,8 +125,17 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import com.shanji.app.ui.theme.ShanJiTheme
 
-/** 通知深链请求：id 每次自增，即使目标页相同也能触发 Compose 侧跳转；convId 可指定会话 */
-data class NavReq(val id: Int, val target: String, val convId: String? = null)
+/**
+ * 通知深链请求：id 每次自增，即使目标页相同也能触发 Compose 侧跳转；convId 可指定会话。
+ * capture：v1.40 自动记账识别到的付款（悬浮卡「记一笔」或兜底通知点进来），
+ *          非空时直接弹记账表单并预填，不再走页面跳转。
+ */
+data class NavReq(
+    val id: Int,
+    val target: String,
+    val convId: String? = null,
+    val capture: com.shanji.app.capture.CaptureDraft? = null
+)
 
 class MainActivity : FragmentActivity() {
 
@@ -152,7 +163,8 @@ class MainActivity : FragmentActivity() {
         }
         navReq.value = NavReq(
             navReq.value.id + 1, intent?.getStringExtra("nav") ?: "home",
-            intent?.getStringExtra("conversationId")
+            intent?.getStringExtra("conversationId"),
+            com.shanji.app.capture.CaptureIntent.read(intent)
         )
         setContent {
             ShanJiTheme {
@@ -167,7 +179,8 @@ class MainActivity : FragmentActivity() {
         setIntent(intent)
         navReq.value = NavReq(
             navReq.value.id + 1, intent.getStringExtra("nav") ?: "home",
-            intent.getStringExtra("conversationId")
+            intent.getStringExtra("conversationId"),
+            com.shanji.app.capture.CaptureIntent.read(intent)
         )
     }
 }
@@ -187,6 +200,7 @@ private fun routeOfNavTarget(target: String): Route = when (target) {
     "account", "accounts" -> TabRoute.Accounts // v1.20 底栏 key 是 "account"
     "profile", "me" -> TabRoute.Profile
     "search" -> SearchRoute
+    "capture" -> CaptureSettingsRoute // v1.40 自动记账（常驻通知点进来）
     "calendar" -> CalendarRoute
     "recurring" -> RecurringRoute
     "login" -> LoginRoute
@@ -206,6 +220,7 @@ private fun parentTabOf(route: Route): TabRoute? = when (route) {
     CalendarRoute -> TabRoute.Stats
     RecurringRoute -> TabRoute.Profile
     LoginRoute -> TabRoute.Profile
+    CaptureSettingsRoute -> TabRoute.Profile // v1.40 自动记账从「我的」进
     else -> null // Tab 根 / 预留页没有父页面
 }
 
@@ -326,6 +341,9 @@ fun MainApp(nav: State<NavReq>) {
     // C-1：AI 一次说「记两笔」时，弹层一次只能填一笔——其余排进队列，
     // 用户保存/关掉当前这笔后自动弹下一笔。原来只执行第一笔，第二笔被静默丢弃。
     var chatPresetQueue by remember { mutableStateOf<List<AiTxDraft>>(emptyList()) }
+    // v1.40 自动记账：这次的预填来自支付识别（不是 AI 对话）。
+    // 只用来改两件事：prefill 的 source 记 capture；不要把 capture 的预填算成 AI 建议（留痕会撒谎）。
+    var capturePreset by remember { mutableStateOf(false) }
 
     // 首页浏览月份（H6）：仍然挂在 NavHost 外层（MainApp 作用域）。
     // NavHost 的 saveState 确实能把 Home 目的地内部的 rememberSaveable 存回去，但这个值在 v1.20
@@ -352,6 +370,11 @@ fun MainApp(nav: State<NavReq>) {
     LaunchedEffect(Unit) {
         com.shanji.app.data.SyncManager.autoSync(ctx, "launch")
     }
+    // v1.40：自动记账的常驻服务在 App 打开时补起（进程被系统杀过也能自己恢复；
+    // 没授权通知使用权时 ensureRunning 内部直接返回，不会白挂一个前台服务）
+    LaunchedEffect(Unit) {
+        runCatching { com.shanji.app.capture.CaptureService.ensureRunning(ctx) }
+    }
     // 撤销恢复：v1.20 的撤销快照只在内存里，弹层一关/进程一杀就没了。
     // v1.21 起写入 UndoStore（5 分钟窗口），重进 App 时如果还有未过期的可撤销操作就再给一次机会。
     LaunchedEffect(Unit) {
@@ -369,6 +392,24 @@ fun MainApp(nav: State<NavReq>) {
         if (nav.value.id == handledNavId) return@LaunchedEffect
         handledNavId = nav.value.id
         val target = nav.value.target
+        // v1.40 自动记账：识别到的付款优先于页面跳转——一次性消费掉，直接弹预填表单
+        val cap = nav.value.capture
+        if (cap != null) {
+            chatPresetAmount = cap.amount
+            chatPresetMerchant = cap.merchant
+            chatPresetCategory = ""
+            // 用识别时刻而不是"现在"：跨零点付款时记到正确的那一天
+            chatPresetDateTime = java.time.LocalDateTime.ofInstant(
+                java.time.Instant.ofEpochMilli(cap.timeMs),
+                java.time.ZoneId.systemDefault()
+            )
+            chatPresetCallId = ""
+            capturePreset = true
+            editingId = null
+            recordType = cap.type
+            showRecord = true
+            return@LaunchedEffect
+        }
         if (target == "record") {
             // 桌面小组件金额区/今日支出的「记一笔」：协议里没有对应页面，按小组件注释的约定
             // 直接把记账弹层弹出来（v1.20 的 MainActivity 其实没接这条，点组件金额是没反应的）
@@ -377,6 +418,7 @@ fun MainApp(nav: State<NavReq>) {
             chatPresetMerchant = ""
             chatPresetCategory = ""
             chatPresetDateTime = null // 小组件记账按「现在」，不继承浏览月份
+            capturePreset = false
             editingId = null
             recordType = "expense"
             showRecord = true
@@ -591,7 +633,9 @@ fun MainApp(nav: State<NavReq>) {
                         // v1.27 MCP 接入
                         onMcp = { navController.navigate(McpRoute) },
                         // v1.29 Agent 技能
-                        onSkills = { navController.navigate(SkillRoute) }
+                        onSkills = { navController.navigate(SkillRoute) },
+                        // v1.40 自动记账
+                        onCapture = { navController.navigate(CaptureSettingsRoute) }
                     )
                 }
 
@@ -633,6 +677,10 @@ fun MainApp(nav: State<NavReq>) {
                 // v1.27 MCP 接入（子页面，返回回「我的」）
                 composable<McpRoute> {
                     McpScreen(onBack = { navController.popBackStack() })
+                }
+                // v1.40 自动记账（子页面，返回回「我的」）
+                composable<CaptureSettingsRoute> {
+                    CaptureSettingsScreen(onBack = { navController.popBackStack() })
                 }
                 // v1.29 Agent 技能（子页面，返回回「我的」）
                 composable<SkillRoute> {
@@ -706,14 +754,17 @@ fun MainApp(nav: State<NavReq>) {
             presetMerchant = chatPresetMerchant,
             presetCategory = chatPresetCategory,
             presetDateTime = chatPresetDateTime,
+            // v1.40：自动记账的预填要留痕成 capture，不能落成 manual（手工记账）或 chat（AI 对话）
+            source = if (capturePreset) "capture" else "manual",
             // B-3：对话里 AI 预填的账单，留痕来源记为 chat（而不是 parse）
-            aiSource = if (chatPresetAmount != null) "chat" else null,
+            aiSource = if (chatPresetAmount != null && !capturePreset) "chat" else null,
             // v1.27.3：对话卡片的类型也是 AI 判的 —— 传下去才能统计方向准确率
-            aiSuggestedType = if (chatPresetAmount != null) recordType else null,
+            aiSuggestedType = if (chatPresetAmount != null && !capturePreset) recordType else null,
             onDismiss = {
                 showRecord = false; editingId = null; recordType = "expense"
                 chatPresetAmount = null; chatPresetMerchant = ""; chatPresetCategory = ""
                 chatPresetDateTime = null
+                capturePreset = false
                 // v1.31 N3：消费即复位。原来只有小组件入口清空，AI 预填的 callId 会一直留着，
                 // 用户关掉弹层后随便记一笔，就把那条从没确认过的 AI 审计标成 accepted（审计撒谎）。
                 chatPresetCallId = ""
