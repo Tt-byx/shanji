@@ -34,27 +34,19 @@
 
 ## 界面一览
 
-| 明细 | 统计 | AI 财务沙盘 |
-|---|---|---|
-| <img src="assets/ui/ledger.png" width="250"/> | <img src="assets/ui/stats.png" width="250"/> | <img src="assets/ui/sandbox.png" width="250"/> |
-| 按天分组、分类色块、分享标记、结转与结余 | 预算进度、预消费提醒、AI 洞察（带可点金额）、趋势 | 四种情景 + 滑杆参数，结果看**区间**不看单点 |
-
-| 月度复盘 | Agent 技能 | AI 记一笔（工具调用 → 表单确认） |
-|---|---|---|
-| <img src="assets/ui/monthly-review.png" width="250"/> | <img src="assets/ui/skills.png" width="250"/> | <img src="assets/ui/agent-record.png" width="250"/> |
-| 一次点击出整月复盘：概览/关键数字/分类变化/大额支出 | Shortcuts 式技能列表，内置 9 个，一键运行或每天定时 | 说"记一笔打车 20"，AI 调 `add_tx` 打开表单预填，**保存由你按** |
-
-| 沙盘：余额轨迹与逐月 | 账户 |
+| 页面 | 界面要点 |
 |---|---|
-| <img src="assets/ui/sandbox-result.png" width="250"/> | <img src="assets/ui/accounts.png" width="250"/> |
-| 余额点变红就表示该月结余转负；下方逐月列出累计与结余 | 总资产/负债/净值，四个默认账户，每个都能对账 |
+| **明细** | 按天分组、分类色块、分享标记、结转与结余；顶部是本月支出/收入/结余三个数字 |
+| **统计** | 预算进度、预消费提醒（月底预计能花多少）、AI 洞察（带可点金额）、近 5 月趋势 |
+| **AI 财务沙盘** | 四种情景 + 滑杆参数，结果看**区间**不看单点；余额点变红表示该月结余转负 |
+| **月度复盘** | 一次点击出整月复盘：概览 / 关键数字 / 分类变化 / 大额支出 |
+| **Agent 技能** | Shortcuts 式技能列表，内置 9 个，一键运行或每天定时 |
+| **AI 记一笔** | 说「记一笔打车 20」，AI 调 `add_tx` 打开表单预填，**保存由你按** |
+| **自动记账** | 三项系统权限状态一眼可见，按来源分档监听，默认关掉误报最多的「其他 App」 |
+| **支付提示（v1.41）** | 识别到付款就发一条系统横幅：金额 + 来源 + 商户，带「记一笔 / 忽略」两个按钮 |
+| **账户 / 对账** | 总资产 / 负债 / 净值，四个默认账户，每个都能输入实际余额对账 |
 
-| 自动记账：权限与来源 | 支付后弹出系统横幅（v1.41） |
-|---|---|
-| <img src="assets/ui/auto-record-settings.png" width="250"/> | <img src="assets/ui/auto-record-banner.png" width="250"/> |
-| 系统权限状态一眼可见；按来源分档监听，默认关掉误报最多的「其他 App」 | 识别到付款就发一条横幅：金额 + 来源 + 商户，带「记一笔 / 忽略」两个按钮，样式由系统绘制 |
-
-> 截图取自 v1.39–v1.41（MuMu 模拟器，Android 15，1200×2670），数据为应用内置演示数据。横幅那张是用 `adb shell cmd notification post` 模拟的通知，所以来源显示「其他 App」；真机上收到支付宝自己的通知会显示「支付宝」。
+> **界面截图只放在本地 `assets/ui/`，按 `.gitignore` 不入库**（仓库不托管二进制资源）。想看实际界面：跑一次 App，或直接看本机这个目录。截图取自 v1.39–v1.41（MuMu，Android 15，1200×2670，应用内置演示数据）。
 
 ---
 
@@ -213,14 +205,14 @@ Spring Boot 3.3（自托管，可以跑在自己的机器上）
 money/
 ├─ shanji-android/           Android App（Kotlin/Compose，约 100 个 .kt / 2.6 万行）
 │  ├─ app/src/main/java/com/shanji/app/
-│  │  ├─ MainActivity.kt     导航脚手架（5 Tab + 13 子页）
+│  │  ├─ MainActivity.kt     导航脚手架（5 Tab + 14 子页）
 │  │  ├─ ShareCaptureActivity.kt  分享入口（截图/文本 → 填单页）
+│  │  ├─ capture/            自动记账：通知监听 → 解析 → 去重 → 系统横幅
 │  │  ├─ data/               模型、Room、Ledger、同步、AI、技能、沙盘
 │  │  └─ ui/                 各页面 + common/（AppleUI 组件库）+ theme/
-│  └─ app/src/test/          纯 Kotlin 单测（沙盘引擎 11 例）
+│  └─ app/src/test/          纯 Kotlin 单测（19 例：沙盘 11 + 支付解析 8）
 ├─ shanji-server/            自托管后端（Java，约 45 个文件 / 0.5 万行）
 │  └─ src/main/java/com/shanji/server/{auth,sync,ai,mcp,common,config}/
-├─ assets/ui/                README 用界面截图
 ├─ design/                   设计系统与可复用提示词（UI设计系统 / UI提示词）
 └─ doc/                      开发过程报告（本地保留，未入库）
 ```
