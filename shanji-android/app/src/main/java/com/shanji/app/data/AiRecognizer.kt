@@ -12,5 +12,14 @@ data class AiResult(
     val amount: Double?,
     val merchant: String?,
     val time: String?,  // "yyyy-MM-dd HH:mm"，解析失败为 null
-    val category: String? = null  // 分类 key，识别不出为 null（A-01）
+    val category: String? = null,
+    val product: Boolean = false,
+    val productName: String? = null,
+    val productPrice: Double? = null
 )
+
+/** Only explicitly classified product previews use a quote. Never fill a payment from a price tag. */
+internal fun com.shanji.app.data.net.AiVisionData.toAiResult(): AiResult =
+    if (product) AiResult(null, null, null, product = true, productName = productName,
+        productPrice = productPrice?.takeIf { it > 0 && it <= 1_000_000 })
+    else AiResult(amount, merchant, time, category)

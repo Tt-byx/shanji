@@ -1,5 +1,7 @@
 package com.shanji.app.data
 
+import androidx.room.withTransaction
+
 import android.content.Context
 import com.shanji.app.data.db.AppDatabase
 import com.shanji.app.data.net.ApiFactory
@@ -10,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -27,9 +30,10 @@ data class PendingSync(
     val txs: Int = 0,
     val accounts: Int = 0,
     val budgets: Int = 0,
-    val fixeds: Int = 0
+    val fixeds: Int = 0,
+    val personal: Int = 0
 ) {
-    val total: Int get() = txs + accounts + budgets + fixeds
+    val total: Int get() = txs + accounts + budgets + fixeds + personal
 }
 
 /**
@@ -123,6 +127,8 @@ object SyncManager {
             "账号或密码不对，再检查一下"
         t.message?.contains("尚未登录") == true ->
             "请先登录"
+        // 不暴露内部证书信息，不在校验失败时改走 HTTP。
+        t is javax.net.ssl.SSLException -> "无法验证服务器安全连接，请检查设备时间或更新闪记"
         // 网络层
         t is java.net.UnknownHostException || t.message?.contains("Unable to resolve") == true ->
             "连不上服务器，检查网络后重试"
@@ -139,9 +145,15 @@ object SyncManager {
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun token(context: Context): String? = prefs(context).getString("token", null)
+    private var credentials: SessionVault? = null
 
-    fun username(context: Context): String = prefs(context).getString("username", "") ?: ""
+    @Synchronized
+    private fun vault(context: Context) =
+        credentials ?: SessionVault(prefs(context.applicationContext)).also { credentials = it }
+
+    fun token(context: Context): String? = if (com.shanji.app.data.Ledgers.offline) null else vault(context).read()?.token
+
+    fun username(context: Context): String = if (com.shanji.app.data.Ledgers.offline) "" else vault(context).read()?.username.orEmpty()
 
     fun isLoggedIn(context: Context): Boolean = token(context) != null
 
@@ -197,32 +209,29 @@ object SyncManager {
                 txs = db.txDao().countDirtyActive(),
                 accounts = db.accountDao().countUnsyncedSince(since),
                 budgets = db.budgetDao().countUnsyncedSince(since),
-                fixeds = db.recurringDao().countUnsyncedSince(since)
+                fixeds = db.recurringDao().countUnsyncedSince(since),
+                personal = db.personalDao().pending(PersonalStore.scope(context)).first()
             )
         }.getOrDefault(PendingSync())
     }
 
     private fun saveSession(context: Context, token: String, username: String) {
-        prefs(context).edit()
-            .putString("token", token)
-            .putString("username", username)
-            .apply()
+        vault(context).save(username, token)
+        bumpRevision()
+        com.shanji.app.ui.widget.MealWidgetProvider.refresh(context)
     }
 
     fun logout(context: Context) {
-        prefs(context).edit()
-            .remove("token")
-            .remove("username")
-            .remove("lastSyncAt")
-            // 换账号后自动同步限流也要归零，否则新账号登录后 5 分钟内不会自动同步
-            .remove("lastAutoSyncAt")
-            // 重传提示属于上一个账号的判定结果，不能带到下一个账号
-            .remove(KEY_CLOUD_EMPTY_HINT)
-            .apply()
+        vault(context).clear()
+        sessionEnded(context)
+    }
+
+    private fun sessionEnded(context: Context) {
         // A15：上一个账号校准出的服务端时基不能带进下一个账号（不同后端实例/账号可能不同源）
         SyncClock.reset()
         // 未同步提示随登录态消失/重现
         bumpRevision()
+        com.shanji.app.ui.widget.MealWidgetProvider.refresh(context)
     }
 
     /** 注册并登录；失败抛出的 message 已是人话（见 friendlyError） */
@@ -266,16 +275,20 @@ object SyncManager {
      * 标脏放在同步锁内，避免与自动同步并发踩同一批行。
      */
     suspend fun syncNow(context: Context, fullResync: Boolean = false): Result<SyncReport> = withContext(Dispatchers.IO) {
+        if (Ledgers.offline) return@withContext Result.failure(Exception("本机账本不参与同步"))
+        val session = vault(context).read() ?: return@withContext Result.failure(Exception("请先登录"))
         runCatching {
             // 串行化：自动同步和手动同步撞车时排队，不并发写同一批行
-            syncLock.withLock { doSync(context, fullResync) }
+            syncLock.withLock {
+                doSync(context, session, fullResync)
+            }
         }.fold(
             onSuccess = { Result.success(it) },
             onFailure = { t ->
                 // D14：同步时 token 过期（401）→ 自愈：清掉失效会话，
                 // 提示重新登录（friendlyError 里 401 的通用文案是给登录页的，这里要场景化）
-                if (t is retrofit2.HttpException && t.code() == 401) {
-                    logout(context)
+                if (t is retrofit2.HttpException && t.code() == 401 && vault(context).clear(session)) {
+                    sessionEnded(context)
                     Result.failure(Exception("登录已过期，请重新登录"))
                 } else {
                     Result.failure(Exception(friendlyError(t)))
@@ -303,16 +316,19 @@ object SyncManager {
         io.launch {
             syncNow(appCtx).fold(
                 onSuccess = { android.util.Log.i(TAG, "autoSync($reason) 完成 push=${it.pushed} pull=${it.pulled}") },
-                // 静默失败：只留日志（含人话 message），不弹 Toast
-                onFailure = { android.util.Log.w(TAG, "autoSync($reason) 跳过：${it.message}") }
+                onFailure = { android.util.Log.w(TAG, "自动同步未完成") }
             )
         }
     }
 
     /** 真正的同步流程：push → pull（可续拉）→ 分片 LWW 合并 → 清脏标记 + 落水位 */
-    private suspend fun doSync(context: Context, fullResync: Boolean = false): SyncReport {
-        val bearer = "Bearer " + (token(context) ?: error("尚未登录"))
-        val db = AppDatabase.getInstance(context)
+    private suspend fun doSync(context: Context, session: UserSession, fullResync: Boolean): SyncReport {
+        val account = session.username
+        val bearer = "Bearer " + session.token
+        val vault = vault(context)
+        fun checkSession() = check(vault.read() === session) { "账号已切换，请重新同步" }
+        checkSession()
+        val db = AppDatabase.forBook(context, BookNames.MAIN)
         val api = ApiFactory.sync(context)
 
         // v1.34.1：重传模式——先把本机全部账单标脏，随后 listDirty() 才会带上它们。
@@ -332,15 +348,14 @@ object SyncManager {
         val dirty = db.txDao().listDirty()
         val pushStart = System.currentTimeMillis()
         val pushResp = try {
-            api.push(
-                bearer,
-                PushRequest(
-                    txs = dirty,
-                    accounts = db.accountDao().listAllWithDeleted(),   // 含墓碑（D4）
-                    budgets = db.budgetDao().listAllWithDeleted(),      // 含墓碑（D4）
-                    fixeds = db.recurringDao().listAllWithDeleted()   // 含墓碑：本地删除要能传播到其它设备
-                )
+            val request = PushRequest(
+                txs = dirty,
+                accounts = db.accountDao().listAllWithDeleted(),
+                budgets = db.budgetDao().listAllWithDeleted(),
+                fixeds = db.recurringDao().listAllWithDeleted()
             )
+            checkSession()
+            api.push(bearer, request)
         } catch (e: Exception) {
             revertAfterFailedResync(db, revertState)
             throw e
@@ -352,6 +367,7 @@ object SyncManager {
         // A15：push 成功后用服务端回传时间校准 LWW 时钟（rtt 用本地发起→收到的耗时估算）。
         // 为什么必须校准：LWW 比较必须两端同源，否则设备时钟偏快会永远赢（远端更新拉不下来）、
         // 偏慢则本地改动被服务端覆盖。calibrate 只改本地偏移量，不动系统时钟。
+        checkSession()
         val offsetBefore = SyncClock.offset()
         SyncClock.calibrate(pushResp.data?.serverTime ?: 0L, System.currentTimeMillis() - pushStart)
         // v1.39：校准后把本地已有行的 updatedAt 平移到服务端时基。
@@ -381,6 +397,7 @@ object SyncManager {
         var round = 0
         while (true) {
             round++
+            checkSession()
             val pullStart = System.currentTimeMillis()
             val pullResp = api.pull(bearer, since)
             val pullRtt = System.currentTimeMillis() - pullStart
@@ -392,12 +409,13 @@ object SyncManager {
             // A15：pull 成功后同样校准（每天多次同步可把偏移持续拉回服务端时基）。
             // 注意 lastSyncAt 继续保持**服务端时基**（就是 data.serverTime 本身），
             // 不要换成 SyncClock.now()——水位要和 pull 的 since 条件同源，否则会多拉或漏拉。
+            checkSession()
             SyncClock.calibrate(data.serverTime, pullRtt)
-
             applyPull(db, data)?.let { minTs ->
                 // 记下被月结拦下的最早一行：下一轮从这个点重拉（见上面的 deferredFrom）
                 skippedMinTs = if (skippedMinTs == 0L) minTs else minOf(skippedMinTs, minTs)
             }   // 3) LWW 合并（分片落库，避免长时间独占 IO 线程）
+            checkSession()
             pulledTxs += data.txs.size
 
             // 4) 水位逐轮落库：这一轮已完整应用，断在下一轮也不会重复拉这一轮的数据
@@ -420,9 +438,11 @@ object SyncManager {
 
         // v1.34.1：首次同步「云端 0 笔 + 本机有账」→ 提示重传；
         // 有脏行走过 push、或用户显式重传成功，提示自然消失。
+        val cloudWasEmpty = firstSync && dirty.isEmpty() && pulledTxs == 0 && db.txDao().count() > 0
+        checkSession()
         if (fullResync) {
             setCloudEmptyHint(context, false)
-        } else if (firstSync && dirty.isEmpty() && pulledTxs == 0 && db.txDao().count() > 0) {
+        } else if (cloudWasEmpty) {
             setCloudEmptyHint(context, true)
         } else if (dirty.isNotEmpty()) {
             setCloudEmptyHint(context, false)
@@ -432,20 +452,27 @@ object SyncManager {
         // v1.38：只清「推送期间没再被编辑」的行。原来按 id 无差别清脏：push 耗时几秒里
         // 用户改了其中一笔 → 该行 dirty=1 被抹掉，新改动永不再上传（且 pull 可能覆盖它）。
         if (dirty.isNotEmpty()) {
-            val pushedAt = dirty.associate { it.id to it.updatedAt }
-            // 分片：全量重传时脏行可能上千条，一条 IN (...) 会超过旧机 SQLite 的 999 变量上限
-            val unchanged = dirty.chunked(500).flatMap { chunk ->
-                db.txDao().listByIds(chunk.map { it.id })
-                    .filter { pushedAt[it.id] == it.updatedAt }
-                    .map { it.id }
+            dirty.chunked(500).forEach { batch ->
+                db.withTransaction {
+                    checkSession()
+                    batch.forEach { db.txDao().acknowledge(it.id, it.updatedAt) }
+                }
             }
-            unchanged.chunked(500).forEach { db.txDao().clearDirty(it) }
         }
 
         AppStore.notifyChanged()
         // 水位变了但行没变，主动通知「未同步提示」重算（否则刚同步完还挂着旧数字）
         bumpRevision()
-        return SyncReport(dirty.size, pulledTxs)
+        checkSession()
+        val personal = PersonalStore.exchange(db, account, fullResync) { request ->
+            checkSession()
+            val response = api.personal(bearer, request)
+            checkSession()
+            if (response.code != 0 || response.data == null) error(response.message.ifBlank { "手记同步失败" })
+            response.data
+        }
+        if (personal.pulled > 0) com.shanji.app.ui.widget.MealWidgetProvider.refresh(context)
+        return SyncReport(dirty.size + personal.pushed, pulledTxs + personal.pulled)
     }
 
     /**

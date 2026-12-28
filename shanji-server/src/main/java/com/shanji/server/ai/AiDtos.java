@@ -83,7 +83,9 @@ public class AiDtos {
     /** 截图识别（多模态）：客户端压缩上传，服务端持 key 调视觉模型 */
     public record VisionRequest(String image) {}
 
-    public record VisionResult(Double amount, String merchant, String time, String category) {}
+    // Keep quote fields separate. Clients predating product analysis should never see a quote as money paid.
+    public record VisionResult(Double amount, String merchant, String time, String category,
+                               boolean product, String productName, Double productPrice) {}
 
     /**
      * 订阅识别（F7 真调 AI）：客户端送近几个月账单摘要

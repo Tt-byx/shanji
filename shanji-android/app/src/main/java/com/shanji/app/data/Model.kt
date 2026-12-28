@@ -1,5 +1,7 @@
 package com.shanji.app.data
 
+import androidx.room.withTransaction
+
 import android.content.Context
 import androidx.compose.runtime.mutableStateListOf
 import com.shanji.app.data.db.AppDatabase
@@ -12,7 +14,6 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.coroutines.runBlocking
 import java.time.Instant
@@ -176,14 +177,14 @@ fun newTx(
     note: String = "", ts: Long = System.currentTimeMillis(), source: String = "manual",
     accountId: String = "acc_cash", toAccountId: String = "", fee: Double = 0.0
 ): Tx = Tx(
-    id = "tx_" + UUID.randomUUID().toString().take(8),
+    id = "tx_" + UUID.randomUUID().toString().replace("-", ""),
     type = type, amount = round2(amount), merchant = merchant.trim().take(30),
     category = category, note = note.trim().take(100), ts = ts, source = source,
     accountId = accountId, toAccountId = toAccountId, fee = round2(fee)
 )
 
 /* ---------------- 存储层：Room 数据库 + Compose 状态 ----------------
- * 对外 API（txs/add/update/remove/restore/removeMany/clear/replaceAll/exportJson/seedDemo）保持不变，
+ * 对外 API（txs/add/update/remove/restore/removeMany/clear/replaceAll/seedDemo）保持不变，
  * 内部由 tx.json 文件改为 Room；UI 调用点无需改动。
  * v1.21 新增批量写入口 setCategory/setAccount（多选后一条 UPDATE 改完，不再逐条 update）。 */
 /**
@@ -200,10 +201,9 @@ data class BatchOutcome(
 
 class TxStore(context: Context) {
     private val ctx = context.applicationContext
-    private val prefs = context.getSharedPreferences("shanji_flags", Context.MODE_PRIVATE)
+    private val primaryAtCreation = Ledgers.primary
+    private val prefs = context.getSharedPreferences(com.shanji.app.data.Ledgers.key(context, "shanji_flags"), Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
-    /** 导出专用：默认值也写出来（见 exportJson 注释），读旧文件仍走上面的 json */
-    private val backupJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val dao = AppDatabase.getInstance(context).txDao()
     /** v1.26 账务底座：月结锁定（锁定月的账单不允许增删改） */
     private val lockDao = AppDatabase.getInstance(context).monthLockDao()
@@ -215,8 +215,8 @@ class TxStore(context: Context) {
         // 首次安装的一次性工作（文件迁移 + 演示数据 80 行入库）放 IO 且顺序执行，
         // 避免主线程 runBlocking 卡启动/掉帧，也避免迁移与播种竞态
         scope.launch {
-            migrateLegacyFile(context)
-            if (!prefs.getBoolean("seeded", false)) seedDemo()
+            if (primaryAtCreation) migrateLegacyFile(context)
+            if (com.shanji.app.BuildConfig.DEBUG && primaryAtCreation && !com.shanji.app.BuildConfig.LOCAL_EDITION && !prefs.getBoolean("seeded", false) && dao.count() == 0) seedDemo()
         }
         // 数据库 -> 状态列表（单向数据流，所有写操作经由 Room 触发刷新）
         scope.launch {
@@ -308,12 +308,12 @@ class TxStore(context: Context) {
                     notifyLocked(ymOf(tx.ts))
                     false
                 } else {
-                    dao.insert(tx.toEntity(updatedAt = SyncClock.now()))
+                    dao.insertNew(tx.toEntity(updatedAt = SyncClock.now()))
                     AppStore.notifyChanged()
                     true
                 }
             }.getOrElse { e ->
-                android.util.Log.e("TxStore", "add 失败：${e.message}", e)
+                android.util.Log.e("TxStore", "add 失败：${e.javaClass.simpleName}")
                 false
             }
             deliver(ok, onDone)
@@ -433,24 +433,26 @@ class TxStore(context: Context) {
      */
     fun replaceAll(list: List<Tx>, dirty: Int = 1) {
         scope.launch {
-            // v1.30 D4：备份恢复也不能动已结账月份——
-            // 锁定月的行既不参与"清空"，外部带进来的同名行也不覆盖它。
-            // 同 clear()：锁判定查库，不能用还没回流的 txs。
-            val all = dao.listAll().map { it.toDomain() }
-            val lockedRows = all.filter { isLocked(ymOf(it.ts)) }
-            val lockedIds = lockedRows.map { it.id }.toSet()
-            if (lockedRows.isEmpty()) {
-                dao.softClear(SyncClock.now())
-            } else {
-                val unlockedIds = all.filter { !isLocked(ymOf(it.ts)) }.map { it.id }
-                val now = SyncClock.now()
-                unlockedIds.chunked(500).forEach { dao.deleteMany(it, now) }
+            AppDatabase.getInstance(ctx).withTransaction {
+                // v1.30 D4：备份恢复也不能动已结账月份——
+                // 锁定月的行既不参与"清空"，外部带进来的同名行也不覆盖它。
+                // 同 clear()：锁判定查库，不能用还没回流的 txs。
+                val all = dao.listAll().map { it.toDomain() }
+                val lockedRows = all.filter { isLocked(ymOf(it.ts)) }
+                val lockedIds = lockedRows.map { it.id }.toSet()
+                if (lockedRows.isEmpty()) {
+                    dao.softClear(SyncClock.now())
+                } else {
+                    val unlockedIds = all.filter { !isLocked(ymOf(it.ts)) }.map { it.id }
+                    val now = SyncClock.now()
+                    unlockedIds.chunked(500).forEach { dao.deleteMany(it, now) }
+                }
+                val incoming = list.filter { it.id !in lockedIds && !isLocked(ymOf(it.ts)) }
+                if (incoming.isNotEmpty()) {
+                    dao.insertAll(incoming.map { it.toEntity(updatedAt = SyncClock.now(), dirty = dirty) })
+                }
+                if (lockedRows.isNotEmpty()) notifyLocked(ymOf(lockedRows.first().ts))
             }
-            val incoming = list.filter { it.id !in lockedIds && !isLocked(ymOf(it.ts)) }
-            if (incoming.isNotEmpty()) {
-                dao.insertAll(incoming.map { it.toEntity(updatedAt = SyncClock.now(), dirty = dirty) })
-            }
-            if (lockedRows.isNotEmpty()) notifyLocked(ymOf(lockedRows.first().ts))
             AppStore.notifyChanged()
         }
     }
@@ -520,23 +522,6 @@ class TxStore(context: Context) {
             deliver(BatchOutcome(allowed.size, blocked.size, allowed.map { it.id }), onDone)
         }
     }
-    /**
-     * 导出 v2 备份（A2）：账单 + 账户/预算/固定支出。
-     * 旧版只导账单，恢复后账户归属退化成现金、预算与固定支出全丢——备份形同虚设。
-     * 三个 Store 的 list 都是已回流的 Compose 状态，此处只读快照，线程安全。
-     * encodeDefaults：默认值也要写出来——否则 version 被省掉，备份文件不自描述
-     * （恢复侧靠"首字符是不是 ["来区分 v1/v2，但人打开文件应该能看出是哪一版）。
-     */
-    fun exportJson(): String = backupJson.encodeToString(
-        BackupManager.BackupV2(
-            txs = txs.toList(),
-            accounts = AppStore.accounts.list.toList(),
-            budgets = AppStore.budgets.list.toList(),
-            fixeds = AppStore.recurring.list.toList()
-        )
-    )
-
-    /** 演示数据：近 42 天，每天 1~3 笔，固定种子可复现；并标记已初始化 */
     fun seedDemo() {
         prefs.edit().putBoolean("seeded", true).apply()
         val rnd = Random(20261008)
@@ -604,6 +589,14 @@ object AppStore {
     /** 账单数据版本：txs 每次从 Room 刷新 +1，统计页 remember(它) 避免无关重组重算 */
     val version = androidx.compose.runtime.mutableStateOf(0)
 
+    private class Stores(app: android.content.Context) {
+        val transactions = TxStore(app)
+        val accounts = AccountStore(app)
+        val budgets = BudgetStore(app)
+        val goals = GoalStore(app)
+        val recurring = RecurringStore(app)
+    }
+    private val books = mutableMapOf<String, Stores>()
     private val initLock = Any()
     private val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -612,18 +605,24 @@ object AppStore {
         // 双入口同时看到 isInitialized=false 而重复建库/重复补记周期账单
         synchronized(initLock) {
             appContext = context.applicationContext
-            if (!this::store.isInitialized) store = TxStore(context.applicationContext)
-            if (!this::accounts.isInitialized) accounts = AccountStore(context.applicationContext)
-            if (!this::budgets.isInitialized) budgets = BudgetStore(context.applicationContext)
-            if (!this::goals.isInitialized) goals = GoalStore(context.applicationContext)
-            if (!this::skills.isInitialized) skills = SkillStore(context.applicationContext)
-            // v1.30 D5：预算确认弹层由 MainActivity 渲染，这里只把 context 交过去
-            com.shanji.app.data.PendingConfirm.init(context.applicationContext)
-            if (!this::recurring.isInitialized) {
-                recurring = RecurringStore(context.applicationContext)
+            val id = Ledgers.id(appContext)
+            val firstOpen = id !in books
+            val group = books.getOrPut(id) { Stores(appContext) }
+            store = group.transactions
+            accounts = group.accounts
+            budgets = group.budgets
+            goals = group.goals
+            recurring = group.recurring
+            if (!Ledgers.offline && !this::skills.isInitialized) skills = SkillStore(appContext)
+            if (!Ledgers.offline) PendingConfirm.init(appContext)
+            if (firstOpen) {
+                val db = AppDatabase.forBook(appContext, id)
                 // 启动时补记周期账单：涉及写库，放 IO 协程避免拖慢首帧，也不裸开线程
                 storeScope.launch {
-                    runCatching { RecurringScheduler.checkAndRun(store, accounts, recurring) }
+                    runCatching {
+                        RecurringScheduler.checkAndRun(db)
+                    }.onSuccess { if (it > 0) notifyChanged() }
+                        .onFailure { android.util.Log.e("Recurring", "周期记账未完成：${it.javaClass.simpleName}") }
                 }
             }
         }

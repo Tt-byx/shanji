@@ -5,6 +5,7 @@ import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import lombok.ToString;
 
 public class AuthDtos {
 
@@ -19,9 +20,11 @@ public class AuthDtos {
 
         @NotBlank
         @Size(min = 6, max = 64)
+        @ToString.Exclude
         private String password;
 
         private String channel = "account";
+        @ToString.Exclude
         private String code;   // 预留验证码字段
     }
 
@@ -29,6 +32,7 @@ public class AuthDtos {
     @NoArgsConstructor
     @AllArgsConstructor
     public static class AuthResponse {
+        @ToString.Exclude
         private String token;
         private long expiresAt;
         private String username;

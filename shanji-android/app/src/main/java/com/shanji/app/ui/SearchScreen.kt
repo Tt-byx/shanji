@@ -1,5 +1,9 @@
 package com.shanji.app.ui
 
+import com.shanji.app.data.Ledgers
+
+import com.shanji.app.data.MealHabits
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -177,7 +181,7 @@ fun SearchScreen(onBack: () -> Unit, onEdit: (String) -> Unit = {}) {
     // 注意它是个按钮而不是第二个输入框：两个搜索框用户永远不知道该往哪个里打字。
     val onAiUnderstand: () -> Unit = {
         val text = f.query.trim()
-        if (text.isNotEmpty() && !aiLoading) {
+        if (!Ledgers.offline && text.isNotEmpty() && !aiLoading) {
             aiLoading = true
             aiError = ""
             scope.launch {
@@ -225,13 +229,15 @@ fun SearchScreen(onBack: () -> Unit, onEdit: (String) -> Unit = {}) {
 
         // 操作行：AI 理解（把一句人话翻成下面的条件）+ 筛选入口（默认收起，标题里带生效条件数）
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            PillButton(
-                label = if (aiLoading) "理解中…" else "AI 理解",
-                enabled = f.query.isNotBlank() && !aiLoading,
-                loading = aiLoading,
-                onClick = onAiUnderstand
-            )
-            Spacer(Modifier.width(8.dp))
+            if (!Ledgers.offline) {
+                PillButton(
+                    label = if (aiLoading) "理解中…" else "AI 理解",
+                    enabled = f.query.isNotBlank() && !aiLoading,
+                    loading = aiLoading,
+                    onClick = onAiUnderstand
+                )
+                Spacer(Modifier.width(8.dp))
+            }
             PillButton(
                 label = filterPillLabel + filterPillSuffix,
                 selected = panelOpen,
@@ -403,7 +409,7 @@ private fun PillButton(
         else -> MaterialTheme.colorScheme.surfaceVariant
     }
     val fg = when {
-        selected -> Color.White
+        selected -> MaterialTheme.colorScheme.onPrimary
         enabled -> Primary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -422,7 +428,7 @@ private fun PillButton(
                 // 加载中用小转圈替代文字前缀：按钮宽度基本不变，不会把「筛选」挤走
                 CircularProgressIndicator(
                     Modifier.size(12.dp),
-                    color = if (selected) Color.White else Primary,
+                    color = if (selected) MaterialTheme.colorScheme.onPrimary else Primary,
                     strokeWidth = 1.5.dp
                 )
                 Spacer(Modifier.width(6.dp))
@@ -618,6 +624,7 @@ private class SearchFilters {
  */
 private fun filterTxs(txs: List<Tx>, f: SearchFilters): List<Tx> {
     val q = f.query.trim()
+    val habits = if (MealHabits.explicit(q) != null) MealHabits(txs) else null
     val qAmount = q.toDoubleOrNull()
     val minRaw = f.minAmount.trim().toDoubleOrNull()
     val maxRaw = f.maxAmount.trim().toDoubleOrNull()
@@ -640,7 +647,7 @@ private fun filterTxs(txs: List<Tx>, f: SearchFilters): List<Tx> {
             (minA == null || amount >= minA - AMOUNT_EPS) &&
             (maxA == null || amount <= maxA + AMOUNT_EPS) &&
             (q.isEmpty() ||
-                tx.merchant.contains(q, true) ||
+                habits?.matches(tx, q) == true || tx.merchant.contains(q, true) ||
                 tx.note.contains(q, true) ||
                 Categories.of(tx.category).label.contains(q, true) ||
                 (qAmount != null && abs(amount - qAmount) < 0.005))

@@ -1,5 +1,7 @@
 package com.shanji.app.ui
 
+import com.shanji.app.data.Ledgers
+
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -87,6 +89,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
 
@@ -249,6 +253,34 @@ fun BulkClassifyScreen(onBack: () -> Unit, onApplied: (Int) -> Unit) {
         noteMsg = null
         recs.clear()
         scope.launch {
+            if (Ledgers.offline) {
+                try {
+                    val suggestions = withContext(Dispatchers.Default) {
+                        chosen.mapNotNull { tx ->
+                            ensureActive()
+                            val hour = Instant.ofEpochMilli(tx.ts).atZone(ZoneId.systemDefault()).hour
+                            val learned = CategoryLearner.predict(appCtx, tx.merchant, tx.amount, hour, tx.accountId)
+                            // 只有「其他」才用商户关键词补全，避免覆盖已归类的历史账单。
+                            val category = learned ?: if (tx.category == "other" && tx.merchant.isNotBlank()) {
+                                com.shanji.app.data.LocalParser.parse("${tx.merchant} ${tx.amount}元")?.category
+                            } else null
+                            val key = category?.let(::normalizeCatKey)?.takeIf {
+                                it != "other" && it != tx.category && !Categories.isIncomeKey(it)
+                            } ?: return@mapNotNull null
+                            ClassifySuggestion(tx.id, tx.merchant, tx.amount, tx.category, key, aiSuggested = "")
+                        }
+                    }
+                    if (suggestions.isEmpty()) noteMsg = "按本机习惯和商户关键词，暂时没有需要调整的分类。"
+                    else recs.addAll(suggestions)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    errorMsg = "未能读取本机分类规则，请重试"
+                } finally {
+                    loading = false
+                }
+                return@launch
+            }
             // 本机规则摘要（与 /parse 同格式）：让 AI 优先遵循用户已经养成的习惯
             val rules = runCatching { CategoryLearner.aiRules(appCtx) }.getOrDefault(emptyList())
             val batches = chosen.chunked(MAX_BATCH)
@@ -380,7 +412,7 @@ fun BulkClassifyScreen(onBack: () -> Unit, onApplied: (Int) -> Unit) {
         // 留痕写库必须跨页面存活——与上面写学习规则的理由完全相同。
         // 只记有 AI 建议的条目（本页 recs 全部来自 AI 回复）；用户改过分类的也照记，
         // accepted 由 SuggestionStore 按 aiSuggested == finalValue 自动算出。
-        learnScope.launch {
+        if (!Ledgers.offline) learnScope.launch {
             keep.forEach { s ->
                 if (s.aiSuggested.isNotBlank()) {
                     SuggestionStore.record(
@@ -453,7 +485,7 @@ fun BulkClassifyScreen(onBack: () -> Unit, onApplied: (Int) -> Unit) {
         }
 
         // 全选都是非 other 分类时才提示：这时 AI 多半只会说"本来就是对的"，白花一次调用
-        if (!reviewing && pickedTxs.isNotEmpty() && pickedTxs.none { it.category == "other" }) {
+        if (!Ledgers.offline && !reviewing && pickedTxs.isNotEmpty() && pickedTxs.none { it.category == "other" }) {
             BulkHintCard("建议只勾选「其他」分类的账单，AI 效果最好", Amber)
         }
 
@@ -508,7 +540,8 @@ fun BulkClassifyScreen(onBack: () -> Unit, onApplied: (Int) -> Unit) {
                         Column {
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                "AI 会参考你本机已学到的分类规则给建议，逐条确认后才改。",
+                                if (Ledgers.offline) "参考本机的分类习惯和商户关键词，确认后才改。"
+                                else "AI 会参考你本机已学到的分类规则给建议，逐条确认后才改。",
                                 fontSize = 11.sp, color = MaterialTheme.colorScheme.outline,
                                 modifier = Modifier.padding(vertical = 8.dp)
                             )
@@ -541,7 +574,7 @@ fun BulkClassifyScreen(onBack: () -> Unit, onApplied: (Int) -> Unit) {
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Primary,
-                    contentColor = Color.White,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
                     // 默认 disabled 色在浅底上几乎看不出禁用，显式换成灰底灰字，别让用户以为按钮坏了
                     disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
                     disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -565,7 +598,7 @@ fun BulkClassifyScreen(onBack: () -> Unit, onApplied: (Int) -> Unit) {
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Primary,
-                    contentColor = Color.White,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
                     disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
                     disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                 ),
@@ -579,7 +612,7 @@ fun BulkClassifyScreen(onBack: () -> Unit, onApplied: (Int) -> Unit) {
                     Spacer(Modifier.width(8.dp))
                 }
                 Text(
-                    if (loading) "分析中…" else "让 AI 建议分类",
+                    if (loading) "分析中…" else if (Ledgers.offline) "查看本机分类建议" else "让 AI 建议分类",
                     fontSize = 16.sp, fontWeight = FontWeight.Medium
                 )
             }

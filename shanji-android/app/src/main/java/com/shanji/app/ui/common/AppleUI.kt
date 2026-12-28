@@ -1,6 +1,8 @@
 package com.shanji.app.ui.common
 
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.offset
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -67,6 +69,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -93,7 +96,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.sp
-import com.shanji.app.ui.theme.Primary
 import com.shanji.app.ui.theme.Red
 import kotlinx.coroutines.delay
 import kotlin.math.abs
@@ -196,10 +198,16 @@ fun IosRow(
     onClick: (() -> Unit)? = null
 ) {
     val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val press = androidx.compose.animation.core.animateFloatAsState(
+        if (pressed) 1f else 0f, tween(if (pressed) 70 else 150), label = "rowPress"
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
+            .graphicsLayer { scaleX = 1f - press.value * .016f; scaleY = scaleX }
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = .055f * press.value))
             .then(
                 if (onClick != null) Modifier.clickable(
                     interactionSource = interaction,
@@ -258,29 +266,23 @@ fun IosSegmented(
     modifier: Modifier = Modifier,
     onSelect: (Int) -> Unit
 ) {
-    Row(
-        modifier
-            .fillMaxWidth()
-            .height(32.dp)
-            .background(
-                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
-                RoundedCornerShape(9.dp)
-            )
-            .padding(2.dp),
-        verticalAlignment = Alignment.CenterVertically
+    if (options.isEmpty()) return
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        modifier.fillMaxWidth().height(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.065f))
+            .padding(2.dp)
     ) {
+        val unit = maxWidth / options.size
+        val x by androidx.compose.animation.core.animateDpAsState(
+            unit * selectedIndex.coerceIn(options.indices), tween(185), label = "segment")
+        Box(Modifier.offset(x = x).width(unit).fillMaxHeight()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp)))
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
         options.forEachIndexed { index, label ->
             val selected = index == selectedIndex
             Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxSize()
-                    .then(
-                        if (selected) Modifier.background(
-                            MaterialTheme.colorScheme.surface,
-                            RoundedCornerShape(7.dp)
-                        ) else Modifier
-                    )
+                Modifier.weight(1f).fillMaxSize().clip(RoundedCornerShape(8.dp))
                     .clickable(role = Role.RadioButton) { onSelect(index) },
                 contentAlignment = Alignment.Center
             ) {
@@ -294,13 +296,14 @@ fun IosSegmented(
             }
         }
     }
+    }
 }
 
 /** 文本按钮（Cancel / 清除等），不带任何解释性文案 */
 @Composable
 fun IosTextButton(
     text: String,
-    color: Color = Primary,
+    color: Color = MaterialTheme.colorScheme.primary,
     onClick: () -> Unit
 ) {
     Box(
@@ -328,7 +331,7 @@ fun IosFormSheet(
     leadingText: String = "取消",
     trailingText: String? = null,
     trailingEnabled: Boolean = true,
-    trailingColor: Color = Primary,
+    trailingColor: Color = MaterialTheme.colorScheme.primary,
     onTrailing: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
@@ -383,19 +386,11 @@ fun IosFormSheetOverlay(
     leadingText: String = "取消",
     trailingText: String? = null,
     trailingEnabled: Boolean = true,
-    trailingColor: Color = Primary,
+    trailingColor: Color = MaterialTheme.colorScheme.primary,
     onTrailing: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        val dialogWindowProvider = LocalView.current.parent as? DialogWindowProvider
-        SideEffect { dialogWindowProvider?.window?.setDimAmount(0f) }
+    FormWindow(onDismiss) {
         IosFormSheet(
             title = title,
             onDismiss = onDismiss,
@@ -409,6 +404,38 @@ fun IosFormSheetOverlay(
     }
 }
 
+@Composable
+internal fun FormWindow(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        val dialogWindowProvider = generateSequence(LocalView.current.parent) { it.parent }
+            .filterIsInstance<DialogWindowProvider>().firstOrNull()
+        val view = LocalView.current
+        val light = MaterialTheme.colorScheme.background.luminance() > .5f
+        // Compose applies the dialog system bar appearance on attach. Reapply after focus changes.
+        val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+        LaunchedEffect(view, light, focused) {
+            androidx.compose.runtime.withFrameNanos { }
+            dialogWindowProvider?.window?.let { window ->
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND or
+                    android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
+                window.setLayout(android.view.WindowManager.LayoutParams.MATCH_PARENT,
+                    android.view.WindowManager.LayoutParams.MATCH_PARENT)
+                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+                val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+                controller.isAppearanceLightStatusBars = light
+                controller.isAppearanceLightNavigationBars = light
+            }
+        }
+        content()
+    }
+}
+
 /** 模态顶栏：取消（左）/ 标题（中 17 Semibold）/ 保存（右 17 Semibold） */
 @Composable
 fun IosNavBar(
@@ -417,7 +444,7 @@ fun IosNavBar(
     leadingText: String = "取消",
     trailingText: String? = null,
     trailingEnabled: Boolean = true,
-    trailingColor: Color = Primary,
+    trailingColor: Color = MaterialTheme.colorScheme.primary,
     onTrailing: (() -> Unit)? = null
 ) {
     Box(
@@ -427,7 +454,7 @@ fun IosNavBar(
             .padding(horizontal = 16.dp)
     ) {
         Box(Modifier.align(Alignment.CenterStart)) {
-            IosTextButton(leadingText, onClick = onLeading, color = Primary)
+            IosTextButton(leadingText, onClick = onLeading, color = MaterialTheme.colorScheme.primary)
         }
         Text(
             title,
@@ -548,7 +575,7 @@ fun IosBackTitle(
             Icon(
                 Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = "返回",
-                tint = Primary,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(22.dp)
             )
         }
@@ -765,7 +792,7 @@ fun IosSearchField(
     }
 }
 
-/** 开关行（iOS 绿） */
+/** 开关行，与独立开关共用黑白配色 */
 @Composable
 fun IosSwitchRow(
     label: String,
@@ -778,19 +805,7 @@ fun IosSwitchRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            // iOS 语义：开=绿轨白钮，关=浅灰轨白钮（Material 默认关态是灰钮，对比度太低）
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = com.shanji.app.ui.theme.Green,
-                checkedBorderColor = Color.Transparent,
-                uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
-                uncheckedBorderColor = Color.Transparent
-            )
-        )
+        IosToggle(checked, onChange)
     }
 }
 
@@ -913,7 +928,7 @@ fun IosAlert(
                             .clickable(role = Role.Button, onClick = onDismiss),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(dismissText, fontSize = 17.sp, color = Primary)
+                        Text(dismissText, fontSize = 17.sp, color = MaterialTheme.colorScheme.primary)
                     }
                     Box(
                         Modifier.width(0.5.dp).fillMaxHeight()
@@ -928,7 +943,7 @@ fun IosAlert(
                             confirmText,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (destructive) Red else Primary
+                            color = if (destructive) Red else MaterialTheme.colorScheme.primary
                         )
                     }
                 }
@@ -951,7 +966,7 @@ fun IosProgressDialog(text: String) {
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 CircularProgressIndicator(
-                    color = Primary,
+                    color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(28.dp)
                 )
                 Spacer(Modifier.height(14.dp))
@@ -1011,7 +1026,7 @@ fun IosCheckmark(
     size: Dp = 22.dp
 ) {
     val mark = when {
-        checked -> Primary
+        checked -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
     }
     Box(
@@ -1046,7 +1061,7 @@ fun IosCheckmark(
     }
 }
 
-/** 独立开关（不带标签行）：语义色与 IosSwitchRow 完全一致，开=绿轨白钮 */
+/** 独立开关（不带标签行）：颜色随系统主题变化 */
 @Composable
 fun IosToggle(
     checked: Boolean,
@@ -1060,8 +1075,8 @@ fun IosToggle(
         enabled = enabled,
         modifier = modifier,
         colors = SwitchDefaults.colors(
-            checkedThumbColor = Color.White,
-            checkedTrackColor = com.shanji.app.ui.theme.Green,
+            checkedThumbColor = MaterialTheme.colorScheme.surface,
+            checkedTrackColor = MaterialTheme.colorScheme.onSurface,
             checkedBorderColor = Color.Transparent,
             uncheckedThumbColor = Color.White,
             uncheckedTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),

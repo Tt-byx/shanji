@@ -34,30 +34,29 @@ import androidx.compose.ui.unit.sp
  * ========================================================================== */
 
 // ---- 浅色语义色（保留旧常量名，调用点不用改）----
-val Primary = Color(0xFF007AFF)          // systemBlue
-val PrimaryDeep = Color(0xFF0066CC)      // 按下态
-val PrimarySoft = Color(0xFFE5F1FF)      // 蓝色浅底（仅浅色模式用）
-val Green = Color(0xFF34C759)            // systemGreen
-val Amber = Color(0xFFFF9500)            // systemOrange
-val Red = Color(0xFFFF3B30)              // systemRed
-val Text1 = Color(0xFF000000)            // label
-val Text2 = Color(0xFF8A8A8E)            // secondaryLabel（白底 3.4:1，仅用于辅助信息）
-val Bg = Color(0xFFF2F2F7)               // systemGroupedBackground
-val CardBg = Color(0xFFFFFFFF)           // secondarySystemGroupedBackground
-val BorderSubtle = Color(0xFFE5E5EA)     // separator（浅）
-val ChipGray = Color(0xFFE9E9EB)         // tertiarySystemFill
+val Primary: Color
+    @Composable get() = MaterialTheme.colorScheme.primary
+val PrimarySoft: Color
+    @Composable get() = MaterialTheme.colorScheme.primaryContainer
+val PrimaryDeep = Color(0xFF09090A)
+val Green = Color(0xFF387450)
+val Amber = Color(0xFFA76522)
+val Red = Color(0xFFC34444)
+val Text1 = Color(0xFF141415)
+val Text2 = Color(0xFF68686D)
+val Bg = Color(0xFFF5F5F6)
+val CardBg = Color.White
+val BorderSubtle = Color(0xFFE4E4E6)
+val ChipGray = Color(0xFFEAEAEC)
 
-/** 深色模式专用（Compose 里通过 MaterialTheme.colorScheme 取，不直接引用） */
-val PrimaryDark = Color(0xFF0A84FF)
-val RedDark = Color(0xFFFF453A)
-val GreenDark = Color(0xFF30D158)
-
-/** 深色模式标记：需要手绘浅色底的组件读它切材质 */
+val PrimaryDark = Color(0xFFF7F7F7)
+val RedDark = Color(0xFFFF7474)
+val GreenDark = Color(0xFF98BD8E)
 
 private val LightScheme = lightColorScheme(
-    primary = Primary,
+    primary = Color(0xFF19191B),
     onPrimary = Color.White,
-    primaryContainer = PrimarySoft,
+    primaryContainer = Color(0xFFEDEDEF),
     onPrimaryContainer = PrimaryDeep,
     secondary = Green,
     onSecondary = Color.White,
@@ -70,15 +69,17 @@ private val LightScheme = lightColorScheme(
     onSurfaceVariant = Text2,
     outline = BorderSubtle,
     outlineVariant = BorderSubtle,
+    inversePrimary = Color(0xFFF4F4F5),
+    inverseSurface = Color(0xFF28282B),
     error = Red,
     onError = Color.White
 )
 
 private val DarkScheme = darkColorScheme(
     primary = PrimaryDark,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF0A2540),
-    onPrimaryContainer = Color(0xFF9ECBFF),
+    onPrimary = Color(0xFF141414),
+    primaryContainer = Color(0xFF303033),
+    onPrimaryContainer = Color(0xFFEEEEEF),
     secondary = GreenDark,
     onSecondary = Color.Black,
     tertiary = Amber,
@@ -172,6 +173,14 @@ fun ShanJiTheme(content: @Composable () -> Unit) {
         ThemeMode.DARK -> true
         ThemeMode.LIGHT -> false
         else -> isSystemInDarkTheme()
+    }
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.SideEffect {
+        (context as? android.app.Activity)?.window?.let { window ->
+            val controller = androidx.core.view.WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !dark
+            controller.isAppearanceLightNavigationBars = !dark
+        }
     }
     MaterialTheme(
             colorScheme = if (dark) DarkScheme else LightScheme,

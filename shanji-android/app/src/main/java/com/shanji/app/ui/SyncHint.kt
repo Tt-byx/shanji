@@ -1,5 +1,7 @@
 package com.shanji.app.ui
 
+import com.shanji.app.data.Ledgers
+
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -35,6 +37,7 @@ enum class PendingSyncKind(val noun: String) {
  */
 @Composable
 fun PendingSyncHint(kind: PendingSyncKind, modifier: Modifier = Modifier) {
+    if (Ledgers.offline) return
     val ctx = LocalContext.current
     // 读两个版本号：数据行变化（AppStore.version）与同步水位变化（SyncManager.revision）都要重算
     val dataVersion = AppStore.version.value

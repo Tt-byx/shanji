@@ -76,6 +76,16 @@ object ChatStore {
         return c
     }
 
+    suspend fun openBlank(context: Context): ConversationEntity {
+        val db = db(context)
+        val latest = db.conversationDao().latest()
+        if (latest != null && latest.title == "新对话" && latest.summary.isEmpty() &&
+            db.chatMessageDao().count(latest.id) == 0) return latest
+        return newConversation(context)
+    }
+
+    fun history(context: Context, term: String) = db(context).conversationDao().history(term)
+
     suspend fun list(context: Context): List<ConversationEntity> =
         db(context).conversationDao().list()
 
@@ -97,7 +107,7 @@ object ChatStore {
         val dao = db(context).conversationDao()
         val c = dao.get(convId) ?: return
         if (c.title == "新对话") {
-            dao.rename(convId, firstUserMsg.take(12), System.currentTimeMillis())
+            dao.rename(convId, firstUserMsg.take(20), System.currentTimeMillis())
         }
     }
 
@@ -205,13 +215,7 @@ object ChatStore {
                 val oldSummary = db(app).conversationDao().get(conversationId)?.summary ?: ""
                 compress(app, conversationId, all, oldSummary)
             } catch (e: Exception) {
-                // v1.39：失败不再**静默吞掉**——只记异常类型与消息长度（异常消息里可能带请求/响应
-                // 片段，会间接露出用户正文，所以不打 e.message）；压缩失败也不影响聊天，下一轮再试。
-                android.util.Log.w(
-                    "SHANJI",
-                    "compress fail conv=${conversationId.take(6)} type=${e.javaClass.simpleName} " +
-                        "msgLen=${e.message?.length ?: 0}"
-                )
+                android.util.Log.w("SHANJI", "压缩会话失败：${e.javaClass.simpleName}")
             } finally {
                 // v1.39：防抖时刻改到 finally 写。原来只在成功路径写 → 一次失败之后**每条新消息**
                 // 都会重新发起一次同样的压缩（必然再失败），白烧 AI 调用。

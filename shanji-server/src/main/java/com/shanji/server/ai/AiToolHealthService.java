@@ -148,8 +148,7 @@ public class AiToolHealthService {
             && calls >= MIN_CALLS && ratePct >= MIN_RATE) {
             state.setTripCount(0);
             stateRepo.save(state);
-            log.info("mcp tool backoff reset after healthy window user={} tool={} calls={} rate={}",
-                userId, toolName, calls, ratePct);
+            log.debug("MCP tool backoff reset after healthy window");
         }
 
         return new ToolHealth(toolName, calls, ok, calls - ok, ratePct,
@@ -193,8 +192,7 @@ public class AiToolHealthService {
         // 与手动恢复一致：统计窗口从恢复时刻重新开始，旧窗口的失败样本不再参与下一次判定
         state.setResetAt(now);
         stateRepo.save(state);
-        log.info("mcp tool auto-restored user={} tool={} tripCount={} trippedAt={} dueAt={} lateMs={}",
-            state.getUserId(), state.getToolName(), count, oldTrippedAt, dueAt, now - dueAt);
+        log.debug("MCP tool auto-restored");
         return true;
     }
 
@@ -218,8 +216,7 @@ public class AiToolHealthService {
         // resetAt 保持原值：窗口起点只能由恢复动作推进，不能被熔断动作本身改写
         stateRepo.save(state);
         long cooldown = cooldownMs(nextCount);
-        log.info("mcp tool tripped user={} tool={} tripCount={} cooldownMs={} calls={} error={} rate={}",
-            userId, toolName, nextCount, cooldown, h.calls(), h.error(), h.rate());
+        log.debug("MCP tool tripped");
         return new ToolHealth(h.name(), h.calls(), h.ok(), h.error(), h.rate(),
             true, h.resetAt(), h.lastAt(), nextCount, now, now + cooldown, false, reason);
     }
@@ -234,7 +231,7 @@ public class AiToolHealthService {
         state.setTripCount(0);
         state.setResetAt(System.currentTimeMillis());
         stateRepo.save(state);
-        log.info("mcp tool health reset user={} tool={}", userId, toolName);
+        log.debug("MCP tool health reset");
     }
 
     // ------------------------------------------------------------- App 面板

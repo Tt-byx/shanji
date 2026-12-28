@@ -1,11 +1,20 @@
 package com.shanji.app.ui
 
+import com.shanji.app.data.Ledgers
+
+import com.shanji.app.data.FrequentItem
+import com.shanji.app.data.FrequentItems
+import com.shanji.app.data.MealHabits
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.TextButton
+import com.shanji.app.data.duration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,6 +73,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Backspace
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
@@ -111,7 +123,6 @@ import com.shanji.app.ui.common.IosWheel
 import com.shanji.app.ui.common.bringIntoViewOnFocus
 import com.shanji.app.ui.common.PillChip
 import com.shanji.app.ui.theme.ChipGray
-import com.shanji.app.ui.theme.Primary
 import com.shanji.app.ui.theme.Red
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -147,8 +158,14 @@ fun RecordSheet(
      * D2（v1.30）：这条预填来自哪次 tool_call（add_tx）。
      * 保存 → 审计行 accepted；直接关掉 → rejected。不传则纯手动记账，不碰审计。
      */
-    auditCallId: String = ""
+    auditCallId: String = "",
+    onRecorded: (Tx) -> Unit = {}
 ) {
+    val quickEntry = editing == null && source == "manual" && presetFromTx == null &&
+        presetAmount == null && presetMerchant.isBlank() && aiSource == null && auditCallId.isBlank()
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val scroll = rememberScrollState()
+    var lastSaved by remember { mutableStateOf<UndoEntry?>(null) }
     val store = AppStore.store
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
@@ -157,7 +174,7 @@ fun RecordSheet(
     val merchantFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     androidx.compose.runtime.LaunchedEffect(Unit) {
-        if (editing == null) {
+        if (editing == null && (!quickEntry || initialType == "transfer")) {
             kotlinx.coroutines.delay(350) // 等弹层入场动画，避免焦点被动画打断
             runCatching { amountFocus.requestFocus() }
         }
@@ -191,7 +208,7 @@ fun RecordSheet(
         ?: when {
             hasAiPreset -> "other"
             startType == "income" -> "in_salary"
-            else -> "dining"
+            else -> Ledgers.category(ctx)
         }
 
     var type by remember { mutableStateOf(startType) }
@@ -250,6 +267,11 @@ fun RecordSheet(
 
     // 档零#7：手工记账也走规则预测（见下方 LaunchedEffect），这里只声明交互状态
 
+    val habits = remember(AppStore.version.value) { MealHabits(store.txs) }
+    val mealGuess = if (type == "expense" && category == "dining" &&
+        merchant.isNotBlank() && note.length <= 92) habits.predict(merchant, note, dateTime.hour) else null
+    var mealChoice by remember(mealGuess, merchant, dateTime.hour) { mutableStateOf<String?>(null) }
+    val meal = mealGuess?.let { mealChoice ?: it }
     var showTimePicker by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     // 保存进行中闸门：写库是异步的，弹层在回调前不关，连点两下会落成两笔一模一样的账
@@ -261,7 +283,7 @@ fun RecordSheet(
     var catTouched by remember { mutableStateOf(editing != null || presetFromTx != null) }
     val accountList = com.shanji.app.data.AppStore.accounts.list
     // 档零#7：记住上次账户——新开一笔沿用最近一次用过的账户（仍需在列表里才生效）
-    val prefs = ctx.getSharedPreferences("shanji_flags", android.content.Context.MODE_PRIVATE)
+    val prefs = ctx.getSharedPreferences(com.shanji.app.data.Ledgers.key(ctx, "shanji_flags"), android.content.Context.MODE_PRIVATE)
     var accountId by remember {
         mutableStateOf(
             editing?.accountId
@@ -346,10 +368,42 @@ fun RecordSheet(
         catConfirmed = true
     }
 
-    /** 一句话记账：文本 → AI 解析 → 回填下方字段（语音识别出的句子也走这里） */
+    // 商店版直接用本机规则，个人版在联网分析失败时也可走这条路径。
+    fun fillFromLocal(text: String, aiFailure: String? = null) {
+        val local = com.shanji.app.data.LocalParser.parse(text)
+        if (local == null) {
+            nlError = aiFailure ?: "请写上数字金额，例如「午餐 18 元」"
+            return
+        }
+        amountText = fmtInput(local.amount)
+        resolveAiDateTime(local.date?.toString().orEmpty(), local.time?.toString().orEmpty(), dateTime)
+            ?.let { dateTime = it }
+        merchant = local.merchant
+        type = local.type
+        val learned = if (type == "expense") {
+            com.shanji.app.data.CategoryLearner.predict(ctx, merchant, local.amount, dateTime.hour, accountId)
+        } else null
+        category = alignCategoryToType(type, learned ?: local.category)
+        // 不用规则推断反过来训练自身，也不将本机解析计入 AI 采纳。
+        catConfirmed = false
+        aiSuggestedCategory = null
+        aiSuggestedTypeState = null
+        nlError = if (Ledgers.offline) null else "AI 不可用，已用本地规则填入，请核对金额和分类"
+        if (Ledgers.offline) {
+            nlText = ""
+            focusManager.clearFocus()
+            scope.launch { scroll.animateScrollTo(0) }
+        }
+    }
+
+    /** 一句话记账只回填字段，保存前可继续修改。 */
     fun doParse(raw: String) {
         val text = raw.trim()
         if (text.isEmpty() || nlParsing) return
+        if (Ledgers.offline) {
+            fillFromLocal(text)
+            return
+        }
         nlParsing = true; nlError = null
         scope.launch {
             // 已学到的规则一起发给 AI：商户+金额+时段 → 分类，越用越准
@@ -388,58 +442,14 @@ fun RecordSheet(
                     nlText = ""; nlParsing = false
                 }
                 .onFailure { e ->
-                    // T-5：AI 不可用（断网/额度超限/超时）时用本地规则兜底，至少把金额、类型、分类填上，
-                    // 别让用户对着"没听懂"再手打一遍。LocalParser 连金额都解析不出才真的认输。
-                    val local = com.shanji.app.data.LocalParser.parse(text)
-                    if (local != null) {
-                        amountText = fmtInput(local.amount)
-                        // 没提时间时 date/time 都是 null → resolveAiDateTime 返回 null，用户原来的时间原样保留
-                        val aiTime = resolveAiDateTime(
-                            local.date?.toString() ?: "", local.time?.toString() ?: "", dateTime
-                        )
-                        if (aiTime != null) dateTime = aiTime
-                        if (local.merchant.isNotBlank()) merchant = local.merchant
-                        type = local.type
-                        category = com.shanji.app.data.alignCategoryToType(local.type, local.category)
-                        // 本地规则只是兜底：不写进学习库，避免"猜错一次→永久记住"
-                        catConfirmed = false
-                        nlError = "AI 不可用，已用本地规则填入，请核对金额和分类"
-                    } else {
-                        nlError = e.message ?: "没听懂这句话，换个说法试试"
-                    }
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    fillFromLocal(text, e.message)
                     nlParsing = false
                 }
         }
     }
 
-    // ===== 语音记账：系统 SpeechRecognizer（免费）→ 识别文本 → doParse =====
-    var voiceListening by remember { mutableStateOf(false) }
-    var voiceProcessing by remember { mutableStateOf(false) }   // 已停收音、等识别结果（H5）
-    var micGranted by remember {
-        mutableStateOf(
-            androidx.core.content.ContextCompat.checkSelfPermission(
-                ctx, android.Manifest.permission.RECORD_AUDIO
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        )
-    }
-    val voice = remember { VoiceInput(ctx) }
-    // 每次重组重挂回调：doParse 捕获的都是当前 remember 的状态 holder，不会过期
-    voice.onStateChange = { voiceListening = it }
-    voice.onProcessingChange = { voiceProcessing = it }
-    voice.onFail = { msg -> voiceListening = false; voiceProcessing = false; nlError = msg }
-    voice.onResult = { text ->
-        voiceListening = false
-        voiceProcessing = false
-        nlText = text
-        doParse(text)
-    }
-    DisposableEffect(voice) { onDispose { voice.destroy() } }
-    val micPerm = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        micGranted = granted
-        if (granted) voice.start() else nlError = "需要麦克风权限才能语音记账"
-    }
+    var voiceBusy by remember { mutableStateOf(false) }
 
     /** D2：把「用户到底记没记」回写到审计行（失败静默，审计不能拦记账） */
     fun settleAudit(accepted: Boolean) {
@@ -455,22 +465,24 @@ fun RecordSheet(
     }
 
     /** 保存（新增 / 编辑共用；校验 → 写库 → 学习 → 撤销快照） */
-    fun saveTx() {
+    fun saveTx(again: Boolean = false) {
+        if (saving) return
         val amount = parseInputMoney(amountText)
         // A9：手续费只在转账里有意义——从转账改回支出时，旧输入不能漏进库；
         // 输入允许出现第三位小数，这里先收口到分（newTx 也会 round，editing.copy 不会）
         val fee = if (type == "transfer") round2(parseInputMoney(feeText) ?: 0.0) else 0.0
         // 校验顺序固定：金额 → 商户 → 转入账户空 → 转入=转出
         when {
-            amount == null || amount <= 0 -> error = "请填写正确的金额"
-            type != "transfer" && merchant.isBlank() -> error = "请填写商户或事项"
+            amount == null || !amount.isFinite() || amount <= 0 || round2(amount) != amount -> error = "请输入大于零且最多两位小数的金额"
+            type != "transfer" && merchant.isBlank() && !quickEntry -> error = "请填写商户或事项"
             // A13：转入账户为空必须拦。Ledger 只按 accountId 扣钱、没有入账端，
             // 空值一路放行就是"钱凭空消失"（原来只校验了转出==转入）
             type == "transfer" && toAccountId.isBlank() -> error = "请选择转入账户"
             type == "transfer" && accountId == toAccountId -> error = "转出和转入账户不能相同"
             else -> {
                 val ts = dateTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-                val finalMerchant = if (type == "transfer") "转账" else merchant
+                val finalMerchant = if (type == "transfer") "转账"
+                    else merchant.ifBlank { Categories.of(alignCategoryToType(type, category)).label }
                 // A19：分类与类型对齐后再入库/学习（收入必须 in_*，否则统计里会冒出支出分类）
                 val finalCat = if (type == "transfer") "other" else alignCategoryToType(type, category)
                 // 超支提醒：计算记账前的已花额（用保存前的账面算，越线判断才准）
@@ -480,9 +492,14 @@ fun RecordSheet(
                 val addAmt = if (type == "expense") amount else 0.0
                 // 档零#7：记住本次账户，下次新开一笔默认带出
                 prefs.edit().putString("last_account_id", accountId).apply()
+                // Editing an older expense must not add an inferred tag without a selection.
+                val finalNote = if (meal == null || editing != null && mealChoice == null) note
+                    else (note.trim() + " " + if (meal == MealHabits.SKIP) meal else "#$meal").trim()
                 val txToSave = if (editing == null) {
                     newTx(
-                        type, amount, finalMerchant, finalCat, note, ts, source,
+                        type, amount, finalMerchant, finalCat,
+                        finalNote,
+                        ts, source,
                         accountId = accountId,
                         toAccountId = if (type == "transfer") toAccountId else "",
                         fee = fee
@@ -490,7 +507,7 @@ fun RecordSheet(
                 } else {
                     editing.copy(
                         type = type, amount = amount, merchant = finalMerchant,
-                        category = finalCat, note = note, ts = ts,
+                        category = finalCat, note = finalNote, ts = ts,
                         accountId = accountId,
                         toAccountId = if (type == "transfer") toAccountId else "",
                         fee = fee
@@ -506,7 +523,7 @@ fun RecordSheet(
                     // 学习：记住这次的 商户+金额区间+时段+账户 → 分类（下次自动带出）。
                     // A-01：分类只是兜底 other（截图没识别出、用户也没点选）时不写规则库，
                     // 否则这条脏规则会永久压掉下次 AI 的正确判断。
-                    if (type != "transfer" && catConfirmed) {
+                    if (type != "transfer" && catConfirmed && merchant.isNotBlank()) {
                         com.shanji.app.data.CategoryLearner.learn(
                             ctx, finalMerchant, finalCat,
                             amount = amount, hour = dateTime.hour, accountId = accountId
@@ -533,7 +550,7 @@ fun RecordSheet(
                     }
                     // 刚越过预算 → Toast 提醒
                     val totalBudget = com.shanji.app.data.AppStore.budgets.total()
-                    if (addAmt > 0) {
+                    if (addAmt > 0 && ym == java.time.YearMonth.now()) {
                         val catBudget = com.shanji.app.data.AppStore.budgets.ofCategory(finalCat)
                         if (com.shanji.app.data.BudgetCalc.justCrossed(oldCat, oldCat + addAmt, catBudget)) {
                             android.widget.Toast.makeText(
@@ -546,8 +563,9 @@ fun RecordSheet(
                             ).show()
                         }
                     }
+                    onRecorded(savedTx)
                     settleAudit(accepted = true)
-                    onDismiss()
+                    if (!again) onDismiss()
                     // 档零#3：保存后必须有反馈 + 可撤销（落盘 5 分钟）。
                     val label = if (editing == null) "已记 ¥${fmtAmount(amount)} · ${finalMerchant}"
                     else "已保存修改 · ${finalMerchant}"
@@ -561,6 +579,24 @@ fun RecordSheet(
                         toolCallId = auditCallId
                     )
                     UndoStore.put(ctx, entry)
+                    if (again) {
+                        if (dateTime.toLocalDate() == LocalDate.now()) dateTime = LocalDateTime.now()
+                        lastSaved = entry
+                        amountText = ""
+                        merchant = ""
+                        note = ""
+                        feeText = ""
+                        nlText = ""
+                        nlError = null
+                        aiSuggestedCategory = null
+                        aiSuggestedTypeState = null
+                        error = null
+                        showTimePicker = false
+                        saving = false
+                        focusManager.clearFocus()
+                        scope.launch { scroll.scrollTo(0) }
+                        return
+                    }
                     AppSnack.show(
                         ctx, label, actionLabel = "撤销",
                         onAction = { replayUndo(ctx, store, entry) }
@@ -571,7 +607,7 @@ fun RecordSheet(
                     if (ok) afterSaved(txToSave)
                     else {
                         // 锁定月被拦：弹层还开着，闸门必须放开，否则「保存」永久变灰
-                        error = "该月已结账，这笔账单没有保存"
+                        error = "未能保存，请检查月结状态或稍后重试"
                         saving = false
                     }
                 }
@@ -591,19 +627,31 @@ fun RecordSheet(
             onDismiss()
         },
         trailingText = if (saving) "保存中…" else "保存",
-        trailingEnabled = !saving && parseInputMoney(amountText)?.let { it > 0 } == true,
+        trailingEnabled = !saving && !voiceBusy && !nlParsing && parseInputMoney(amountText)?.let { it > 0 } == true,
         onTrailing = { if (!saving) saveTx() }
     ) {
         Column(
             Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .verticalScroll(scroll)
         ) {
             /* 金额 —— 表单唯一的主角，其余元素全部退到灰阶 */
             Column(
-                Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 4.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(22.dp))
+                    .padding(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                IosSegmented(
+                    options = listOf("支出", "收入", "转账"),
+                    selectedIndex = when (type) {
+                        "income" -> 1
+                        "transfer" -> 2
+                        else -> 0
+                    },
+                    modifier = Modifier.padding(bottom = 12.dp).width(300.dp)
+                ) { idx -> switchType(listOf("expense", "income", "transfer")[idx]) }
                 val currencyGray = MaterialTheme.colorScheme.onSurfaceVariant
                 val currencyVisual = remember(currencyGray) {
                     androidx.compose.ui.text.input.VisualTransformation { text ->
@@ -632,59 +680,62 @@ fun RecordSheet(
                         )
                     }
                 }
-                BasicTextField(
-                    value = amountText,
-                    onValueChange = { v ->
-                        // 只收数字与一个小数点：原来 `1.2.3` 能一路输入，解析失败后保存按钮
-                        // 只是静默变灰，用户不知道自己做错了什么
-                        val filtered = v.filter { it.isDigit() || it == '.' }.take(12)
-                        val first = filtered.indexOf('.')
-                        amountText = if (first < 0) filtered
-                        else filtered.substring(0, first + 1) +
-                            filtered.substring(first + 1).replace(".", "")
-                    },
-                    textStyle = TextStyle(
-                        fontSize = 52.sp,
-                        lineHeight = 56.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onSurface
-                    ),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next
-                    ),
-                    keyboardActions = KeyboardActions(onNext = { merchantFocus.requestFocus() }),
-                    singleLine = true,
-                    visualTransformation = currencyVisual,
-                    modifier = Modifier.width(300.dp).focusRequester(amountFocus).bringIntoViewOnFocus(),
-                    decorationBox = { inner ->
-                        Box(contentAlignment = Alignment.Center) {
-                            if (amountText.isEmpty()) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        "¥", fontSize = 28.sp, fontWeight = FontWeight.Medium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        "0.00", fontSize = 52.sp, fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.22f)
-                                    )
-                                }
+                Box(Modifier.fillMaxWidth().heightIn(min = 68.dp), contentAlignment = Alignment.Center) {
+                    BasicTextField(
+                        value = amountText,
+                        onValueChange = { v ->
+                            if (validAmountInput(v)) {
+                                amountText = v
+                                error = null
                             }
-                            inner()
+                        },
+                        textStyle = TextStyle(
+                            fontSize = when { amountText.length > 8 -> 24.sp; amountText.length > 5 -> 34.sp; else -> 46.sp },
+                            lineHeight = 56.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next
+                        ),
+                        keyboardActions = KeyboardActions(onNext = { merchantFocus.requestFocus() }),
+                        singleLine = true,
+                        visualTransformation = currencyVisual,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 40.dp).focusRequester(amountFocus).bringIntoViewOnFocus(),
+                        decorationBox = { inner ->
+                            Box(contentAlignment = Alignment.Center) {
+                                if (amountText.isEmpty()) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            "¥", fontSize = 28.sp, fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            "0.00", fontSize = 52.sp, fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f)
+                                        )
+                                    }
+                                }
+                                inner()
+                            }
+                        }
+                    )
+                    if (amountText.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                amountText = ""
+                                error = null
+                                if (!quickEntry || type == "transfer") amountFocus.requestFocus()
+                            },
+                            modifier = Modifier.align(Alignment.CenterEnd)
+                        ) {
+                            Icon(Icons.Filled.Close, "清空金额", tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp))
                         }
                     }
-                )
-                IosSegmented(
-                    options = listOf("支出", "收入", "转账"),
-                    selectedIndex = when (type) {
-                        "income" -> 1
-                        "transfer" -> 2
-                        else -> 0
-                    },
-                    modifier = Modifier.padding(top = 16.dp).width(300.dp)
-                ) { idx -> switchType(listOf("expense", "income", "transfer")[idx]) }
+                }
             }
 
             // 校验错误紧贴金额区：原来渲染在「备注/智能记账/删除」之后的最底部，
@@ -701,17 +752,30 @@ fun RecordSheet(
             if (type == "expense") {
                 val hintYm = java.time.YearMonth.of(dateTime.year, dateTime.monthValue)
                 // 编辑已有账单时，原金额已在"已花"里，先剔掉再算，否则会重复扣一次
-                val baseline = store.txs.filter { it.id != editing?.id }
+                val baseline = remember(AppStore.version.value, editing?.id) {
+                    store.txs.filter { it.id != editing?.id }
+                }
+                val currentMonth = hintYm == java.time.YearMonth.now()
+                val snapshot = androidx.compose.runtime.key(hintYm, category) {
+                    produceState<Pair<Double, Double>?>(initialValue = null) {
+                        if (hintYm < java.time.YearMonth.now()) {
+                            val cat = category
+                            value = AppStore.budgets.amountAt(hintYm, "total", "") to
+                                AppStore.budgets.amountAt(hintYm, "category", cat)
+                        }
+                    }.value
+                }
                 // v1.33：只在支出跑道分支查未同步笔数——收入/转账没有预算跑道，查了是白跑 IO。
                 // produceState 跟随弹层组合生命周期，关闭即取消；查询失败按 0，不影响下面的预算计算。
                 val unsynced by produceState(initialValue = 0) {
-                    value = SyncManager.pendingDirty(ctx)
+                    if (!Ledgers.offline) value = SyncManager.pendingDirty(ctx)
                 }
                 BudgetRunway(
-                    totalBudget = AppStore.budgets.total(),
+                    monthLabel = if (currentMonth) "本月" else "${hintYm.monthValue}月",
+                    totalBudget = if (currentMonth) AppStore.budgets.total() else snapshot?.first ?: 0.0,
                     totalSpent = com.shanji.app.data.BudgetCalc.spentTotal(baseline, hintYm),
                     catLabel = Categories.of(category).label,
-                    catBudget = AppStore.budgets.ofCategory(category),
+                    catBudget = if (currentMonth) AppStore.budgets.ofCategory(category) else snapshot?.second ?: 0.0,
                     catSpent = com.shanji.app.data.BudgetCalc.spentOf(baseline, hintYm, category),
                     amount = parseInputMoney(amountText) ?: 0.0,
                     unsynced = unsynced
@@ -740,7 +804,7 @@ fun RecordSheet(
                                 Box {
                                     if (merchant.isEmpty()) {
                                         Text(
-                                            "商户 / 事项", fontSize = 17.sp,
+                                            if (quickEntry) "商户选填，默认用${Categories.of(category).label}" else "商户 / 事项", fontSize = 17.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
                                         )
                                     }
@@ -752,18 +816,100 @@ fun RecordSheet(
                 }
             }
 
+            if (quickEntry && type != "transfer" && !saving && !nlParsing && !voiceBusy) {
+                val version = AppStore.version.value
+                val ranked = androidx.compose.runtime.key(version, type, dateTime) {
+                    produceState<List<FrequentItem>>(emptyList()) {
+                        val history = store.txs.toList()
+                        val direction = type
+                        val at = dateTime
+                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                            FrequentItems.rank(history, direction, at)
+                        }
+                    }.value
+                }
+                val choices = remember(ranked, merchant, catTouched, category) {
+                    FrequentItems.suggest(ranked, merchant, category.takeIf { catTouched })
+                }
+                if (choices.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("常用", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        choices.forEach { item ->
+                            PillChip(item.name, selected = false) {
+                                merchant = item.name
+                                if (!catTouched) {
+                                    category = item.category
+                                    catConfirmed = true
+                                }
+                                focusManager.clearFocus()
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (type == "expense" && editing == null) {
+                val price = parseInputMoney(amountText) ?: 0.0
+                val past = remember(AppStore.version.value, merchant, category, dateTime) {
+                    if (merchant.isBlank()) null else com.shanji.app.data.previousPrice(store.txs, merchant, category,
+                        dateTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli())
+                }
+                val pay = LocalPersonal.current?.book?.pay
+                val labor = if (pay != null && price > 0) pay.duration(price) else null
+                if (past != null || labor != null || source == "share") {
+                    var examining by remember { mutableStateOf(false) }
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(listOfNotNull(past?.let { "上次实付 ¥" + fmtAmount(it) }, labor).joinToString("  ·  "),
+                            Modifier.weight(1f), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (source == "share") TextButton({ examining = true }) { Text("买前分析") }
+                    }
+                    if (examining) ShoppingSheet(store.txs, { examining = false }, merchant, price)
+                }
+                if (category == "shopping" && merchant.trim().length >= 2) ShoppingReminder(store.txs, merchant, price)
+            }
+            if (meal != null) MealChoice(meal, mealChoice == null, editing != null) { mealChoice = it }
+
             /* 分类 */
             if (type != "transfer") {
-                IosSectionHeader("分类")
+                Spacer(Modifier.height(10.dp))
                 IosCategoryGrid(
                     categories = Categories.forType(type),
                     selectedKey = category,
-                    onSelect = { key -> category = key; catTouched = true; catConfirmed = true }
+                    onSelect = { key ->
+                        category = key; catTouched = true; catConfirmed = true
+                        if (quickEntry) focusManager.clearFocus()
+                    }
                 )
             }
 
+            Spacer(Modifier.height(10.dp))
+            if (quickEntry && type != "transfer") {
+                QuickPad(
+                    enabled = !saving && !nlParsing && !voiceBusy,
+                    canSave = (parseInputMoney(amountText) ?: 0.0) > 0,
+                    onKey = { key ->
+                        focusManager.clearFocus()
+                        amountText = applyAmountKey(amountText, key)
+                        error = null
+                    },
+                    onSave = { again -> saveTx(again) }
+                )
+                lastSaved?.let { entry ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(entry.label, modifier = Modifier.weight(1f), fontSize = 13.sp)
+                        IosTextButton("撤销") {
+                            lastSaved = null
+                            replayUndo(ctx, store, entry)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
             /* 日期与时间：内联滚轮，不再叠一层 sheet */
-            IosSectionHeader("日期与时间")
             IosGroup {
                 IosRow(
                     title = "时间",
@@ -778,7 +924,7 @@ fun RecordSheet(
             }
 
             /* 账户 */
-            IosSectionHeader("账户")
+            Spacer(Modifier.height(8.dp))
             IosGroup {
                 if (type == "transfer") {
                     AccountRow("转出账户", accountList, accountId) { accountId = it }
@@ -863,7 +1009,7 @@ fun RecordSheet(
 
             /* 智能记账：一句话 → 回填字段（新增时才有意义） */
             if (editing == null) {
-                IosSectionHeader("智能记账")
+                IosSectionHeader(if (Ledgers.offline) "本机解析" else "智能记账")
                 IosGroup {
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -873,7 +1019,7 @@ fun RecordSheet(
                         androidx.compose.material3.Icon(
                             androidx.compose.material.icons.Icons.Filled.AutoAwesome,
                             contentDescription = null,
-                            tint = Primary,
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(10.dp))
@@ -881,7 +1027,7 @@ fun RecordSheet(
                             value = nlText,
                             onValueChange = { nlText = it.take(100); nlError = null },
                             singleLine = true,
-                            enabled = !nlParsing,
+                            enabled = !nlParsing && !voiceBusy,
                             textStyle = TextStyle(
                                 fontSize = 17.sp, color = MaterialTheme.colorScheme.onSurface
                             ),
@@ -890,7 +1036,7 @@ fun RecordSheet(
                                 Box {
                                     if (nlText.isEmpty()) {
                                         Text(
-                                            "一句话记账", fontSize = 17.sp,
+                                            if (Ledgers.offline) "一句话记账，如午餐 18 元" else "一句话记账", fontSize = 17.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
                                         )
                                     }
@@ -902,32 +1048,22 @@ fun RecordSheet(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp,
-                                color = Primary
+                                color = MaterialTheme.colorScheme.primary
                             )
-                        } else if (nlText.isNotBlank()) {
+                        } else if (nlText.isNotBlank() && !voiceBusy) {
                             IconButton(onClick = { doParse(nlText) }) {
                                 androidx.compose.material3.Icon(
                                     Icons.AutoMirrored.Filled.Send, "解析",
-                                    tint = Primary, modifier = Modifier.size(20.dp)
+                                    tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
-                        IconButton(
-                            onClick = {
-                                if (voiceProcessing) return@IconButton
-                                if (voiceListening) voice.stop()
-                                else if (micGranted) voice.start()
-                                else micPerm.launch(android.Manifest.permission.RECORD_AUDIO)
-                            },
-                            enabled = !nlParsing
-                        ) {
-                            androidx.compose.material3.Icon(
-                                if (voiceListening) Icons.Filled.Mic else Icons.Filled.MicOff,
-                                contentDescription = if (voiceListening) "停止录音" else "语音记账",
-                                tint = if (voiceListening) Red else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                        if (!Ledgers.offline) VoiceButton(
+                            enabled = !nlParsing,
+                            onBusy = { voiceBusy = it },
+                            onError = { nlError = it },
+                            onResult = { nlText = it; doParse(it) }
+                        )
                     }
                 }
                 nlError?.let {
@@ -961,7 +1097,7 @@ fun RecordSheet(
                     Modifier.fillMaxWidth().heightIn(min = 44.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    IosTextButton("复制上一笔", color = Primary) { copyLastTx() }
+                    IosTextButton("复制上一笔", color = MaterialTheme.colorScheme.primary) { copyLastTx() }
                 }
             }
 
@@ -1013,6 +1149,7 @@ fun RecordSheet(
  */
 @Composable
 private fun BudgetRunway(
+    monthLabel: String,
     totalBudget: Double,
     totalSpent: Double,
     catLabel: String,
@@ -1024,7 +1161,7 @@ private fun BudgetRunway(
 ) {
     if (totalBudget <= 0 && catBudget <= 0) return
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp)) {
-        if (totalBudget > 0) BudgetRunwayLine("本月总预算", totalBudget - totalSpent, amount)
+        if (totalBudget > 0) BudgetRunwayLine("${monthLabel}总预算", totalBudget - totalSpent, amount)
         if (catBudget > 0) BudgetRunwayLine("${catLabel}预算", catBudget - catSpent, amount)
         // 只加提示、不拦保存、不改金额：数字口径的知情权交给用户，决定权仍在他手里
         if (unsynced > 0) {
@@ -1041,6 +1178,7 @@ private fun BudgetRunway(
 private fun BudgetRunwayLine(label: String, before: Double, amount: Double) {
     val after = before - amount
     val text = when {
+        amount <= 0 && before < 0 -> "${label}已超支 ¥${fmtAmount(-before)}"
         amount <= 0 -> "${label}还剩 ¥${fmtAmount(before)}"
         after >= 0 -> "这笔记完，${label}还剩 ¥${fmtAmount(after)}"
         else -> "这笔记完，${label}将超支 ¥${fmtAmount(-after)}"
@@ -1048,7 +1186,61 @@ private fun BudgetRunwayLine(label: String, before: Double, amount: Double) {
     Text(
         text,
         fontSize = 12.sp,
-        color = if (amount > 0 && after < 0) Red else MaterialTheme.colorScheme.onSurfaceVariant
+        color = if (after < 0) Red else MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+
+/** 仅个人版构建此控件。用户点语音时才检查权限，先说明服务及数据去向。 */
+@Composable
+private fun VoiceButton(
+    enabled: Boolean,
+    onBusy: (Boolean) -> Unit,
+    onError: (String) -> Unit,
+    onResult: (String) -> Unit
+) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var listening by remember { mutableStateOf(false) }
+    var processing by remember { mutableStateOf(false) }
+    var explain by remember { mutableStateOf(false) }
+    val voice = remember(ctx) { VoiceInput(ctx) }
+    voice.onStateChange = { listening = it; onBusy(it || processing) }
+    voice.onProcessingChange = { processing = it; onBusy(it || listening) }
+    voice.onFail = onError
+    voice.onResult = onResult
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) { voice.stop() }
+    DisposableEffect(voice) { onDispose { voice.stop() } }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) voice.start() else onError("未开启麦克风，可继续打字记账")
+    }
+    IconButton(
+        enabled = enabled && !processing,
+        onClick = {
+            when {
+                listening -> voice.stop()
+                !voice.available() -> onError("这台设备没有语音识别服务，可继续打字记账")
+                androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED -> voice.start()
+                else -> explain = true
+            }
+        }
+    ) {
+        androidx.compose.material3.Icon(
+            if (listening) Icons.Filled.Mic else Icons.Filled.MicOff,
+            contentDescription = if (processing) "识别中" else if (listening) "停止录音" else "语音记账",
+            tint = if (listening) Red else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+    if (explain) IosAlert(
+        title = "用麦克风记账？",
+        message = "系统语音服务会听取你说的内容，可能联网识别。闪记会将识别文字和常用分类规则发往服务器，由 AI 填写账单。你也可以继续打字记账。",
+        confirmText = "继续授权",
+        dismissText = "暂不开启",
+        onConfirm = {
+            explain = false
+            permission.launch(android.Manifest.permission.RECORD_AUDIO)
+        },
+        onDismiss = { explain = false }
     )
 }
 
@@ -1142,8 +1334,7 @@ private fun datetimeLabel(dt: LocalDateTime): String {
 }
 
 /**
- * 分类选择：iOS 风格的色点 + 文字磁贴。
- * 每格 44dp 触控高，选中用分类自身颜色描边 + 12% 底色，颜色即分类语义（不额外加文字说明）。
+ * 分类图标与明细页共用，选中时反转前景和底色。
  */
 @Composable
 private fun IosCategoryGrid(
@@ -1156,13 +1347,14 @@ private fun IosCategoryGrid(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { cat ->
                     val selected = cat.key == selectedKey
-                    val color = Color(cat.color)
+                    val color = MaterialTheme.colorScheme.primary
                     Box(
                         Modifier
                             .weight(1f)
-                            .heightIn(min = 44.dp)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .background(
-                                if (selected) color.copy(alpha = 0.14f)
+                                if (selected) color
                                 else MaterialTheme.colorScheme.surface,
                                 RoundedCornerShape(10.dp)
                             )
@@ -1176,18 +1368,13 @@ private fun IosCategoryGrid(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier.size(7.dp)
-                                    .background(color, androidx.compose.foundation.shape.CircleShape)
-                            )
+                        Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(transactionIcon(if (cat.key.startsWith("in_")) "income" else "expense", cat.key),
+                                null, tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text(
-                                cat.label,
-                                fontSize = 13.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selected) color else MaterialTheme.colorScheme.onSurface
-                            )
+                            Text(cat.label, fontSize = 13.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
                         }
                     }
                 }
@@ -1284,11 +1471,59 @@ private fun AccountRow(
                 Text(
                     acc.name,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = if (acc.id == selectedId) Primary else MaterialTheme.colorScheme.onSurface
+                    color = if (acc.id == selectedId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(Modifier.weight(1f))
                 if (acc.id == selectedId) {
-                    Text("✓", fontSize = 17.sp, color = Primary)
+                    Text("✓", fontSize = 17.sp, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+    }
+}
+
+private val amountPattern = Regex("[0-9]{0,10}([.][0-9]{0,2})?")
+internal fun validAmountInput(value: String) = amountPattern.matches(value)
+
+internal fun applyAmountKey(current: String, key: String): String {
+    if (key == "delete") return current.dropLast(1)
+    val next = when {
+        key == "." && current.isEmpty() -> "0."
+        current == "0" && key != "." -> key
+        else -> current + key
+    }
+    return if (validAmountInput(next)) next else current
+}
+
+@Composable
+private fun QuickPad(enabled: Boolean, canSave: Boolean, onKey: (String) -> Unit, onSave: (Boolean) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(3f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(listOf("1","2","3"), listOf("4","5","6"), listOf("7","8","9"), listOf(".","0","delete")).forEach { keys ->
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    keys.forEach { digit ->
+                        Box(Modifier.weight(1f).height(49.dp).clip(RoundedCornerShape(12.dp))
+                            .background(colors.surface)
+                            .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button) { onKey(digit) },
+                            contentAlignment = Alignment.Center) {
+                            if (digit == "delete") Icon(Icons.AutoMirrored.Outlined.Backspace, "退格", Modifier.size(21.dp))
+                            else Text(digit, fontSize = 23.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(true, false).forEach { again ->
+                val active = enabled && canSave
+                Box(Modifier.fillMaxWidth().height(104.dp).clip(RoundedCornerShape(14.dp))
+                    .background(if (again) colors.surface else colors.primary)
+                    .clickable(enabled = active, role = androidx.compose.ui.semantics.Role.Button) { onSave(again) },
+                    contentAlignment = Alignment.Center) {
+                    Text(if (again) "再记一笔" else "保存", fontWeight = FontWeight.SemiBold,
+                        fontSize = if (again) 14.sp else 17.sp,
+                        color = (if (again) colors.onSurface else colors.onPrimary).copy(alpha = if (active) 1f else 0.52f))
                 }
             }
         }

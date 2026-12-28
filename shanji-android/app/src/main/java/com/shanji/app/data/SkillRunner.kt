@@ -90,7 +90,7 @@ object SkillRunner {
                 allowAct = false
             )
         }.getOrElse {
-            Log.w(TAG, "skill start 失败 id=$skillId: $it")
+            Log.w(TAG, "skill start 失败: ${it.javaClass.simpleName}")
             return
         }
         // 记一次执行放在"已发起"之后：发都没发起不算跑过；超时/失败也算执行过（用户能看到技能在用）
@@ -104,24 +104,22 @@ object SkillRunner {
         }?.get(messageId)
 
         if (snap == null) {
-            Log.w(TAG, "skill 等待结论超时 id=$skillId")
+            Log.w(TAG, "skill 等待结论超时")
             return
         }
         if (snap.status != ChatStreamManager.Status.DONE) {
-            // v1.39 脱敏：原来打 snap.text.take(60)，AI 正文片段会进 logcat。只留长度可排障
-            Log.w(TAG, "skill 执行失败 id=$skillId len=${snap.text.length}")
+            Log.w(TAG, "skill 执行失败")
             return
         }
         // persisted=false 表示这次没有真实结论（空回复/只有动作行，正文是 UI 的占位文案），
         // 定时任务每天推一条"没得出结论"只会让人关掉通知，所以只记日志
         if (!snap.persisted) {
-            // v1.39 脱敏：同上，正文片段不打
-            Log.w(TAG, "skill 无结论 id=$skillId len=${snap.text.length}")
+            Log.w(TAG, "skill 无结论")
             return
         }
         val text = snap.text.trim()
         if (text.isEmpty()) {
-            Log.w(TAG, "skill 结论为空 id=$skillId")
+            Log.w(TAG, "skill 结论为空")
             return
         }
         // 正文已由 ChatStreamManager 幂等落库，这里只负责通知；发不出去也不影响会话里的结论
@@ -162,14 +160,22 @@ object SkillRunner {
         )
         val n = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_shanji)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setContentTitle("技能｜$name")
             // T-1：AI 生成内容必须可识别，正文给脚注（锁屏只看得到正文时也能分辨）
             .setContentText("$body · AI 生成")
             .setStyle(NotificationCompat.BigTextStyle().bigText("$body\n\n（AI 生成 · 依据本地账本）"))
+            .apply {
+                if (com.shanji.app.AppLock.enabled(context)) {
+                    setStyle(null)
+                    setContentTitle("AI 生成 · 技能已完成")
+                    setContentText("解锁闪记查看详情")
+                }
+            }
             .setContentIntent(pi)
             .setAutoCancel(true)
             .build()
         runCatching { nm.notify(id, n) }
-            .onFailure { Log.w(TAG, "skill notify 失败 id=$skillId: $it") }
+            .onFailure { Log.w(TAG, "skill notify 失败: ${it.javaClass.simpleName}") }
     }
 }

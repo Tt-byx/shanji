@@ -4,9 +4,9 @@ Kotlin + Jetpack Compose 编写的原生安卓记账 App，目标 Android 16（A
 账本落本机 Room，离线可用；登录后可同步到自建后端（见 `../shanji-server`），并启用 AI / 技能 / 沙盘。
 **完整介绍（亮点、架构、AI 能力、隐私）见根目录 [README](../README.md)。**
 
-当前版本：**v1.39.0**（versionCode 59），Release APK ≈ 2.0 MB（R8 + 资源收缩）。
+当前版本为 **v1.51.0**（versionCode 73）。自用版沿用历史签名。商店本地版使用独立包名和正式签名流程，没有联网权限。参阅[本地版构建与验包](STORE-BUILD.md)和[上架检查清单](STORE-CHECKLIST.md)。
 
-## 构建
+## 自用版构建
 
 本机只需 Docker + Git Bash，不需要安装 Android SDK / Android Studio：
 
@@ -32,18 +32,11 @@ MSYS_NO_PATHCONV=1 docker run --rm \
 ## 安装与试用
 
 1. 把 APK 传到手机（数据线 / 微信文件传输助手 / 网盘均可），点开安装，允许未知来源；
-2. 首次启动自带**演示数据**，可直接体验统计、复盘、沙盘与 AI；
-3. 变成全新账本：「我的 → 数据管理 → 清空全部数据」。
+2. 正式包从空账本开始，调试包使用独立包名和演示账本。更新正式版时请直接覆盖安装，以保留本地数据。
 
 ## 连自己的服务器
 
-在 `server-url.properties`（已 gitignore，不会入库）写一行，构建时注入 `BuildConfig.SERVER_URL`：
-
-```properties
-serverUrl=http://10.0.2.2:8080/
-```
-
-模拟器里 `10.0.2.2` 就是宿主机；真机填电脑局域网 IP。不写则回落到占位地址 `http://192.168.1.100:8080/`。登录页有「测试连接」。
+构建前在 `server-url.properties` 填写 `serverUrl=https://你的服务器地址/`，包含端口时也要保留结尾的斜杠。私有证书模式另加 `privateCa=true` 并在此目录放置 `server-ca.pem` 公开 CA 证书。详细配置见 [部署说明](../shanji-server/ops/README.md)。
 
 ## 测试
 
@@ -83,18 +76,10 @@ app/src/main/java/com/shanji/app/
 └─ ui/widget/             桌面小组件
 ```
 
-**自动记账的权限要手动给**（系统设置，无法自授）：
-`设置 → 通知 → 通知使用权` 勾选闪记即可；HyperOS 另需自启动 + 省电策略「无限制」（可选再加电池白名单）。
-v1.41 起提示用系统横幅通知，**不再需要悬浮窗权限、也不常驻任何服务**。
-
-```bash
-# 开发时用 adb 一次开好，省得点
-adb shell cmd notification allow_listener com.shanji.app/com.shanji.app.capture.PaymentNotifyListener
-adb shell dumpsys deviceidle whitelist +com.shanji.app
-```
+自用版如需识别支付通知，请在“我的 → 自动记账”开启并选择来源，按需授予通知使用权和发送通知权限。商店本地版不含此组件。
 
 ## 说明
 
 - 发布版 `allowBackup=false`，系统备份导不出数据库；卸载即清数据，重要账本请用「数据管理 → 导出」留档。
-- 自托管后端默认 HTTP，仅适合局域网/自有服务器；公网请自行加 TLS 反代。
+- 自用版客户端仅连接 HTTPS，部署反向代理及证书可参考[服务端运维说明](../shanji-server/ops/README.md)。
 - 仓库暂未附 `LICENSE` 文件。

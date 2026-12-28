@@ -1,5 +1,7 @@
 package com.shanji.app.ui
 
+import com.shanji.app.data.MealHabits
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,19 +51,33 @@ fun TraceSheet(
         if (cat.isBlank()) ""
         else com.shanji.app.data.Categories.all.firstOrNull { it.key == cat || it.label == cat }?.key ?: cat
     }
-    val hits = remember(q) {
+    val day = q["day"]?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
+    val week = if (q["period"] == "week") com.shanji.app.data.Ledger.weekRange() else null
+    val habits = remember(AppStore.version.value) { MealHabits(AppStore.store.txs) }
+    val hits = remember(q, week, AppStore.version.value) {
         AppStore.store.txs.filter { t ->
             val inMonth = month.isBlank() || java.time.YearMonth.from(
                 java.time.Instant.ofEpochMilli(t.ts).atZone(java.time.ZoneId.systemDefault())
             ).toString() == month
             val inCat = catKey.isBlank() || t.category == catKey
-            val inKw = keyword.isBlank() ||
-                t.merchant.contains(keyword) || t.note.contains(keyword)
-            inMonth && inCat && inKw
+            val inKw = habits.matches(t, keyword)
+            val inWeek = week == null || com.shanji.app.data.toLocalDateTime(t.ts).let { it >= week.first && it < week.second }
+            val inDay = day == null || com.shanji.app.data.toLocalDateTime(t.ts).toLocalDate() == day
+            inDay && inMonth && inCat && inKw && inWeek && (q["type"] != "expense" || t.type == "expense")
         }.sortedByDescending { it.ts }
     }
     IosFormSheetOverlay(
-        title = "账单明细",
+        title = if (keyword.isNotBlank()) keyword.take(12) + " · 明细"
+        else if (q["type"] == "expense" && catKey.isNotEmpty())
+            (when {
+                day != null -> "${day.monthValue}月${day.dayOfMonth}日"
+                week != null -> "本周"
+                month == java.time.YearMonth.now().toString() -> "本月"
+                else -> runCatching { java.time.YearMonth.parse(month) }.getOrNull()?.let {
+                    "${it.year}年${it.monthValue}月"
+                } ?: month
+            }) + com.shanji.app.data.Categories.of(catKey).label + "支出"
+        else "账单明细",
         onDismiss = onDismiss
     ) {
         Column(
@@ -78,10 +94,15 @@ fun TraceSheet(
                     IosRow(if (cat.isNotBlank()) "账本里没有「$cat」" else "没有匹配的账单")
                 }
             } else {
+                val timeFormat = remember { java.time.format.DateTimeFormatter.ofPattern("M月d日 HH:mm") }
                 IosGroup {
                     hits.forEachIndexed { i, t ->
                         IosRow(
                             t.merchant,
+                            subtitle = com.shanji.app.data.toLocalDateTime(t.ts).format(timeFormat) +
+                                if (MealHabits.explicit(keyword) == null) "" else habits.label(t)?.let {
+                                    "  ·  " + if (MealHabits.explicit(t.merchant + " " + t.note) == null) "推测为$it" else "已标记$it"
+                                }.orEmpty(),
                             value = "¥${fmtAmount(t.amount)}",
                             chevron = onEdit != null,
                             onClick = onEdit?.let { edit -> { onDismiss(); edit(t.id) } }

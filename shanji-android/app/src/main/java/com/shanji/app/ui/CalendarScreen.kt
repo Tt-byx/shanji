@@ -172,7 +172,7 @@ fun CalendarScreen(onBack: () -> Unit) {
                                 Text(
                                     "$dayNum", fontSize = 14.sp,
                                     fontWeight = if (date == today) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (date == today) Primary
+                                    color = if (alpha > 0.5f) MaterialTheme.colorScheme.onPrimary else if (date == today) Primary
                                     else MaterialTheme.colorScheme.onSurface
                                 )
                                 if (spent > 0) {
@@ -181,8 +181,8 @@ fun CalendarScreen(onBack: () -> Unit) {
                                         // ¥1,234.50 显示成 "1,234"、¥12,345.00 显示成 "12,34"（错数字）
                                         compactAmount(spent),
                                         fontSize = 10.sp,
-                                        color = if (alpha >= 0.3f) Color.White
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (alpha > 0.5f) MaterialTheme.colorScheme.onPrimary
+                                        else MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1
                                     )
                                 }

@@ -20,7 +20,7 @@ object SpendForecast {
     data class Result(
         val daysInMonth: Int,
         val dayOfMonth: Int,
-        /** 剩余天数（含今天之后的，今天当天不计） */
+        /** 可用天数（包含今天） */
         val daysLeft: Int,
         val spent: Double,
         val budget: Double,
@@ -34,6 +34,7 @@ object SpendForecast {
         val remain: Double,
         /** 剩余天数里每天还能花多少（预算已超 / 没设预算 = 0） */
         val dailyAllow: Double,
+        val reserved: Double,
         /** 当前日均已花 */
         val pace: Double
     ) {
@@ -41,7 +42,7 @@ object SpendForecast {
         val shouldWarn: Boolean get() = budget > 0 && (overBudget || remain < 0)
     }
 
-    fun of(ym: YearMonth, spent: Double, budget: Double, today: LocalDate = LocalDate.now()): Result {
+    fun of(ym: YearMonth, spent: Double, budget: Double, today: LocalDate = LocalDate.now(), rules: List<Recurring> = emptyList()): Result {
         val daysInMonth = ym.lengthOfMonth()
         // 历史月份按整月看（不预测）；当月按"已过天数"算节奏；未来月份按 1 天兜底
         val isCurrent = YearMonth.from(today) == ym
@@ -51,23 +52,19 @@ object SpendForecast {
             !isCurrent -> 1
             else -> today.dayOfMonth
         }.coerceIn(1, daysInMonth)
-        val daysLeft = (daysInMonth - dayOfMonth).coerceAtLeast(0)
+        val daysLeft = if (isPast) 0 else daysInMonth - dayOfMonth + 1
         val pace = if (dayOfMonth > 0) round2(spent / dayOfMonth) else 0.0
         val projected = round2(pace * daysInMonth)
         val over = budget > 0 && projected > budget
         val overAmount = if (over) round2(projected - budget) else 0.0
         val remain = if (budget > 0) round2(budget - spent) else 0.0
-        val dailyAllow = when {
-            budget <= 0 -> 0.0
-            remain <= 0 -> 0.0
-            daysLeft <= 0 -> 0.0
-            else -> round2(remain / daysLeft)
-        }
+        val plan = if (isPast) DailyPlan(0.0, 0.0) else
+            dailyPlan(if (isCurrent) today else ym.atDay(1), budget, spent, rules)
         return Result(
             daysInMonth = daysInMonth, dayOfMonth = dayOfMonth, daysLeft = daysLeft,
             spent = round2(spent), budget = round2(budget), projected = projected,
             overBudget = over, overAmount = overAmount, remain = remain,
-            dailyAllow = dailyAllow, pace = pace
+            dailyAllow = plan.perDay, reserved = plan.reserved, pace = pace
         )
     }
 
@@ -79,12 +76,8 @@ object SpendForecast {
             r.overBudget -> "照这个节奏月底约 ¥${fmtAmount(r.projected)}，会超 ¥${fmtAmount(r.overAmount)}"
             else -> "照这个节奏月底约 ¥${fmtAmount(r.projected)}，预算内还剩 ¥${fmtAmount(r.remain)}"
         }
-        val tail = if (r.budget > 0 && r.daysLeft > 0 && r.remain > 0) {
-            " · 剩 ${r.daysLeft} 天，每天还能花 ¥${fmtAmount(r.dailyAllow)}"
-        } else if (r.budget > 0 && r.remain < 0) {
-            " · 这个月别再花了"
-        } else ""
-        return head + tail
+        return if (r.reserved > 0 && r.budget > 0)
+            "$head。已为固定支出预留 ¥${fmtAmount(r.reserved)}" else head
     }
 
     /** 注入 AI 上下文的一行（让模型知道"现在什么节奏、还剩多少可花"） */
@@ -92,5 +85,5 @@ object SpendForecast {
         // D10：日均标注口径，避免和"整月天数"的算法各说一套
         "本月已花 ¥${fmtAmount(r.spent)}，日均 ¥${fmtAmount(r.pace)}（按已过 ${r.dayOfMonth} 天算），" +
             "按节奏月底约 ¥${fmtAmount(r.projected)}" +
-            if (r.budget > 0) "，预算 ¥${fmtAmount(r.budget)}，剩余可花 ¥${fmtAmount(r.remain)}，日均可用 ¥${fmtAmount(r.dailyAllow)}" else ""
+            if (r.budget > 0) "，预算 ¥${fmtAmount(r.budget)}，预算余额 ¥${fmtAmount(r.remain)}，预留固定支出 ¥${fmtAmount(r.reserved)}，含今日日均可用 ¥${fmtAmount(r.dailyAllow)}" else ""
 }

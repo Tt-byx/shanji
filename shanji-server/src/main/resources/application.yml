@@ -1,5 +1,10 @@
 server:
   port: 8080
+  error:
+    include-message: never
+    include-binding-errors: never
+    include-stacktrace: never
+    include-exception: false
 
 spring:
   application:
@@ -7,7 +12,7 @@ spring:
   datasource:
     url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DB:shanji}?useSSL=false&allowPublicKeyRetrieval=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai
     username: ${MYSQL_USER:shanji}
-    password: ${MYSQL_PASSWORD:shanji123}
+    password: ${MYSQL_PASSWORD}
   jpa:
     hibernate:
       ddl-auto: validate
@@ -26,7 +31,9 @@ shanji:
     # 老 token 因 kid 不匹配立即失效，不必等 30 天有效期自然过期。
     kid: ${JWT_KID:v1}
     expire-days: 30
+  cors-origins: ${CORS_ALLOWED_ORIGINS:}
   ai:
+    require-login: ${AI_REQUIRE_LOGIN:false}
     apiKey: ${GLM_API_KEY:}
     baseUrl: ${GLM_BASE_URL:https://open.bigmodel.cn/api/paas/v4}
     model: ${GLM_MODEL:glm-4-flash}

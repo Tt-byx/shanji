@@ -64,6 +64,10 @@ public class McpController {
             return ResponseEntity.badRequest().body("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"JSON 解析失败\"}}");
         }
         if (req.isArray()) {
+            if (req.isEmpty() || req.size() > 32) {
+                return ResponseEntity.badRequest().body(
+                    "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"批量请求需包含 1 至 32 项\"}}");
+            }
             // 批量请求：逐条处理，通知无响应则跳过
             ArrayNode arr = M.createArrayNode();
             for (JsonNode one : req) {
@@ -161,11 +165,11 @@ public class McpController {
                         result.set("content", content);
                         result.put("isError", false);
                     } catch (Exception e) {
-                        log.warn("mcp tool {} failed: {}", name, e.toString());
+                        log.warn("MCP tool failed: {}", e.getClass().getSimpleName());
                         var content = M.createArrayNode();
                         var item = M.createObjectNode();
                         item.put("type", "text");
-                        item.put("text", "工具执行失败：" + e.getMessage());
+                        item.put("text", "工具执行失败，请检查参数及账单状态");
                         content.add(item);
                         result.set("content", content);
                         result.put("isError", true);
@@ -185,10 +189,10 @@ public class McpController {
                 }
             }
         } catch (Exception e) {
-            log.warn("mcp {} failed: {}", method, e.toString());
+            log.warn("MCP request failed: {}", e.getClass().getSimpleName());
             var err = M.createObjectNode();
             err.put("code", -32603);
-            err.put("message", "服务端错误：" + e.getMessage());
+            err.put("message", "服务端错误，请稍后再试");
             resp.set("error", err);
         }
         return resp;

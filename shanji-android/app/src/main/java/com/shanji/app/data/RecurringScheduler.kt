@@ -1,6 +1,7 @@
 package com.shanji.app.data
 
-import kotlinx.coroutines.runBlocking
+import androidx.room.withTransaction
+import com.shanji.app.data.db.*
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
@@ -20,41 +21,55 @@ object RecurringScheduler {
     /** 单次运行最多补记的期数 */
     private const val MAX_CATCHUP = 12
 
-    fun checkAndRun(store: TxStore, accounts: AccountStore, recurring: RecurringStore) {
-        runBlocking {
-            val rules = recurring.listEnabled()
-            val today = LocalDate.now()
-            for (r in rules) {
-                if (!r.enabled) continue
-                // 锚点：上次生成日；空 = 老数据/未跑过 → 以今天为锚，不回溯（新建规则的锚点在 add() 里写入创建日）
-                val anchor = parse(r.lastRunDate) ?: today
-                var cursor = anchor
-                var generated = 0
-                while (generated < MAX_CATCHUP) {
-                    val runDate = nextRunAfter(r, cursor) ?: break
-                    if (runDate.isAfter(today)) break   // 还没到点，等下次启动
-
-                    val ts = runDate.atTime(12, 0)
-                        .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-                    val accountId = if (accounts.list.any { it.id == r.accountId }) r.accountId
-                        else accounts.defaultId()
-                    // v1.38：先确认账单真的写进库，再推进锚点。
-                    // 原来两条写库都是 fire-and-forget：落在已结账月被拦下 / 进程在两次写入之间被杀，
-                    // 锚点照常前进 → 这一期账单永久丢失且没有任何提示。
-                    val ok = store.addAndWait(
-                        newTx(
-                            r.type, r.amount, r.merchant, r.category,
-                            note = "周期自动记账", ts = ts, source = "recurring",
-                            accountId = accountId
-                        )
-                    )
-                    if (!ok) break
-                    // 写库成功才推进锚点：中途被杀只丢当期，不会下次重复补
-                    recurring.markRun(r.id, runDate.toString())
-                    cursor = runDate
-                    generated++
+    suspend fun checkAndRun(db: AppDatabase, today: LocalDate = LocalDate.now()): Int {
+        var count = 0
+        for (entity in db.recurringDao().listEnabled()) {
+            var rule = entity.toDomain()
+            var cursor = parse(rule.lastRunDate)
+            if (cursor == null) {
+                // 老规则只在初次加载时补锚点，不能每次启动都跳过当天。
+                db.withTransaction {
+                    if (db.recurringDao().get(rule.id) == entity) {
+                        db.recurringDao().markRun(rule.id, today.toString(), SyncClock.now())
+                    }
                 }
+                continue
             }
+            var generated = 0
+            while (generated < MAX_CATCHUP) {
+                val date = nextRunAfter(rule, cursor ?: break) ?: break
+                if (date > today) break
+                val ts = date.atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                if (!postOccurrence(db, rule, date, ts)) break
+                rule = rule.copy(lastRunDate = date.toString())
+                cursor = date
+                generated++
+                count++
+            }
+        }
+        return count
+    }
+
+    private suspend fun postOccurrence(db: AppDatabase, rule: Recurring, date: LocalDate, ts: Long): Boolean {
+        val dao = db.txDao()
+        return db.withTransaction {
+            val live = db.recurringDao().get(rule.id) ?: return@withTransaction false
+            if (live.deleted != 0 || live.toDomain() != rule) return@withTransaction false
+            val lock = db.monthLockDao().find(YearMonth.from(date).toString())
+            if (lock != null && lock.unlockTrail.isBlank()) return@withTransaction false
+            val accounts = db.accountDao().listAll()
+            val account = accounts.find { it.id == rule.accountId } ?: accounts.find { it.isDefault == 1 }
+                ?: return@withTransaction false
+            val id = occurrenceId(rule.id, date)
+            val now = SyncClock.now()
+            // 已同步到本机的同一期（包括用户主动删除的记录）只推进日期，不覆盖。
+            if (dao.get(id) == null) {
+                val tx = newTx(rule.type, rule.amount, rule.merchant, rule.category,
+                    note = "周期自动记账", ts = ts, source = "recurring", accountId = account.id)
+                dao.insertNew(tx.copy(id = id).toEntity(now))
+            }
+            db.recurringDao().markRun(rule.id, date.toString(), now)
+            true
         }
     }
 
@@ -94,3 +109,6 @@ object RecurringScheduler {
     private fun parse(s: String?): LocalDate? =
         if (s.isNullOrBlank()) null else runCatching { LocalDate.parse(s) }.getOrNull()
 }
+
+internal fun occurrenceId(ruleId: String, date: LocalDate): String =
+    "rc_" + java.util.UUID.nameUUIDFromBytes("$ruleId/$date".toByteArray()).toString().replace("-", "")

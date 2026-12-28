@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Shanji TLS certificate and renew if expiring within 60 days
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/shanji-renew
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+UMask=0077

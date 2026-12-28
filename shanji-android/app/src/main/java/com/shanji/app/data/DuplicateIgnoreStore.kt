@@ -29,7 +29,7 @@ object DuplicateIgnoreStore {
     fun groupKey(ids: List<String>): String = ids.sorted().joinToString(",")
 
     fun load(context: Context): Set<String> =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        context.getSharedPreferences(com.shanji.app.data.Ledgers.key(context, PREFS), Context.MODE_PRIVATE)
             .getStringSet(KEY, emptySet())
             ?.toSet()
             .orEmpty()
@@ -37,13 +37,13 @@ object DuplicateIgnoreStore {
     fun add(context: Context, keys: Collection<String>) {
         if (keys.isEmpty()) return
         val merged = (load(context) + keys).toList().takeLast(MAX).toSet()
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        context.getSharedPreferences(com.shanji.app.data.Ledgers.key(context, PREFS), Context.MODE_PRIVATE)
             .edit().putStringSet(KEY, merged).apply()
         version.intValue++
     }
 
     fun clear(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY).apply()
+        context.getSharedPreferences(com.shanji.app.data.Ledgers.key(context, PREFS), Context.MODE_PRIVATE).edit().remove(KEY).apply()
         version.intValue++
     }
 }

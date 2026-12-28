@@ -1,9 +1,7 @@
 package com.shanji.app.ui
 
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -22,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -38,34 +37,29 @@ import com.shanji.app.ui.common.IosGroup
 import com.shanji.app.ui.common.IosRow
 import com.shanji.app.ui.common.IosSectionHeader
 import com.shanji.app.ui.common.IosSwitchRow
-import com.shanji.app.ui.theme.Amber
-import com.shanji.app.ui.theme.Green
 import java.util.Locale
 
-/**
- * 自动记账设置页（我的 → 自动记账；也是点支付提示进不来的落地页说明）。
- *
- * v1.41 起这条路只有两件事要做：**给通知使用权**（否则收不到任何付款通知）与
- * **别被系统冻住**（HyperOS 三项）。提示方式是系统横幅通知，样式由 SystemUI 决定，
- * 所以这里不再有"悬浮卡"开关，也不再申请悬浮窗权限。
- *
- * 依旧**不做"自动写入"**：识别结果只提示，用户点了才记账。
- */
+/** 仅个人版提供支付识别。发送通知和通知使用权分别授权。 */
 @Composable
 fun CaptureSettingsScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
-    // 系统权限是在设置 App 里改的，回到本页必须重读；否则用户授权回来看到的还是"未开启"
     var rev by remember { mutableStateOf(0) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { rev++ }
-
+    var showNotifGuide by rememberSaveable { mutableStateOf(false) }
+    var pendingListener by rememberSaveable { mutableStateOf(false) }
+    val prompts = rememberNotificationRequest("识别到付款时发送记账提示，点开后再确认金额。") { rev++ }
+    fun listenerSettings() = openSettingsSafely(ctx, listOf(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)))
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (pendingListener) {
+            pendingListener = false
+            if (CapturePrefs.notificationAccess(ctx)) CapturePrefs.setEnabled(ctx, true)
+        }
+        rev++
+    }
     val enabled = remember(rev) { CapturePrefs.enabled(ctx) }
     val notif = remember(rev) { CapturePrefs.notificationAccess(ctx) }
-    val battery = remember(rev) { CapturePrefs.batteryWhitelisted(ctx) }
     val today = remember(rev) { CapturePrefs.todayCount(ctx) }
     val total = remember(rev) { CapturePrefs.totalCount(ctx) }
     val lastLabel = remember(rev) { CapturePrefs.lastAtLabel(ctx) }
-
-    var showNotifGuide by remember { mutableStateOf(false) }
 
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
@@ -75,31 +69,29 @@ fun CaptureSettingsScreen(onBack: () -> Unit) {
             IosBackTitle("自动记账", onBack)
         }
 
-        IosSectionHeader("状态")
+        IosSectionHeader("识别与提醒")
         IosGroup {
             IosSwitchRow("自动记账", enabled) { on ->
-                CapturePrefs.setEnabled(ctx, on)
-                if (on && !notif) showNotifGuide = true
-                rev++
+                if (on) showNotifGuide = true else {
+                    CapturePrefs.setEnabled(ctx, false)
+                    rev++
+                }
             }
             IosDivider()
-            IosRow(
-                "通知使用权",
-                value = if (notif) "已开启" else "未开启",
-                valueColor = if (notif) Green else Amber,
-                chevron = true,
-                onClick = { openSettingsSafely(ctx, listOf(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))) }
-            )
+            IosRow("通知使用权", value = if (notif) "已开启" else "未开启", chevron = true) {
+                if (notif) listenerSettings() else showNotifGuide = true
+            }
             IosDivider()
-            IosRow(
-                "忽略电池优化",
-                value = if (battery) "已加入" else "未加入",
-                valueColor = if (battery) Green else Amber,
-                chevron = true,
-                onClick = { requestBatteryWhitelist(ctx) }
-            )
+            IosRow("付款提醒", value = if (prompts.allowed) "已允许" else "未开启", chevron = true) {
+                if (prompts.allowed) openNotificationSettings(ctx) else prompts.request()
+            }
         }
-        Note("没有通知使用权就收不到任何付款通知。识别到付款后只发一条横幅通知提醒，不常驻、不读聊天内容。")
+        Note(when {
+            !enabled && notif -> "已暂停识别。你可以点「通知使用权」撤销系统授权。"
+            !notif -> "开启通知使用权后，闪记可从所选来源的通知提取付款信息。"
+            !prompts.allowed -> "开启付款提醒后，识别到支付时会收到一条通知。"
+            else -> "识别结果仅用于预填，确认后才会写入账本。"
+        })
 
         IosSectionHeader("监听来源")
         IosGroup {
@@ -111,7 +103,7 @@ fun CaptureSettingsScreen(onBack: () -> Unit) {
             IosDivider()
             ChannelSwitch(ctx, CaptureChannel.OTHER, rev) { rev++ }
         }
-        Note("微信的付款凭证在聊天里，通知正文通常不带金额，这一档先留着等读屏通道；「其他 App」误报最多，建议先看几天再决定。")
+        Note("没有金额的通知无法识别。开启「其他 App」会扩大读取范围，也可能增加误报。")
 
         IosSectionHeader("提示")
         IosGroup {
@@ -126,35 +118,24 @@ fun CaptureSettingsScreen(onBack: () -> Unit) {
                         " · " + CapturePrefs.lastChannel(ctx).label
                 )
             }
-            IosDivider()
-            // 横幅样式与开关都由系统管，这里给个直达入口，免得用户去设置里翻
-            IosRow("通知设置", chevron = true, onClick = { openNotificationSettings(ctx) })
         }
-        Note("提示是系统横幅通知（和 QQ、微信同一种样式），由系统绘制；想换成静默提示或关掉，在上面的「通知设置」里调。")
-
-        IosSectionHeader("保活")
+        IosSectionHeader("系统设置")
         IosGroup {
-            IosRow("自启动", chevron = true, onClick = { openAutoStart(ctx) })
-            IosDivider()
-            IosRow("后台省电策略", chevron = true, onClick = { openPowerSave(ctx) })
-            IosDivider()
-            IosRow(
-                "电池优化白名单",
-                value = if (battery) "已加入" else "未加入",
-                valueColor = if (battery) Green else Amber,
-                chevron = true,
-                onClick = { requestBatteryWhitelist(ctx) }
-            )
+            IosRow("应用详情", chevron = true) { openSettingsSafely(ctx, listOf(appDetails(ctx))) }
         }
-        Note("小米/红米（HyperOS）会主动清理后台：自启动、省电策略「无限制」、电池白名单任一没开，功能都会在几小时后静默失效。")
+        Note("若经常收不到提示，可在应用详情中检查通知和后台运行设置。")
 
         IosSectionHeader("测试")
         IosGroup {
             IosRow(
                 "发一条测试提示",
-                subtitle = "造一条「¥xx.50 付款成功」的通知走同一条识别链路",
+                subtitle = "在本机模拟付款，不写入账本",
                 chevron = true,
-                onClick = {
+                onClick = test@{
+                    if (!prompts.allowed) {
+                        prompts.request()
+                        return@test
+                    }
                     val d = CaptureCenter.simulate(ctx)
                     rev++
                     val msg = if (d != null) {
@@ -164,19 +145,24 @@ fun CaptureSettingsScreen(onBack: () -> Unit) {
                 }
             )
         }
-        Note("只在本机解析通知里的金额与商户，不上传；识别结果只提示，不会自动记账。")
+        Note("测试会计入识别次数。")
 
         Spacer(Modifier.height(96.dp))
     }
 
     if (showNotifGuide) {
         IosAlert(
-            title = "需要通知使用权",
-            message = "在「通知使用权」里勾选闪记，才能读到支付宝和银行的付款通知。",
-            confirmText = "去设置",
+            title = "开启支付识别？",
+            message = "系统授权后，闪记可以读取所有通知，可能包含聊天和验证码。闪记仅在本机解析所选来源，提取金额和商户，保存最近的金额、来源、时间和识别次数。你可随时关闭识别或撤销授权。",
+            confirmText = if (notif) "开启" else "去设置",
             onConfirm = {
                 showNotifGuide = false
-                openSettingsSafely(ctx, listOf(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)))
+                if (CapturePrefs.notificationAccess(ctx)) {
+                    CapturePrefs.setEnabled(ctx, true)
+                    rev++
+                } else {
+                    pendingListener = listenerSettings()
+                }
             },
             onDismiss = { showNotifGuide = false }
         )
@@ -200,73 +186,5 @@ private fun Note(text: String) {
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 7.dp, bottom = 4.dp)
-    )
-}
-
-/* ---------------- 系统设置跳转（失败一律回落，不弹错误） ---------------- */
-
-private fun openSettingsSafely(ctx: Context, candidates: List<Intent>) {
-    for (i in candidates) {
-        val ok = runCatching {
-            ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            true
-        }.getOrDefault(false)
-        if (ok) return
-    }
-    Toast.makeText(ctx, "这台机器没有对应的设置页", Toast.LENGTH_SHORT).show()
-}
-
-private fun appDetails(ctx: Context): Intent =
-    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null))
-
-private fun openNotificationSettings(ctx: Context) {
-    openSettingsSafely(
-        ctx,
-        listOf(
-            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName),
-            appDetails(ctx)
-        )
-    )
-}
-
-private fun requestBatteryWhitelist(ctx: Context) {
-    openSettingsSafely(
-        ctx,
-        listOf(
-            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.fromParts("package", ctx.packageName, null)),
-            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
-            appDetails(ctx)
-        )
-    )
-}
-
-/** HyperOS 自启动管理（小米安全中心的隐藏 Activity，不存在时回落应用详情页） */
-private fun openAutoStart(ctx: Context) {
-    openSettingsSafely(
-        ctx,
-        listOf(
-            Intent().setComponent(
-                ComponentName(
-                    "com.miui.securitycenter",
-                    "com.miui.permcenter.autostart.AutoStartManagementActivity"
-                )
-            ),
-            Intent("miui.intent.action.OP_AUTO_START").addCategory(Intent.CATEGORY_DEFAULT),
-            appDetails(ctx)
-        )
-    )
-}
-
-/** HyperOS 省电策略页（`powerkeeper` 的隐藏 Activity，同样带回落的兜底） */
-private fun openPowerSave(ctx: Context) {
-    openSettingsSafely(
-        ctx,
-        listOf(
-            Intent().setComponent(
-                ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity")
-            ).putExtra("package_name", ctx.packageName).putExtra("package_label", "闪记"),
-            appDetails(ctx)
-        )
     )
 }

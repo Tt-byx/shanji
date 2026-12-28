@@ -9,8 +9,8 @@ import androidx.room.RoomDatabase
     entities = [TxEntity::class, AccountEntity::class, BudgetEntity::class, RecurringEntity::class,
         ConversationEntity::class, ChatMessageEntity::class, BudgetSnapshotEntity::class,
         AiSuggestionEntity::class, ToolCallEntity::class, MonthLockEntity::class,
-        ReconcileEntity::class, GoalEntity::class, SkillEntity::class],
-    version = 14, exportSchema = true
+        ReconcileEntity::class, GoalEntity::class, SkillEntity::class, PersonalEntity::class],
+    version = 15, exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
 
@@ -36,21 +36,23 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun goalDao(): GoalDao
 
     /** v1.29 Agent 技能 / Playbook（调研 §三 机会 5） */
+    abstract fun personalDao(): PersonalDao
     abstract fun skillDao(): SkillDao
 
     companion object {
-        @Volatile
-        private var instance: AppDatabase? = null
+        private val instances = mutableMapOf<String, AppDatabase>()
 
-        fun getInstance(context: Context): AppDatabase =
-            instance ?: synchronized(this) {
-                instance ?: Room.databaseBuilder(
+        fun getInstance(context: Context): AppDatabase = forBook(context, com.shanji.app.data.Ledgers.id(context))
+
+        internal fun forBook(context: Context, id: String): AppDatabase =
+            synchronized(this) {
+                instances[id] ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
-                    "shanji.db"
+                    com.shanji.app.data.BookNames.filename(id)
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
-                    .build().also { instance = it }
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, PersonalMigration(context.applicationContext))
+                    .build().also { instances[id] = it }
             }
     }
 }

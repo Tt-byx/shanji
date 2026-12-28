@@ -25,7 +25,7 @@ class AiAlarmReceiver : BroadcastReceiver() {
                 withTimeoutOrNull(30_000) { ProactiveAi.handle(context, kind) }
                     ?: android.util.Log.w("SHANJI", "proactive $kind 超时，本轮跳过")
             } catch (t: Throwable) {
-                android.util.Log.w("SHANJI", "proactive $kind 失败: $t")
+                android.util.Log.w("SHANJI", "proactive $kind 失败: ${t.javaClass.simpleName}")
             } finally {
                 pending.finish()
             }

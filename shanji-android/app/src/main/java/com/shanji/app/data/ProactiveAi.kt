@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.shanji.app.BuildConfig
 import com.shanji.app.MainActivity
 import com.shanji.app.R
 import com.shanji.app.data.db.AppDatabase
@@ -48,11 +49,13 @@ object ProactiveAi {
     private const val ID_DUE_BASE = 6000   // + 订阅名 hash（与分类通知号段隔开，避免互相覆盖）
 
     private fun prefs(context: Context) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        context.getSharedPreferences(com.shanji.app.data.Ledgers.key(context, PREFS), Context.MODE_PRIVATE)
 
-    fun enabled(context: Context): Boolean = prefs(context).getBoolean("enabled", true)
+    fun enabled(context: Context): Boolean =
+        PrivacyChoice.optional(context) && prefs(context).getBoolean("enabled", false)
 
     fun setEnabled(context: Context, on: Boolean) {
+        if (on && !PrivacyChoice.optional(context)) return
         prefs(context).edit().putBoolean("enabled", on).apply()
         if (on) schedule(context) else cancel(context)
     }
@@ -110,6 +113,8 @@ object ProactiveAi {
     /* ---------------- 闹钟回调入口（由 AiAlarmReceiver 调，已切到 IO） ---------------- */
 
     suspend fun handle(context: Context, kind: String) {
+        if (!enabled(context) ||
+            !context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) return
         try {
             AppStore.init(context)   // 进程可能刚被闹钟拉起，存储还没初始化
             when (kind) {
@@ -161,7 +166,7 @@ object ProactiveAi {
         val ok = notify(
             context, ID_WEEKLY, "上周账单周报",
             (ai ?: fallbackWeekly(cur, prev, diff, top)).trim(),
-            nav = "chat",
+            nav = if (com.shanji.app.data.Ledgers.offline) "stats" else "chat",
             aiGenerated = ai != null
         )
         if (ok) p.edit().putString("lastWeekly", today).apply()
@@ -188,20 +193,20 @@ object ProactiveAi {
 
         val budgets = db.budgetDao().listAll().map { it.toDomain() }
 
-        // 1) 总预算超支 10% → 每月提醒一次，带一条能落地的省钱建议
+        val threshold = AppStore.budgets.threshold(context)
         val totalBudget = budgets.firstOrNull { it.scope == "total" }?.amount ?: 0.0
         val monthSpent = BudgetCalc.spentTotal(txs, ym)
-        val totalNeed = totalBudget > 0 && monthSpent > totalBudget * 1.1 &&
+        val totalNeed = totalBudget > 0 && monthSpent > totalBudget * threshold &&
             p.getString("over_total", "") != ymKey
         val over = monthSpent - totalBudget
-        val totalStats = "本月总预算¥${fmtAmount(totalBudget)}，已花¥${fmtAmount(monthSpent)}，超¥${fmtAmount(over)}。" +
+        val totalStats = "本月总预算¥${fmtAmount(totalBudget)}，已花¥${fmtAmount(monthSpent)}，已达到提醒线。" +
             "本月分类支出：" + Ledger.categoryBreakdown(Ledger.monthTx(txs, ym))
                 .joinToString("、") { "${it.cat.label}¥${fmtAmount(it.amount)}" }
 
-        // 2) 分类预算超支 10% → 每月每类一次（先算出待办，AI 调用统一并发，见下）
+        // 2) 分类预算达到提醒线 → 每月每类一次（先算出待办，AI 调用统一并发，见下）
         val catOvers = budgets.filter { it.scope == "category" && it.amount > 0 }.mapNotNull { b ->
             val spent = BudgetCalc.spentOf(txs, ym, b.category)
-            if (spent <= b.amount * 1.1) return@mapNotNull null
+            if (spent <= b.amount * threshold) return@mapNotNull null
             val key = "over_${b.category}"
             if (p.getString(key, "") == ymKey) return@mapNotNull null
             b to spent
@@ -214,7 +219,7 @@ object ProactiveAi {
             val catJobs = catOvers.map { (b, spent) ->
                 val label = Categories.of(b.category).label
                 val stats = "${label}预算¥${fmtAmount(b.amount)}，本月已花¥${fmtAmount(spent)}，" +
-                    "超¥${fmtAmount(spent - b.amount)}。给出一条最能省下这笔的建议，20字以内。"
+                    "已达到提醒线。给出一条最能省下这笔的建议，20字以内。"
                 Triple(b, spent, async { askAi(context, "budget_over", stats) })
             }
 
@@ -222,7 +227,7 @@ object ProactiveAi {
                 val ai = job.await()
                 // marker 在通知真正发出去之后才写：没通知权限时先写 marker 会永久静默
                 val ok = notify(
-                    context, ID_OVER_TOTAL, "⚠ 本月总预算已超 ¥${fmtAmount(over)}",
+                    context, ID_OVER_TOTAL, if (over > 0) "本月总预算已超 ¥${fmtAmount(over)}" else "本月支出已达预算提醒线",
                     (ai ?: "已花 ¥${fmtAmount(monthSpent)} / 预算 ¥${fmtAmount(totalBudget)}，先停一停非必要支出。").trim(),
                     nav = "stats",   // 档零#11：超支通知点开直达统计页明细
                     aiGenerated = ai != null
@@ -236,7 +241,7 @@ object ProactiveAi {
                 // 通知 id 用分类的固定下标：原来用 forEachIndexed 下标，增删分类预算后 id 漂移互相顶掉
                 val catIdx = Categories.all.indexOfFirst { it.key == b.category }.coerceAtLeast(0)
                 val ok = notify(
-                    context, ID_CAT_BASE + catIdx, "⚠ ${label}超支 ¥${fmtAmount(catOver)}",
+                    context, ID_CAT_BASE + catIdx, if (catOver > 0) "${label}超支 ¥${fmtAmount(catOver)}" else "${label}支出已达预算提醒线",
                     (ai ?: "已花 ¥${fmtAmount(spent)} / 预算 ¥${fmtAmount(b.amount)}，${label}这月得收着点。").trim(),
                     nav = "stats",   // 档零#11：直达统计页
                     aiGenerated = ai != null
@@ -250,7 +255,8 @@ object ProactiveAi {
         if (uncat >= 3 && p.getString("uncat", "") != ymKey) {
             val ok = notify(
                 context, ID_UNCAT, "本月有 $uncat 笔账单归到了「其他」",
-                "打开 AI 问账本，让它按你的习惯重新分分类。", nav = "chat"
+                if (com.shanji.app.data.Ledgers.offline) "在明细中检查分类，让统计更准确。" else "打开 AI 问账本，让它按你的习惯重新分分类。",
+                nav = if (com.shanji.app.data.Ledgers.offline) "home" else "chat"
             )
             if (ok) p.edit().putString("uncat", ymKey).apply()
         }
@@ -306,7 +312,8 @@ object ProactiveAi {
 
     private suspend fun askAi(context: Context, kind: String, stats: String): String? =
         // 15s：服务端实测 AI 耗时 3.2~8.7s，8s 会把已计费的调用掐掉、白拿模板文案
-        withTimeoutOrNull(15_000) {
+        if (com.shanji.app.data.Ledgers.offline || !enabled(context) || !SyncManager.isLoggedIn(context)) null
+        else withTimeoutOrNull(15_000) {
             runCatching { AiClient.insight(context, kind, emptyList(), stats, persona(context)) }.getOrNull()
         }?.takeIf { it.isNotBlank() }
 
@@ -330,7 +337,7 @@ object ProactiveAi {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "AI 提醒", NotificationManager.IMPORTANCE_DEFAULT)
+                NotificationChannel(CHANNEL_ID, if (com.shanji.app.data.Ledgers.offline) "账本提醒" else "AI 提醒", NotificationManager.IMPORTANCE_DEFAULT)
             )
         }
         val intent = Intent(context, MainActivity::class.java).apply {
@@ -343,6 +350,7 @@ object ProactiveAi {
         )
         val n = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_shanji)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             // T-1：AI 生成内容必须可识别——标题前缀 + 正文脚注同时给，锁屏只看到标题时也能分辨
             .setContentTitle(if (aiGenerated) "AI 生成｜$title" else title)
             .setContentText(if (aiGenerated) "$text · AI 生成" else text)
@@ -351,6 +359,13 @@ object ProactiveAi {
                     if (aiGenerated) "$text\n\n（AI 生成 · 依据本地账本）" else text
                 )
             )
+            .apply {
+                if (com.shanji.app.AppLock.enabled(context)) {
+                    setStyle(null)
+                    setContentTitle("账本提醒")
+                    setContentText("解锁闪记查看详情")
+                }
+            }
             .setContentIntent(pi)
             .setAutoCancel(true)
             .build()

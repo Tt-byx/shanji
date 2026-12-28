@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 隔离的 AI 联调应用，不具备私有服务器访问配置。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove" />
+    <queries tools:node="removeAll" />
+
+    <application android:networkSecurityConfig="@xml/public_network" tools:replace="android:networkSecurityConfig">
+        <activity android:name=".ShareCaptureActivity" tools:node="remove" />
+        <service android:name=".capture.PaymentNotifyListener" tools:node="remove" />
+        <receiver android:name=".capture.CaptureActionReceiver" tools:node="remove" />
+        <receiver android:name=".data.SkillAlarmReceiver" tools:node="remove" />
+        <receiver android:name="androidx.profileinstaller.ProfileInstallReceiver" tools:node="remove" />
+        <!-- 保留 BootReceiver 和 AiAlarmReceiver，用于恢复、触发用户开启的本地提醒。 -->
+    </application>
+</manifest>

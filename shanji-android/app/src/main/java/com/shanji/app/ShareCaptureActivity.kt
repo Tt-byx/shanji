@@ -2,14 +2,15 @@ package com.shanji.app
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.core.content.IntentCompat
+import androidx.compose.material3.Button
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -39,217 +39,197 @@ import androidx.compose.ui.unit.sp
 import com.shanji.app.data.AiClient
 import com.shanji.app.data.AiResult
 import com.shanji.app.ui.RecordSheet
-import com.shanji.app.ui.theme.Bg
+import com.shanji.app.data.AppStore
+import com.shanji.app.ui.ShoppingSheet
 import com.shanji.app.ui.theme.Primary
 import com.shanji.app.ui.theme.ShanJiTheme
 import java.io.ByteArrayOutputStream
-import java.io.File
-import java.text.SimpleDateFormat
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
-import java.util.Date
-import java.util.Locale
 
 /**
  * 分享入口：在微信/支付宝等 App 截图后，点系统分享 → 闪记。
- * 有截图时：压缩存档 → （若配置了 AI）多模态识别预填金额/商户/时间 → 确认表单。
- * 未配置 AI 或识别失败：直接进手动表单。
+ * 付款截图进记账表单，未付款商品进入购买分析。无法确认时可重试或手动选择。
  */
 class ShareCaptureActivity : ComponentActivity() {
 
-    private enum class AiState { OFF, LOADING, DONE, FAILED }
+    private enum class AiState { OFF, READING, PREVIEW, LOADING, DONE, INVALID, FAILED }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        com.shanji.app.data.AppStore.init(this)
-
-        val (textPreset, savedShot) = extractFromIntent(intent)
+        val gate = AppLockGate(this)
+        var payload by mutableStateOf<Pair<String, Uri?>?>(null)
+        gate.onUnlocked {
+            val shared = runCatching { extractFromIntent(intent) }.getOrNull()
+            if (shared == null) {
+                Toast.makeText(this, "仅支持分享文本或可读取的图片", Toast.LENGTH_SHORT).show()
+                finish()
+            } else {
+                AppStore.init(this)
+                payload = shared
+            }
+        }
 
         setContent {
             ShanJiTheme {
-                Surface(Modifier.fillMaxSize(), color = Bg) {
-                    ShareFlow(textPreset, savedShot) { finish() }
+                gate.Content {
+                    val (textPreset, image) = payload ?: return@Content
+                    val state = com.shanji.app.ui.personalState()
+                    androidx.compose.runtime.CompositionLocalProvider(com.shanji.app.ui.LocalPersonal provides state) {
+                        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                            ShareFlow(textPreset, image) { finish() }
+                        }
+                    }
                 }
             }
         }
     }
 
     @androidx.compose.runtime.Composable
-    private fun ShareFlow(textPreset: String, savedShot: File?, onClose: () -> Unit) {
-        var aiState by remember { mutableStateOf(AiState.OFF) }
+    private fun ShareFlow(textPreset: String, image: Uri?, onClose: () -> Unit) {
+        var preview by remember { mutableStateOf<Bitmap?>(null) }
+        var aiState by remember { mutableStateOf(if (image == null) AiState.OFF else AiState.READING) }
         var aiResult by remember { mutableStateOf<AiResult?>(null) }
-        var manualOverride by remember { mutableStateOf(false) }
-        // T-5：识别失败不能只给一句 Toast——用户可能只是网络抖了一下，给一次「重试」的机会
-        var aiRetryTick by remember { mutableStateOf(0) }
+        var purchasedName by remember { mutableStateOf<String?>(null) }
 
-        // 带截图 → 走服务器 /api/ai/vision 识别（key 在服务端，端上零配置）
-        val useAi = savedShot != null && !manualOverride
-        LaunchedEffect(savedShot, manualOverride, aiRetryTick) {
-            if (!useAi || aiState == AiState.DONE || aiState == AiState.LOADING) return@LaunchedEffect
-            aiState = AiState.LOADING
-            aiResult = runCatching {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val shot = savedShot!!
-                    val jpeg = compressForAi(shot)
-                    AiClient.vision(this@ShareCaptureActivity, jpeg)
+        // An exported share entry point cannot infer consent to send an image to a remote model.
+        LaunchedEffect(image, aiState) {
+            if (image == null) return@LaunchedEffect
+            if (aiState == AiState.READING) {
+                val bitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { readImage(image) }
+                if (aiState == AiState.READING) {
+                    preview = bitmap
+                    aiState = if (bitmap == null) AiState.INVALID else AiState.PREVIEW
                 }
-            }.getOrNull()
-            aiState = if (aiResult != null) AiState.DONE else AiState.FAILED
-            if (aiState == AiState.FAILED) {
-                Toast.makeText(this@ShareCaptureActivity, "AI 识别失败，请手动填写", Toast.LENGTH_SHORT).show()
+                return@LaunchedEffect
+            }
+            if (aiState != AiState.LOADING) return@LaunchedEffect
+            try {
+                val bitmap = requireNotNull(preview)
+                val jpeg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { compressForAi(bitmap) }
+                val recognized = AiClient.vision(this@ShareCaptureActivity, jpeg)
+                if (aiState != AiState.LOADING) return@LaunchedEffect
+                preview = null
+                aiResult = recognized
+                aiState = AiState.DONE
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (aiState == AiState.LOADING) aiState = AiState.FAILED
             }
         }
 
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-            Text(
-                "闪记 · 分享记账",
-                fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(20.dp)
-            )
-
-            savedShot?.let { file ->
-                decodeScaled(file, 720)?.let { bmp ->
-                    Box(
-                        Modifier.fillMaxWidth().padding(horizontal = 20.dp)
-                            .height(200.dp).background(
-                                androidx.compose.ui.graphics.Color(0xFFF2F2F7),
-                                RoundedCornerShape(16.dp)
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Image(
-                            bmp.asImageBitmap(), "付款截图",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize().padding(8.dp)
-                        )
+        val result = aiResult
+        when {
+            aiState != AiState.DONE && aiState != AiState.OFF -> {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Spacer(Modifier.height(36.dp))
+                    Text("闪记 · 分享截图", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(24.dp))
+                    preview?.let { bmp ->
+                        Image(bmp.asImageBitmap(), "分享的截图", contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxWidth().height(260.dp))
                     }
-                }
-            }
-
-            when {
-                aiState == AiState.LOADING -> {
-                    Column(
-                        Modifier.fillMaxWidth().padding(vertical = 40.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        CircularProgressIndicator(color = Primary)
-                        Spacer(Modifier.height(16.dp))
-                        Text("AI 正在识别截图中的金额、商户、时间…", fontSize = 14.sp)
-                        Spacer(Modifier.height(8.dp))
-                        TextButton(onClick = { manualOverride = true }) { Text("跳过，手动填写") }
-                    }
-                }
-                aiState == AiState.DONE && aiResult != null -> {
-                    Text(
-                        "AI 已识别并预填，请核对后保存",
-                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-                    )
-                    RecordSheet(
-                        editing = null,
-                        onDismiss = onClose,
-                        source = "share",
-                        presetMerchant = aiResult?.merchant ?: textPreset,
-                        presetAmount = aiResult?.amount,
-                        // A-01：识别出的分类一起预填（原来不传 → RecordSheet 兜底钉死"餐饮"）
-                        presetCategory = aiResult?.category ?: "",
-                        presetDateTime = aiResult?.time?.let {
-                            runCatching {
-                                LocalDateTime.parse(it, DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
-                            }.getOrNull()
+                    Spacer(Modifier.height(24.dp))
+                    when (aiState) {
+                        AiState.READING -> CircularProgressIndicator(color = Primary)
+                        AiState.PREVIEW -> {
+                            Text("识别时将把压缩后的图片通过服务器发给 AI。请先检查是否含验证码、卡号等信息。",
+                                fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.height(16.dp))
+                            Button({ aiState = AiState.LOADING }, Modifier.fillMaxWidth()) { Text("用 AI 识别") }
                         }
-                    )
-                }
-                else -> {
-                    if (aiState == AiState.FAILED) {
-                        com.shanji.app.ui.common.AiFailBanner(
-                            message = "AI 识别失败，已切换为手动填写",
-                            onRetry = { aiRetryTick++ },
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-                        )
+                        AiState.LOADING -> {
+                            CircularProgressIndicator(color = Primary)
+                            Spacer(Modifier.height(16.dp))
+                            Text("正在识别账单或商品…", fontSize = 14.sp)
+                        }
+                        AiState.FAILED -> com.shanji.app.ui.common.AiFailBanner(
+                            message = "未识别到明确的付款或商品信息", onRetry = { aiState = AiState.LOADING })
+                        else -> Text("图片无法读取或过大，请裁剪后重新分享，或手动填写。")
                     }
-                    RecordSheet(
-                        editing = null,
-                        onDismiss = onClose,
-                        source = "share",
-                        presetMerchant = textPreset
-                    )
+                    TextButton(onClick = { preview = null; aiState = AiState.OFF }) { Text("手动记账") }
+                    TextButton(onClick = {
+                        preview = null
+                        aiResult = AiResult(null, null, null, product = true)
+                        aiState = AiState.DONE
+                    }) { Text("手动分析商品") }
+                }
+            }
+            result?.product == true && purchasedName == null ->
+                ShoppingSheet(AppStore.store.txs, onClose, result.productName.orEmpty(), result.productPrice ?: 0.0,
+                    onRecord = { purchasedName = it })
+            else -> RecordSheet(
+                editing = null,
+                onDismiss = onClose,
+                source = "share",
+                presetMerchant = purchasedName ?: result?.merchant ?: textPreset,
+                // 商品报价不能作为实付金额。用户选择记账后需另填金额。
+                presetAmount = result?.amount,
+                presetCategory = if (purchasedName != null) "shopping" else result?.category.orEmpty(),
+                presetDateTime = result?.time?.let {
+                    runCatching { LocalDateTime.parse(it, DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")) }.getOrNull()
+                }
+            )
+        }
+
+    }
+
+    private fun extractFromIntent(intent: Intent?): Pair<String, Uri?>? {
+        if (intent == null) return null
+        val type = intent.type ?: return null
+        if (type.startsWith("image/")) {
+            val uri = when (intent.action) {
+                Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                Intent.ACTION_SEND_MULTIPLE ->
+                    IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.firstOrNull()
+                else -> null
+            } ?: return null
+            if (!SharePrivacy.readableSource(uri.scheme, uri.authority)) return null
+            return "" to uri
+        }
+        if (type == "text/plain" && intent.action == Intent.ACTION_SEND) {
+            val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() ?: return null
+            return (text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(30) ?: return null) to null
+        }
+        return null
+    }
+
+    /** Keep only a sampled preview in memory. Reject files, resources and oversized streams. */
+    private fun readImage(uri: Uri): Bitmap? = try {
+        val bytes = contentResolver.openInputStream(uri)?.use { SharePrivacy.readBounded(it) }
+        if (bytes == null) null else {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val sample = SharePrivacy.sample(bounds.outWidth, bounds.outHeight)
+            if (sample == null) null else {
+                val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.let { bmp ->
+                    scaled(bmp, 720, 1800).also { if (bmp !== it) bmp.recycle() }
                 }
             }
         }
+    } catch (_: Exception) {
+        null
+    }
 
-        // U7：Toast 是副作用，写在组合体内会随 IME insets 重组反复弹 → 只在首帧弹一次
-        androidx.compose.runtime.LaunchedEffect(Unit) {
-            if (savedShot == null && textPreset.isEmpty()) {
-                Toast.makeText(this@ShareCaptureActivity, "未收到可识别的内容", Toast.LENGTH_SHORT).show()
-            }
+    /** Re-encode only image pixels. The preview can be displayed or retried concurrently. */
+    private fun compressForAi(preview: Bitmap): ByteArray {
+        val image = scaled(preview, 480, 1600)
+        return try {
+            val stream = ByteArrayOutputStream()
+            check(image.compress(Bitmap.CompressFormat.JPEG, 60, stream))
+            stream.toByteArray()
+        } finally {
+            if (image !== preview) image.recycle()
         }
     }
 
-    // Compose 里跨重组保持状态直接用 remember；此处无需额外封装
-
-    /** 从分享 Intent 提取内容：图片存私有目录，文本作商户预填 */
-    private fun extractFromIntent(intent: Intent?): Pair<String, File?> {
-        if (intent == null) return Pair("", null)
-        val type = intent.type ?: return Pair("", null)
-
-        if (type.startsWith("image/")) {
-            val uri: Uri = if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
-                @Suppress("DEPRECATION")
-                (intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM) ?: arrayListOf()).firstOrNull()
-            } else {
-                @Suppress("DEPRECATION")
-                intent.getParcelableExtra(Intent.EXTRA_STREAM)
-            } ?: return Pair("", null)
-            return Pair("", saveImage(uri))
-        }
-        if (type == "text/plain") {
-            val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: ""
-            val line = text.lineSequence().firstOrNull { it.isNotBlank() }?.take(30) ?: ""
-            return Pair(line, null)
-        }
-        return Pair("", null)
-    }
-
-    private fun saveImage(uri: Uri): File? {
-        return runCatching {
-            val dir = File(getFilesDir(), "shots").apply { mkdirs() }
-            val name = "shot_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"
-            val out = File(dir, name)
-            val bmp = decodeScaled(contentResolver, uri, 720) ?: return null
-            out.outputStream().use { fos ->
-                bmp.compress(Bitmap.CompressFormat.JPEG, 60, fos)
-            }
-            out
-        }.getOrNull()
-    }
-
-    /** AI 识别用的再压缩：最长边 480，质量 55，控制 base64 体积 */
-    private fun compressForAi(file: File): ByteArray {
-        val bmp = decodeScaled(file, 480) ?: return ByteArray(0)
-        val bos = ByteArrayOutputStream()
-        bmp.compress(Bitmap.CompressFormat.JPEG, 55, bos)
-        return bos.toByteArray()
-    }
-
-    private fun decodeScaled(file: File, maxW: Int): Bitmap? = runCatching {
-        android.graphics.BitmapFactory.decodeFile(file.absolutePath)?.let { b ->
-            scaleDown(b, maxW)
-        }
-    }.getOrNull()
-
-    private fun decodeScaled(resolver: android.content.ContentResolver, uri: Uri, maxW: Int): Bitmap? =
-        runCatching {
-            android.graphics.BitmapFactory.decodeStream(resolver.openInputStream(uri))?.let { b ->
-                scaleDown(b, maxW)
-            }
-        }.getOrNull()
-
-    private fun scaleDown(b: Bitmap, maxW: Int): Bitmap {
-        if (b.width <= maxW) return b
-        val ratio = maxW.toFloat() / b.width
-        val scaled = Bitmap.createScaledBitmap(b, maxW, (b.height * ratio).toInt().coerceAtLeast(1), true)
-        if (scaled != b) b.recycle()
-        return scaled
+    private fun scaled(bmp: Bitmap, width: Int, height: Int): Bitmap {
+        val ratio = minOf(width.toDouble() / bmp.width, height.toDouble() / bmp.height)
+        if (ratio >= 1.0) return bmp
+        return Bitmap.createScaledBitmap(bmp, (bmp.width * ratio).toInt().coerceAtLeast(1),
+            (bmp.height * ratio).toInt().coerceAtLeast(1), true)
     }
 }

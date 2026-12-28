@@ -1,5 +1,8 @@
 package com.shanji.app.ui
 
+import com.shanji.app.data.MealHabits
+import androidx.compose.material.icons.outlined.Schedule
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.Animatable
@@ -48,7 +51,14 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.border
+import com.shanji.app.data.budgetProposal
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.outlined.ShowChart
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
@@ -94,6 +104,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import com.shanji.app.ui.common.IosAlert
 import com.shanji.app.ui.common.IosDivider
@@ -391,7 +403,7 @@ private suspend fun LazyListState.scrollToBottom() {
     scrollToItem(total - 1)
     val info = layoutInfo
     val last = info.visibleItemsInfo.lastOrNull() ?: return
-    android.util.Log.d(
+    if (com.shanji.app.BuildConfig.DEBUG) android.util.Log.d(
         "SHANJI",
         "scrollToBottom target=${total - 1} nowLastIdx=${last.index} " +
             "lastEnd=${last.offset + last.size} viewportEnd=${info.viewportEndOffset}"
@@ -468,13 +480,18 @@ fun ChatScreen(
     // v1.36：会话消息首次加载完成的 id。自动发送必须等它 —— 否则 send() 先加进内存的
     // 用户气泡会被加载协程的 items.clear() 抹掉（技能一键运行踩到过）。
     var loadedConvId by remember { mutableStateOf<String?>(null) }
-    var input by remember { mutableStateOf("") }
+    var draft by androidx.compose.runtime.saveable.rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue())
+    }
+    val composer = remember { FocusRequester() }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    var proposedBudget by remember { mutableStateOf<com.shanji.app.data.BudgetProposal?>(null) }
+    proposedBudget?.let { ProposalDialog(it) { proposedBudget = null } }
     var startPending by remember { mutableStateOf(false) } // POST /chat/task 进行中
     // v1.25：本轮已跑了几次工具调用（0 = 首轮还没执行工具）。超过 MAX_TOOL_ROUNDS 就收束成纯对话轮。
     var toolRound by remember { mutableStateOf(0) }
     var showHistory by remember { mutableStateOf(false) }   // 历史抽屉：挂载标志（含退场动画期）
     var drawerOpen by remember { mutableStateOf(false) }    // 抽屉动画目标态
-    var conversations by remember { mutableStateOf<List<com.shanji.app.data.db.ConversationEntity>>(emptyList()) }
     var renameTarget by remember { mutableStateOf<com.shanji.app.data.db.ConversationEntity?>(null) }
     // U3：删除会话/消息先确认，误触不再直接丢整段对话
     var confirmDelConv by remember { mutableStateOf<com.shanji.app.data.db.ConversationEntity?>(null) }
@@ -603,6 +620,7 @@ fun ChatScreen(
     fun monthContext(viewYm: java.time.YearMonth): String {
         val txs = AppStore.store.txs
         val now = YearMonth.now()
+        val meals = MealHabits(txs)
         val sb = StringBuilder()
         // ===== 固定段：先拼不随对话增长的锚点信息 =====
         // A-06：日期锚点/账户/今日与本月已花——缺了它 AI 答不了「昨天花了多少」「我微信花了多少」；
@@ -620,7 +638,7 @@ fun ChatScreen(
         run {
             val monthExpense = Ledger.monthSummary(txs, now).expense
             if (monthExpense > 0) {
-                val fc = com.shanji.app.data.SpendForecast.of(now, monthExpense, AppStore.budgets.total())
+                val fc = com.shanji.app.data.SpendForecast.of(now, monthExpense, AppStore.budgets.total(), today, AppStore.recurring.list.toList())
                 sb.append("[节奏] ").append(com.shanji.app.data.SpendForecast.aiLine(fc)).append('\n')
             }
         }
@@ -686,7 +704,7 @@ fun ChatScreen(
                 val d = toLocalDateTime(t.ts)
                 val sign = if (t.type == "expense") "-" else if (t.type == "income") "+" else "±"
                 // B-3/A-04：带上账单 id，模型才拿得到 tx_update/tx_delete 的定位参数（客户端会再校验存在性）
-                sb.append("${d.monthValue}-${d.dayOfMonth} ${t.merchant} ")
+                sb.append("${d.monthValue}-${d.dayOfMonth} ${t.merchant} ${meals.label(t).orEmpty()} ")
                     .append("${Categories.of(t.category).label} $sign¥${fmtAmount(t.amount)} id=${t.id}\n")
             }
         }
@@ -734,7 +752,7 @@ fun ChatScreen(
             val req = AiChatReq(
                 capMemory(mem).map { AiChatMsg(it.first, it.second) },
                 monthContext(viewYm), persona,
-                if (more) AiTools.requestTools(disabledTools) else null
+                if (more) AiTools.requestTools(disabledTools, meals = mem.takeLast(4).any { MealHabits.explicit(it.second) != null }) else null
             )
             runCatching { ChatStreamManager.start(ctx, cid, req, allowAct = more) }
                 .onSuccess {
@@ -743,7 +761,7 @@ fun ChatScreen(
                 }
                 .onFailure {
                     startPending = false
-                    android.util.Log.w("SHANJI", "round2 start fail: ${it.message}")
+                    android.util.Log.w("SHANJI", "round2 start fail: ${it.javaClass.simpleName}")
                     val msg = it.message ?: "没查成，稍后再试"
                     // T-5：本地发起失败同样走统一失败态（role=error → 气泡位置给一行提示 + 重试）；
                     // 落库也用 "error"（ChatStore 约定：失败消息只给 UI 看，不进模型上下文）
@@ -764,13 +782,14 @@ fun ChatScreen(
         val cat = params["category"]?.toString()?.trim('"') ?: ""
         val month = params["month"]?.toString()?.trim('"') ?: YearMonth.now().toString()
         val ym = runCatching { YearMonth.parse(month) }.getOrDefault(YearMonth.now())
+        val habits = MealHabits(AppStore.store.txs)
         val hits = AppStore.store.txs.filter { t ->
             val inMonth = YearMonth.from(
                 java.time.Instant.ofEpochMilli(t.ts).atZone(java.time.ZoneId.systemDefault())
             ) == ym
-            val matchKw = keyword.isBlank() || t.merchant.contains(keyword) || t.note.contains(keyword)
+            val matchKw = habits.matches(t, keyword)
             val matchCat = cat.isBlank() || t.category == cat
-            inMonth && matchKw && matchCat
+            t.type == "expense" && inMonth && matchKw && matchCat
         }
         val total = hits.sumOf { if (it.type == "expense") it.amount else 0.0 }
         // 带 id：模型拿到查询结果后才能给 tx_update/tx_delete 出定位参数（B-3/A-04）
@@ -1280,40 +1299,10 @@ fun ChatScreen(
         when (btn.fn) {
             "queryTx" -> traceQuery = btn.params.mapValues { it.value.toString().trim('"') }
             "budget_set" -> {
-                val amount = btn.params["amount"]?.toString()?.trim('"')?.toDoubleOrNull() ?: 0.0
-                if (amount > 0) {
-                    val scope = btn.params["scope"]?.toString()?.trim('"') ?: "total"
-                    val cat = btn.params["category"]?.toString()?.trim('"') ?: ""
-                    if (scope == "category") {
-                        // G11：分类 key 合法性校验，非法则忽略并提示
-                        val catKey = com.shanji.app.data.normalizeCatKey(cat)
-                        if (catKey == null) {
-                            android.widget.Toast.makeText(
-                                ctx, "分类「$cat」不认识，预算没设置", android.widget.Toast.LENGTH_SHORT
-                            ).show()
-                        } else {
-                            // A-21：卡片按钮设预算与对话入口同一待遇——记旧值，提示条可撤销
-                            val old = AppStore.budgets.list.firstOrNull {
-                                it.scope == "category" && it.category == catKey
-                            }?.amount
-                            AppStore.budgets.set("category", catKey, amount)
-                            AppSnack.show(ctx, "已设置${Categories.of(catKey).label}预算 ¥${fmtAmount(amount)}", "撤销") {
-                                AppStore.budgets.set("category", catKey, old ?: 0.0)
-                            }
-                        }
-                    } else {
-                        val old = AppStore.budgets.total()
-                        AppStore.budgets.set("total", "", amount)
-                        AppSnack.show(ctx, "已设置总预算 ¥${fmtAmount(amount)}", "撤销") {
-                            AppStore.budgets.set("total", "", old)
-                        }
-                    }
-                } else {
-                    // U1：AI 没给金额时不能静默无反应
-                    android.widget.Toast.makeText(
-                        ctx, "AI 没给金额，去预算设置里手动填一下", android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                }
+                proposedBudget = btn.budgetProposal()
+                if (proposedBudget == null) android.widget.Toast.makeText(
+                    ctx, "无法识别预算分类，请在预算设置中手动填写", android.widget.Toast.LENGTH_SHORT
+                ).show()
             }
             "addTx" -> {
                 val amount = btn.params["amount"]?.toString()?.trim('"')?.toDoubleOrNull() ?: 0.0
@@ -1356,11 +1345,11 @@ fun ChatScreen(
     // ===== 历史抽屉（覆盖层，left/right 位移，禁 transform）=====
     var drawerJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
-    /** 打开抽屉：先加载会话列表；挂载后下一帧再翻目标态产生滑入动画 */
+    /** 打开抽屉：挂载后下一帧再翻目标态产生滑入动画 */
     fun openDrawer() {
+        focus.clearFocus()
         drawerJob?.cancel()
         drawerJob = scope.launch {
-            conversations = withContext(Dispatchers.IO) { ChatStore.list(ctx) }
             showHistory = true
             delay(32) // 等首帧以 -width 初始位挂载
             drawerOpen = true
@@ -1369,10 +1358,11 @@ fun ChatScreen(
 
     /** 关闭抽屉：先滑出，动画结束再卸载（与 openDrawer 互斥，防止半开半关竞态） */
     fun closeDrawer() {
+        focus.clearFocus()
         drawerJob?.cancel()
         drawerJob = scope.launch {
             drawerOpen = false
-            delay(320)
+            if (!reducedMotion) delay(285)
             showHistory = false
         }
     }
@@ -1384,17 +1374,51 @@ fun ChatScreen(
         closeDrawer()
     }
 
+    var creating by remember { mutableStateOf(false) }
+    fun startConversation() {
+        if (creating) return
+        if (convId != null && loadedConvId == convId && items.isEmpty() && !busy) {
+            closeDrawer()
+            return
+        }
+        creating = true
+        scope.launch {
+            try {
+                openConversation(ChatStore.openBlank(ctx).id)
+            } finally {
+                creating = false
+            }
+        }
+    }
+
     // 返回键：先关抽屉（重命名对话框是独立窗口，系统返回先关它），绝不直接退出 App
     BackHandler(enabled = showHistory) { closeDrawer() }
 
+    var quickTool by remember { mutableStateOf("") }
+    var planned by remember { mutableStateOf("" to 0.0) }
+    when (quickTool) {
+        "购买分析" -> ShoppingSheet(AppStore.store.txs, { quickTool = "" }, planned.first, planned.second)
+        "生活实验室" -> TrialSheet(AppStore.store.txs) { quickTool = "" }
+        "今天吃什么" -> TodaySheet(AppStore.store.txs, { quickTool = "" })
+    }
+
     fun send() {
-        val q = input.trim()
+        val q = draft.text.trim()
         if (q.isEmpty() || busy) return
+        val shortcut = com.shanji.app.data.localShortcut(q)
+        if (shortcut != null && !startPending) {
+            focus.clearFocus()
+            planned = shortcut.name to shortcut.price
+            quickTool = shortcut.tool
+            draft = TextFieldValue()
+            return
+        }
         val cid = convId ?: return
-        input = ""; startPending = true; toolRound = 0
+        focus.clearFocus()
+        draft = TextFieldValue(); startPending = true; toolRound = 0
         showStoppedHint = false // UI#13：开始新一轮，「已停止」提示只属于上一条
         // v1.39 脱敏：原来打 q.take(30)，用户原话进了 logcat（隐私外泄）。只留长度可排障
-        android.util.Log.d("SHANJI", "send: 发送 qLen=${q.length}")
+        if (com.shanji.app.BuildConfig.DEBUG) android.util.Log.d("SHANJI", "send: 发送 qLen=${q.length}")
         items.add(ChatItem("u${System.nanoTime()}", "user", q))
         // 规则5：用户发送 → 强制滚到底（即使此前在上面翻历史）；reduced-motion 跳过平滑
         isAtBottom = true
@@ -1404,7 +1428,7 @@ fun ChatScreen(
         }
         scope.launch {
             withContext(Dispatchers.IO) { ChatStore.append(ctx, cid, "user", q) }
-            android.util.Log.d("SHANJI", "send: user 已入库")
+            if (com.shanji.app.BuildConfig.DEBUG) android.util.Log.d("SHANJI", "send: user 已入库")
             // A-11：记忆压缩改成「发出之后后台触发」——压缩要另调一次 AI（秒级），
             // 串在发送主链路上等于让用户白等；这里只投递任务，不 await
             ChatStore.compressAsync(ctx, cid)
@@ -1412,7 +1436,20 @@ fun ChatScreen(
                 ChatStore.maybeAutoTitle(ctx, cid, q)
                 ChatStore.buildMemory(ctx, cid)
             }
-            android.util.Log.d("SHANJI", "send: memory 构建完成 msgs=${mem.size}")
+            val mealAnswer = com.shanji.app.data.mealAnswer(q, AppStore.store.txs, viewYm)
+            if (mealAnswer != null) {
+                try {
+                    val reply = ChatStore.append(ctx, cid, "assistant", mealAnswer)
+                    if (convId == cid && items.none { it.id == reply.id }) {
+                        items.add(ChatItem(reply.id, "assistant", mealAnswer))
+                        listState.scrollToBottom()
+                    }
+                } finally {
+                    startPending = false
+                }
+                return@launch
+            }
+            if (com.shanji.app.BuildConfig.DEBUG) android.util.Log.d("SHANJI", "send: memory 构建完成 msgs=${mem.size}")
             // v1.33：每轮发送前评估一次工具健康度——低采纳自动关，回升自动恢复（阈值 70/75 迟滞）。
             // 只在真有开关动作时提示一次，避免每轮都打扰；观察期结束不打扰（那是后台过渡）。
             val health = withContext(Dispatchers.IO) {
@@ -1436,9 +1473,9 @@ fun ChatScreen(
             val disabledTools = withContext(Dispatchers.IO) {
                 com.shanji.app.data.ToolHealth.disabled(ctx)
             }
-            val toolDefs = AiTools.requestTools(disabledTools)
+            val toolDefs = AiTools.requestTools(disabledTools, meals = MealHabits.explicit(q) != null)
             // 留一行可核查日志：自动关工具到底关没关，看这里就能确认（验收/排障都用得上）
-            android.util.Log.d("SHANJI", "AI tools disabled=$disabledTools count=${toolDefs?.size ?: -1}")
+            if (com.shanji.app.BuildConfig.DEBUG) android.util.Log.d("SHANJI", "AI tools disabled=$disabledTools count=${toolDefs?.size ?: -1}")
             // v1.25：首轮声明工具集 → 模型用 tool_calls 而不是正文 #ACT#（二轮不传，避免动作循环）
             val req = AiChatReq(
                 capMemory(mem).map { AiChatMsg(it.first, it.second) },
@@ -1448,7 +1485,7 @@ fun ChatScreen(
                 .onSuccess { startPending = false } // 气泡与增量由快照同步负责
                 .onFailure {
                     startPending = false
-                    android.util.Log.w("SHANJI", "send start fail: ${it.message}")
+                    android.util.Log.w("SHANJI", "send start fail: ${it.javaClass.simpleName}")
                     val msg = it.message ?: "没查成，稍后再试"
                     // T-5：发起就失败（断网/服务挂）同样标 error → 显示统一失败条，可一键重试；
                     // 落库也用 "error"（失败文案不进模型上下文，见 ChatStore.buildMemory）
@@ -1467,12 +1504,12 @@ fun ChatScreen(
     // 用 rememberUpdatedState 读最新值：协程里 delay 之后读到的必须是当前状态，不是启动瞬间的捕获值。
     val autoPromptReady by rememberUpdatedState(convId != null && loadedConvId == convId)
     val autoPromptBusy by rememberUpdatedState(busy)
-    val autoPromptInput by rememberUpdatedState(input)
+    val autoPromptInput by rememberUpdatedState(draft.text)
     LaunchedEffect(autoPrompt, convId, loadedConvId, busy) {
         val p = autoPrompt
         if (p.isNullOrBlank()) return@LaunchedEffect
         if (autoPromptReady && !autoPromptBusy && autoPromptInput.isBlank()) {
-            input = p
+            draft = TextFieldValue(p)
             onAutoPromptConsumed()
             send()
             return@LaunchedEffect
@@ -1525,20 +1562,8 @@ fun ChatScreen(
         stoppedIds.clear()
         showStoppedHint = false
         val msgs = withContext(Dispatchers.IO) { ChatStore.messages(ctx, cid) }
-        // v1.39 脱敏：去掉 lastHead=${...content.take(30)}（AI 正文片段进 logcat），只留 id 与长度
-        android.util.Log.d(
-            "SHANJI",
-            "conv load id=${cid.take(6)} count=${msgs.size} " +
-                "lastId=${msgs.lastOrNull()?.id?.take(8)} lastLen=${msgs.lastOrNull()?.content?.length ?: 0}"
-        )
         items.clear()
         visible(msgs).forEach { items.add(ChatItem(it.id, it.role, cleanText(it.content))) }
-        android.util.Log.d(
-            "SHANJI",
-            "conv items.size=${items.size} detail=" + items.mapIndexed { i, c ->
-                "$i:${c.id.take(6)}:${c.text.length}"
-            }.joinToString(",")
-        )
         // 消息已灌进 items：此刻起才允许外部自动发送（见 autoPrompt 的 loadedConvId 闸门）
         loadedConvId = cid
         isAtBottom = true
@@ -1590,7 +1615,6 @@ fun ChatScreen(
                     }
                     val act = ChatStreamManager.consumeAct(t.messageId)
                     if (act != null) {
-                        android.util.Log.d("SHANJI", "act consumed id=${t.messageId.take(8)}")
                         handleAct(act, cid)
                     }
                 }
@@ -1602,7 +1626,7 @@ fun ChatScreen(
 
     Column(
         Modifier.fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface)
+            .background(if (hasMessages) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.background)
             .imePadding() // 键盘弹出时输入框顶到键盘上方
             // 右滑打开历史抽屉（抽屉挂载时其遮罩在上层，本 Column 不在命中路径，不会误触发）
             .pointerInput(Unit) {
@@ -1626,14 +1650,27 @@ fun ChatScreen(
                 Icon(Icons.Filled.History, "历史对话", tint = Primary, modifier = Modifier.size(22.dp))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(28.dp).background(Primary, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("闪", color = androidx.compose.ui.graphics.Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
+                Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(19.dp))
                 Spacer(Modifier.width(7.dp))
-                Text("问账本", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                if (hasMessages) {
+                    var openTools by remember { mutableStateOf(false) }
+                    Box {
+                        Row(Modifier.heightIn(min = 44.dp).clickable { openTools = true }, verticalAlignment = Alignment.CenterVertically) {
+                            Text("账本助手", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Outlined.KeyboardArrowDown, "展开工具", Modifier.size(18.dp))
+                        }
+                        androidx.compose.material3.DropdownMenu(openTools, { openTools = false },
+                            shape = RoundedCornerShape(16.dp), containerColor = MaterialTheme.colorScheme.surface) {
+                            listOf("购买分析", "生活实验室", "今天吃什么").forEach { tool ->
+                                androidx.compose.material3.DropdownMenuItem(text = { Text(tool) }, onClick = {
+                                    openTools = false
+                                    planned = "" to 0.0
+                                    quickTool = tool
+                                })
+                            }
+                        }
+                    }
+                } else Text("账本助手", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 // v1.22：有待办时页头给入口（点击进 AI 记忆页的 Agent 待办段）
                 if (todoCount > 0) {
                     Text(
@@ -1647,12 +1684,7 @@ fun ChatScreen(
                 }
             }
             IconButton(
-                onClick = {
-                    scope.launch {
-                        val c = withContext(Dispatchers.IO) { ChatStore.newConversation(ctx) }
-                        openConversation(c.id)
-                    }
-                },
+                onClick = ::startConversation,
                 modifier = Modifier.align(Alignment.CenterEnd)
             ) {
                 Icon(Icons.Filled.Add, "新对话", tint = Primary, modifier = Modifier.size(24.dp))
@@ -1662,39 +1694,19 @@ fun ChatScreen(
         // 列表区包进 Box：回到底部按钮悬浮其上（规则4）
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (!hasMessages) {
-                // 欢迎态：头像 + 建议问法（像新短信会话）
-                Column(
-                    Modifier.fillMaxSize().padding(horizontal = 28.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(
-                        Modifier.size(72.dp).background(Primary.copy(alpha = 0.12f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("闪", fontSize = 30.sp, fontWeight = FontWeight.SemiBold, color = Primary)
+                ChatStart(viewYm, onTool = { tool ->
+                    planned = "" to 0.0
+                    quickTool = tool
+                }, onCategory = { category ->
+                    traceQuery = mapOf("month" to viewYm.toString(), "category" to category, "type" to "expense")
+                }, onPrompt = { prompt ->
+                    if (draft.text.isBlank()) {
+                        draft = TextFieldValue(prompt, TextRange(prompt.length))
+                        composer.requestFocus()
+                    } else {
+                        android.widget.Toast.makeText(ctx, "输入框里还有草稿，请先发送或清空", android.widget.Toast.LENGTH_SHORT).show()
                     }
-                    Spacer(Modifier.height(12.dp))
-                    Text("问账本", fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(24.dp))
-                    listOf(
-                        "这个月花了多少",
-                        "外卖花了几笔",
-                        "记一笔打车 20",
-                        "哪类花得最多"
-                    ).forEach { q ->
-                        Text(
-                            q, fontSize = 15.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 5.dp)
-                                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(18.dp))
-                                .clickable { input = q; send() }
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                        )
-                    }
-                }
+                })
             } else {
                 LazyColumn(
                     state = listState,
@@ -1709,7 +1721,7 @@ fun ChatScreen(
                             val self = items.indexOfFirst { it.id == m.id }
                             val prev = if (self <= 0) null else
                                 items.take(self).lastOrNull { it.role == "user" }
-                            if (prev == null) null else ({ input = prev.text; send() })
+                            if (prev == null) null else ({ draft = TextFieldValue(prev.text); send() })
                         } else null
                         ChatBubble(
                             m = m,
@@ -1724,6 +1736,10 @@ fun ChatScreen(
                             onTrace = { traceLink(it) },
                             onRetry = onRetry
                         )
+                        if (m.role == "assistant" && !m.streaming && m.text.isNotBlank()) {
+                            val question = items.takeWhile { it.id != m.id }.lastOrNull { it.role == "user" && !it.text.startsWith("[系统]") }?.text.orEmpty()
+                            PinAnswer(question, m.text)
+                        }
                     }
                     if (busy && items.lastOrNull()?.text?.isEmpty() != true) {
                         item { TypingIndicator() }
@@ -1763,68 +1779,53 @@ fun ChatScreen(
             }
         }
 
-        // iMessage 输入栏：灰色胶囊 + 蓝色圆形上箭头发送
+        if (showStoppedHint) Text("已停止显示，后台仍会完成回复", color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 12.sp, modifier = Modifier.padding(horizontal = 18.dp))
+        val canSend = draft.text.isNotBlank() && !busy && convId != null && loadedConvId == convId
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.Bottom
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)
+                .clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surface)
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(24.dp))
+                .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                Modifier
-                    .weight(1f)
-                    .heightIn(min = 38.dp)
-                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(19.dp))
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                BasicTextField(
-                    value = input,
-                    onValueChange = { input = it.take(200) },
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        fontSize = 17.sp,
-                        color = MaterialTheme.colorScheme.onSurface
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                    decorationBox = { inner ->
-                        Box {
-                            if (input.isEmpty()) {
-                                Text(
-                                    "问点什么",
-                                    fontSize = 17.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                                )
-                            }
-                            inner()
-                        }
+            BasicTextField(
+                value = draft,
+                onValueChange = { if (it.text.length <= 200 || it.text.length < draft.text.length) draft = it },
+                maxLines = 4,
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(Primary),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Send),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { if (canSend) send() }),
+                textStyle = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, color = MaterialTheme.colorScheme.onSurface),
+                modifier = Modifier.weight(1f).focusRequester(composer).padding(vertical = 8.dp),
+                decorationBox = { inner ->
+                    Box {
+                        if (draft.text.isEmpty()) Text("问账本，或说一笔收支", fontSize = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        inner()
                     }
-                )
+                }
+            )
+            if (draft.text.isNotEmpty()) IconButton(onClick = { draft = TextFieldValue(); focus.clearFocus() }) {
+                Icon(Icons.Filled.Close, "清空草稿", Modifier.size(18.dp))
             }
-            Spacer(Modifier.width(8.dp))
-            val canSend = input.isNotBlank() && !busy
-            Box(
-                Modifier
-                    .size(32.dp)
-                    .background(
-                        if (canSend) Primary else MaterialTheme.colorScheme.surfaceVariant,
-                        CircleShape
-                    )
-                    .clickable(enabled = canSend) { send() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Filled.ArrowUpward,
-                    "发送",
-                    tint = if (canSend) androidx.compose.ui.graphics.Color.White
-                           else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
+            if (busy && !startPending) {
+                IconButton(onClick = { stopStreaming() }) {
+                    Icon(Icons.Outlined.StopCircle, "停止显示回复", Modifier.size(32.dp))
+                }
+            } else IconButton(onClick = { send() }, enabled = canSend) {
+                Box(Modifier.size(40.dp).background(if (canSend) Primary else MaterialTheme.colorScheme.surfaceVariant, CircleShape),
+                    contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.ArrowUpward, "发送", tint = if (canSend) MaterialTheme.colorScheme.onPrimary
+                        else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+                }
             }
         }
     }
 
-    // ===== 历史抽屉：覆盖层滑入（left/right 位移，禁 transform；宽 = 80vw 动态上限）=====
+    // ===== 历史抽屉：覆盖层滑入（left/right 位移，禁 transform；宽 = 87vw 动态上限）=====
     if (showHistory) {
-        val drawerWidth = with(LocalConfiguration.current) { screenWidthDp.dp * 0.8f }
+        val drawerWidth = with(LocalConfiguration.current) { (screenWidthDp.dp * 0.87f).coerceAtMost(408.dp) }
         val offsetX by animateDpAsState(
             if (drawerOpen) 0.dp else -drawerWidth,
             if (reducedMotion) snap() else tween(280)
@@ -1854,64 +1855,16 @@ fun ChatScreen(
                         indication = null
                     ) { closeDrawer() }
             )
-            // 抽屉面板：Modifier.offset 是布局位移（left/right），非 transform
-            Column(
-                Modifier
-                    .align(Alignment.CenterStart)
-                    .offset(x = offsetX)
-                    .fillMaxHeight()
-                    .fillMaxWidth(0.8f)
-                    .background(MaterialTheme.colorScheme.surface)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("历史对话", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.weight(1f))
-                    IconButton(onClick = { closeDrawer() }) {
-                        Icon(Icons.Filled.Close, "关闭", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                if (conversations.isEmpty()) {
-                    Text(
-                        "还没有对话", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-                    )
-                }
-                conversations.forEach { c ->
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            Modifier.weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .clickable { openConversation(c.id) }
-                                .padding(vertical = 4.dp),
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text(c.title, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                            Text(
-                                java.time.Instant.ofEpochMilli(c.updatedAt)
-                                    .atZone(java.time.ZoneId.systemDefault())
-                                    .format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm")),
-                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        IconButton(onClick = {
-                            renameTarget = c; renameText = c.title
-                        }) {
-                            Text("改名", fontSize = 12.sp, color = Primary)
-                        }
-                        IconButton(onClick = { confirmDelConv = c }) {
-                            Icon(Icons.Filled.Delete, "删除", tint = Red, modifier = Modifier.height(18.dp))
-                        }
-                    }
-                }
-                Spacer(Modifier.height(24.dp))
-            }
+            ChatHistory(
+                modifier = Modifier.align(Alignment.CenterStart).offset(x = offsetX)
+                    .fillMaxHeight().width(drawerWidth),
+                activeId = convId,
+                onClose = ::closeDrawer,
+                onNew = ::startConversation,
+                onSelect = ::openConversation,
+                onRename = { renameTarget = it; renameText = it.title },
+                onDelete = { confirmDelConv = it }
+            )
         }
     }
 
@@ -1954,7 +1907,6 @@ fun ChatScreen(
                 confirmDelConv = null
                 scope.launch {
                     withContext(Dispatchers.IO) { ChatStore.delete(ctx, c.id) }
-                    conversations = withContext(Dispatchers.IO) { ChatStore.list(ctx) }
                     if (c.id == convId) {
                         val next = withContext(Dispatchers.IO) { ChatStore.latestOrCreate(ctx) }
                         openConversation(next.id)
@@ -2176,7 +2128,6 @@ fun ChatScreen(
                 renameTarget?.let { t ->
                     scope.launch {
                         withContext(Dispatchers.IO) { ChatStore.rename(ctx, t.id, renameText) }
-                        conversations = withContext(Dispatchers.IO) { ChatStore.list(ctx) }
                     }
                     renameTarget = null
                 }
@@ -2220,7 +2171,7 @@ private fun ChatBubble(
                 m.text,
                 fontSize = 17.sp,
                 lineHeight = 22.sp,
-                color = androidx.compose.ui.graphics.Color.White,
+                color = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier
                     .pointerInput(m.id) { detectTapGestures(onLongPress = { onLongPress() }) }
                     .widthIn(max = maxBubble)
@@ -2235,7 +2186,7 @@ private fun ChatBubble(
             // 流式期间 displayText == bodyText（不补链，避免边生成边变蓝抖动），批次切割逻辑完全不受影响
             val dataVersion = com.shanji.app.data.AppStore.version.value
             val displayText = remember(bodyText, dataVersion, m.streaming) {
-                if (m.streaming) bodyText
+                if (m.streaming) com.shanji.app.data.TraceLinks.collapseTrace(bodyText)
                 else com.shanji.app.data.TraceLinks.ensure(
                     bodyText, com.shanji.app.data.AppStore.store.txs, java.time.YearMonth.now()
                 )
@@ -2249,7 +2200,7 @@ private fun ChatBubble(
                         )
                 }.getOrNull()
             }
-            // ===== 段落批次揭示：本地播放队列，攒到安全边界整批 ~520ms 淡入 =====
+            // ===== 段落批次揭示：本地播放队列，攒到安全边界整批淡入 =====
             val currentText by rememberUpdatedState(displayText)
             val currentStreaming by rememberUpdatedState(m.streaming)
             // v1.39：批次表初始化从「组合期直接写 SnapshotStateMap」挪到 effect 里。
@@ -2261,9 +2212,6 @@ private fun ChatBubble(
                     val instant = !(m.streaming && displayText.isEmpty())
                     batchCuts[m.id] = if (instant) listOf(displayText.length) else emptyList()
                     batchSettled[m.id] = if (instant) 1 else 0
-                    android.util.Log.d(
-                        "SHANJI", "batch init id=${m.id.take(6)} instant=$instant len=${displayText.length}"
-                    )
                 }
             }
             // 终态一律整段渲染：补链后文本长度会变（插入 [金额](shanji-trace:…)），
@@ -2297,9 +2245,6 @@ private fun ChatBubble(
                     val cut = nextRevealCut(text, revealed, streamDone = !streaming) ?: continue
                     if (cut <= revealed) continue
                     batchCuts[m.id] = cs + cut
-                    android.util.Log.d(
-                        "SHANJI", "batch id=${m.id.take(6)} [${revealed},$cut)/${text.length} streaming=$streaming"
-                    )
                 }
             }
 
@@ -2346,21 +2291,15 @@ private fun ChatBubble(
                                 // 只有光标、没有正文的空批次：不单独渲染气泡，直接标记已出队
                                 LaunchedEffect(m.id, i, cuts.size) { batchSettled[m.id] = i + 1 }
                             } else key(i) {
-                                val alpha = remember(m.id, i, cuts.size) {
-                                    Animatable(
-                                        if (i < (batchSettled[m.id] ?: 0)) 1f else 0f
-                                    )
+                                // 历史消息与定稿首帧直接可见，避免批次初始化抢先完成后透明度一直停在 0。
+                                val alpha = remember(m.id, m.streaming, i) {
+                                    Animatable(if (!m.streaming || i < (batchSettled[m.id] ?: 0)) 1f else 0f)
                                 }
-                                LaunchedEffect(m.id, i, cuts.size) {
-                                    if (i >= (batchSettled[m.id] ?: 0)) {
-                                        // 新批次：~520ms 淡入后定稿
-                                        if (reducedMotion) alpha.snapTo(1f)
-                                        else {
-                                            alpha.snapTo(0f)
-                                            alpha.animateTo(1f, tween(520))
-                                        }
-                                        batchSettled[m.id] = i + 1
-                                        android.util.Log.d("SHANJI", "batch settle id=${m.id.take(6)} idx=$i")
+                                LaunchedEffect(m.id, m.streaming, i) {
+                                    if (m.streaming) {
+                                        if (reducedMotion || i < (batchSettled[m.id] ?: 0)) alpha.snapTo(1f)
+                                        else alpha.animateTo(1f, tween(180))
+                                        batchSettled[m.id] = maxOf(batchSettled[m.id] ?: 0, i + 1)
                                     }
                                 }
                                 MarkdownText(
@@ -2396,27 +2335,13 @@ private fun AiCardView(card: com.shanji.app.data.net.AiCard, onClick: (com.shanj
     ) {
         Text(card.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         // T-1：AI 生成内容合规标识。只挂在结构化卡片上（普通气泡每条都挂会变成噪音，反而没人看）
-        com.shanji.app.ui.common.AiBadge()
+        if (card.buttons.any { it.params["origin"]?.toString()?.trim('"') == "mealLocal" }) {
+            com.shanji.app.ui.common.AiBadge(label = "本机计算 · 含餐次识别")
+        } else com.shanji.app.ui.common.AiBadge()
         card.lines.forEach {
             Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp)
         }
-        if (card.buttons.isNotEmpty()) {
-            // C-2：按钮改成 chip 流式换行——原来是一行 Row，按钮一多就被挤出屏幕/裁掉点击区；
-            // 触控目标（≥48dp）与样式保持不变，只是排布换成可换行的 ChipFlow
-            com.shanji.app.ui.common.ChipFlow(modifier = Modifier.padding(top = 4.dp)) {
-                card.buttons.forEach { btn ->
-                    Text(
-                        btn.label, fontSize = 13.sp, color = Primary,
-                        modifier = Modifier
-                            // U11+U14：触控目标 ≥48dp + 按钮语义（TalkBack 读作按钮）
-                            .defaultMinSize(minHeight = 48.dp)
-                            .background(Primary.copy(alpha = 0.12f), RoundedCornerShape(999.dp))
-                            .clickable(role = androidx.compose.ui.semantics.Role.Button) { onClick(btn) }
-                            .padding(horizontal = 14.dp, vertical = 7.dp)
-                    )
-                }
-            }
-        }
+        InsightActions(card.buttons, onClick)
     }
 }
 
@@ -2473,4 +2398,86 @@ private fun TypingIndicator() {
             )
         }
     }
+}
+
+@Composable
+private fun ChatStart(ym: YearMonth, onTool: (String) -> Unit, onCategory: (String) -> Unit, onPrompt: (String) -> Unit) {
+    val version = AppStore.version.value
+    val entries = remember(ym, version) { Ledger.monthTx(AppStore.store.txs, ym).filter { it.type == "expense" } }
+    val top = remember(entries) { Ledger.categoryBreakdown(entries).firstOrNull() }
+    val month = if (ym == YearMonth.now()) "本月" else "${ym.year}年${ym.monthValue}月"
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 14.dp)) {
+        Text("想了解哪笔开销？", fontWeight = FontWeight.Bold, fontSize = 26.sp, lineHeight = 34.sp)
+        Spacer(Modifier.height(15.dp))
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+            .background(androidx.compose.ui.graphics.Color(0xff1b1b1e)).padding(18.dp)) {
+            val white = androidx.compose.ui.graphics.Color.White
+            var masked by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${month}支出  ·  ${entries.size} 笔", fontSize = 13.sp, color = white.copy(alpha = .76f), modifier = Modifier.weight(1f))
+                IconButton(onClick = { masked = !masked }, modifier = Modifier.size(32.dp)) {
+                    Icon(if (masked) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                        if (masked) "显示支出" else "隐藏支出", Modifier.size(20.dp), tint = white.copy(alpha = .8f))
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(if (masked) "••••••" else "¥" + fmtAmount(entries.sumOf { it.amount }), fontSize = 31.sp, fontWeight = FontWeight.Bold, color = white)
+            if (top != null) {
+                Spacer(Modifier.height(12.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(white.copy(alpha = .16f)))
+                Row(Modifier.fillMaxWidth().clickable { onCategory(top.cat.key) }.heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(transactionIcon("expense", top.cat.key), null, Modifier.size(18.dp), tint = white)
+                    Spacer(Modifier.width(8.dp))
+                    Text("${top.cat.label}占比最高 · ${top.pct}%", color = white, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    Text("查明细  ›", color = white, fontSize = 13.sp)
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            listOf("购买分析" to Icons.Outlined.ShoppingBag, "生活实验室" to Icons.Outlined.Science).forEach { (label, glyph) ->
+                Surface(onClick = { onTool(label) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(17.dp)) {
+                    Row(Modifier.heightIn(min = 54.dp).padding(horizontal = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(glyph, null, Modifier.size(19.dp))
+                        Spacer(Modifier.width(9.dp))
+                        Text(label, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(22.dp))
+        Text("从账本提问", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(10.dp))
+        val category = top?.cat?.label ?: "餐饮"
+        val prompts = listOf(
+            Triple(Icons.AutoMirrored.Outlined.ShowChart, "比较月度开销", monthComparisonPrompt(ym)),
+            Triple(Icons.Outlined.Search, "查找${category}支出", "帮我找出${month}金额最高的三笔${category}支出。"),
+            Triple(Icons.Outlined.PieChart, "制定预算", "参考${month}的收支，给我一份分类预算建议。"),
+            Triple(Icons.Outlined.Edit, "一句话记账", "帮我记一笔支出，"),
+            Triple(Icons.Outlined.Schedule, "午饭账单", "这个月午饭花了多少钱？")
+        )
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.surface)) {
+            prompts.forEachIndexed { index, (icon, title, prompt) ->
+                if (index > 0) com.shanji.app.ui.common.IosDivider(54.dp)
+                Row(Modifier.fillMaxWidth().clickable { onPrompt(prompt) }.heightIn(min = 68.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(icon, null, Modifier.size(21.dp))
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(title, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                        Text(if (index == 3) "填入金额和事项，确认后入账" else prompt, fontSize = 12.sp,
+                            lineHeight = 17.sp, color = colors.onSurfaceVariant)
+                    }
+                    Icon(Icons.Outlined.SouthEast, "填入草稿", Modifier.size(17.dp), tint = colors.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+internal fun monthComparisonPrompt(ym: YearMonth): String {
+    fun label(value: YearMonth) = "${value.year}年${value.monthValue}月"
+    return "${label(ym)}和${label(ym.minusMonths(1))}相比，哪些分类的支出变化最大？"
 }

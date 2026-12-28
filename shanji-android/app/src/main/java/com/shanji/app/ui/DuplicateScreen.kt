@@ -1,5 +1,7 @@
 package com.shanji.app.ui
 
+import com.shanji.app.data.Ledgers
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -151,7 +153,7 @@ fun DuplicateScreen(onBack: () -> Unit, onEdit: (String) -> Unit) {
      * 而且账本数据也不该为了"找重复"整本出端。
      */
     fun runAiReview() {
-        if (aiGroups.isEmpty() || aiState == AiReviewState.Running) return
+        if (Ledgers.offline || aiGroups.isEmpty() || aiState == AiReviewState.Running) return
         aiState = AiReviewState.Running
         scope.launch {
             val cands = aiGroups.flatMap { g ->
@@ -232,7 +234,7 @@ fun DuplicateScreen(onBack: () -> Unit, onEdit: (String) -> Unit) {
             // ---- 标题栏 ----
             IosBackTitle("疑似重复账单", onBack) {
                 // 只有存在候选才可点：没有候选时调 AI 是纯浪费 token
-                TextButton(
+                if (!Ledgers.offline) TextButton(
                     onClick = { runAiReview() },
                     enabled = groups.isNotEmpty() && aiState != AiReviewState.Running
                 ) {

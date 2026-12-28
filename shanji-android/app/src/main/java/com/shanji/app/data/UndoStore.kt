@@ -79,7 +79,7 @@ object UndoStore {
         entry.at <= 0L || entry.at > now + 60_000L || now - entry.at > TTL_MS
 
     private fun prefs(context: Context) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        context.getSharedPreferences(com.shanji.app.data.Ledgers.key(context, PREFS), Context.MODE_PRIVATE)
 
     /** 覆盖写入一条撤销快照（同一时刻只保留最近一次） */
     fun put(context: Context, entry: UndoEntry) {

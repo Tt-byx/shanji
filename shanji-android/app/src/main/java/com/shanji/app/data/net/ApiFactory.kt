@@ -5,7 +5,7 @@ import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFact
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.logging.HttpLoggingInterceptor
+import okhttp3.ConnectionSpec
 import retrofit2.Retrofit
 import java.util.concurrent.TimeUnit
 
@@ -40,18 +40,17 @@ object ApiFactory {
 
     fun baseUrl(context: Context): String = DEFAULT_URL
 
-    private fun client(): OkHttpClient =
-        OkHttpClient.Builder()
+    // Never forward authentication to a redirect target or retry over plaintext.
+    internal fun client(timeout: Long = 30): OkHttpClient {
+        check(!com.shanji.app.BuildConfig.LOCAL_EDITION) { "本地版不提供网络服务" }
+        return OkHttpClient.Builder()
+            .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(10, TimeUnit.SECONDS)
-            // A16：同步读超时 15s 太紧——新设备首次同步要一次拉全部账单+账户+预算+固定支出，
-            // 几千行在慢网下 15s 直接被自己判死。放宽到 30s（服务端 pull 无分页参数，客户端侧续拉）。
-            .readTimeout(30, TimeUnit.SECONDS)
-            .addInterceptor(
-                HttpLoggingInterceptor().apply {
-                    level = HttpLoggingInterceptor.Level.BASIC
-                }
-            )
+            .readTimeout(timeout, TimeUnit.SECONDS)
             .build()
+    }
 
     private fun retrofit(context: Context): Retrofit {
         val url = baseUrl(context)
@@ -85,14 +84,16 @@ object ApiFactory {
      * 客户端原来 70s 会把还在跑的请求自己判死、白付一次调用费。抬到 90s 留足余量。
      */
     fun ai(context: Context): AiApi {
+        check(!com.shanji.app.data.Ledgers.offline) { "本机账本不提供联网服务" }
         cachedAi?.let { return it }
         val url = baseUrl(context)
-        val aiClient = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(90, TimeUnit.SECONDS)
+        val aiClient = client(90).newBuilder()
             // v1.25 补：读服务端回传的 token 用量（非流式端点走响应头）
             .addInterceptor { chain ->
-                val resp = chain.proceed(chain.request())
+                val request = chain.request()
+                if (com.shanji.app.data.Ledgers.offline) throw java.io.IOException("账本已切换")
+                val resp = chain.proceed(if (request.method == "POST") request.newBuilder()
+                    .header("Idempotency-Key", java.util.UUID.randomUUID().toString()).build() else request)
                 val pt = resp.header("X-Ai-Prompt-Tokens")?.toLongOrNull()
                 val ct = resp.header("X-Ai-Completion-Tokens")?.toLongOrNull()
                 if (pt != null || ct != null) {

@@ -28,9 +28,9 @@ class SkillAlarmReceiver : BroadcastReceiver() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 withTimeoutOrNull(50_000) { SkillScheduler.onFired(app, skillId) }
-                    ?: Log.w("SHANJI", "skill $skillId 超时，本轮跳过")
+                    ?: Log.w("SHANJI", "skill 超时，本轮跳过")
             } catch (t: Throwable) {
-                Log.w("SHANJI", "skill $skillId 失败: $t")
+                Log.w("SHANJI", "skill 失败: ${t.javaClass.simpleName}")
             } finally {
                 // 重排必须在 finish 之前 await 完：finish 之后系统随时可能回收进程，
                 // 那一次闹钟就永久丢了（只能等下次打开 App 才补）。

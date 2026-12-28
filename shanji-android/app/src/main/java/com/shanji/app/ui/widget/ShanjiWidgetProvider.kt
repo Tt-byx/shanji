@@ -36,6 +36,14 @@ class ShanjiWidgetProvider : AppWidgetProvider() {
 }
 
 object WidgetViews {
+    fun hidden(context: Context) = RemoteViews(context.packageName, R.layout.widget_summary).apply {
+        setTextViewText(R.id.widget_month_label, "闪记")
+        setTextViewText(R.id.widget_month_spend, "已隐藏")
+        setTextViewText(R.id.widget_today_spend, "")
+        setTextViewText(R.id.widget_budget, "打开闪记查看")
+        setOnClickPendingIntent(R.id.widget_root, openApp(context, 7101, "home"))
+    }
+
 
     fun build(context: Context, snapshot: WidgetUpdater.Snapshot): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_summary)

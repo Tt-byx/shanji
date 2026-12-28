@@ -29,10 +29,6 @@ interface TxDao {
     @Query("SELECT * FROM txs")
     suspend fun listAllWithDeleted(): List<TxEntity>
 
-    /** v1.38：按 id 批量取（同步清脏前复核 updatedAt 用），避免拿过期 id 快照清掉新改动 */
-    @Query("SELECT * FROM txs WHERE id IN (:ids)")
-    suspend fun listByIds(ids: List<String>): List<TxEntity>
-
     @Query("SELECT COUNT(*) FROM txs WHERE deleted = 0")
     suspend fun count(): Int
 
@@ -50,6 +46,9 @@ interface TxDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(tx: TxEntity)
+
+    @Insert
+    suspend fun insertNew(tx: TxEntity)
 
     @Update
     suspend fun update(tx: TxEntity)
@@ -106,8 +105,8 @@ interface TxDao {
     @Query("SELECT COUNT(*) FROM txs WHERE dirty = 1 AND deleted = 0")
     suspend fun countDirtyActive(): Int
 
-    @Query("UPDATE txs SET dirty = 0 WHERE id IN (:ids)")
-    suspend fun clearDirty(ids: List<String>)
+    @Query("UPDATE txs SET dirty = 0 WHERE id = :id AND updatedAt = :sentAt")
+    suspend fun acknowledge(id: String, sentAt: Long)
 
     /**
      * v1.34.1：把本机全部账单（含墓碑）重新标为待同步。

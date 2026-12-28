@@ -156,7 +156,7 @@ public class McpTools {
          *
          * 这里改成 try/catch/finally：
          *   - 成功：ok=1，resultLen=返回内容长度；
-         *   - 失败：ok=0，resultLen=异常消息长度，error=异常消息前 300 字，异常原样抛回；
+         *   - 失败：ok=0，resultLen=异常类型名称长度，error=异常类型，异常原样抛回；
          *   - finally 只做审计写入，不吞异常、不改返回值。
          * 审计写入自身失败仍然只 log.warn：审计是旁路，绝不允许它改变工具调用结果或异常。
          */
@@ -169,8 +169,8 @@ public class McpTools {
             return result;
         } catch (Exception e) {
             ok = false;
-            // getMessage 可能为 null（自定义异常没带消息）：退回异常类名，至少留下「哪种失败」
-            error = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            // 仅记录异常类型，底层服务和数据库错误可能含账单或凭证
+            error = e.getClass().getSimpleName();
             throw e;
         } finally {
             // 记的是「谁、用哪个工具、什么参数、成功没有、拿回/报错多少字」，不存结果正文
@@ -188,7 +188,7 @@ public class McpTools {
                     .at(at)
                     .build());
             } catch (Exception e) {
-                log.warn("mcp audit write failed (tool={} ok={}): {}", name, ok, e.toString());
+                log.warn("MCP audit write failed: {}", e.getClass().getSimpleName());
             }
         }
     }
@@ -430,7 +430,6 @@ public class McpTools {
             .deleted(0)
             .build();
         txRepo.save(tx);
-        log.info("mcp add_transaction user={} id={} amount={}", userId, tx.getId(), amount);
         return out(Map.of("ok", true, "id", tx.getId()));
     }
 
@@ -449,7 +448,6 @@ public class McpTools {
         }
         tx.setUpdatedAt(System.currentTimeMillis());
         txRepo.save(tx);
-        log.info("mcp update_transaction user={} id={}", userId, id);
         return out(Map.of("ok", true, "id", id));
     }
 
@@ -460,7 +458,6 @@ public class McpTools {
         tx.setDeleted(1);
         tx.setUpdatedAt(System.currentTimeMillis());
         txRepo.save(tx);
-        log.info("mcp delete_transaction user={} id={}", userId, id);
         return out(Map.of("ok", true, "id", id));
     }
 
@@ -488,7 +485,6 @@ public class McpTools {
             existing.setUpdatedAt(now);
             budgetRepo.save(existing);
         }
-        log.info("mcp set_budget user={} id={} amount={}", userId, id, amount);
         return out(Map.of("ok", true, "id", id, "amount", amount));
     }
 }

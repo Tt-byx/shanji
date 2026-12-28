@@ -1,8 +1,6 @@
 package com.shanji.app
 
-import android.Manifest
 import android.content.Intent
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -39,6 +37,8 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Home
@@ -68,7 +68,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
+import com.shanji.app.data.PrivacyChoice
+import com.shanji.app.ui.PrivacyWelcome
+import com.shanji.app.ui.PrivacyCenter
+import com.shanji.app.ui.nav.PrivacyRoute
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.compose.NavHost
@@ -141,46 +144,72 @@ class MainActivity : FragmentActivity() {
 
     private val navReq = androidx.compose.runtime.mutableStateOf(NavReq(0, "home"))
 
+    private lateinit var gate: AppLockGate
+    private var opened = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        AppStore.init(this)
-        // 技能定时：与 ProactiveAi.schedule（AppStore.init 里调）同一时机重排。
-        // AlarmManager 的闹钟重启后会丢，每次打开 App 重挂一次是最省事的兜底；
-        // 放 IO 协程是因为要读一遍技能表，不能拖慢首帧。
-        lifecycleScope.launch {
-            runCatching { SkillScheduler.rescheduleAsync(this@MainActivity) }
-                .onFailure { android.util.Log.w("SHANJI", "skill reschedule 失败: $it") }
-        }
-        // 通知权限只问一次：主动式 AI 推送（周报/超支/到期）要靠它
-        val asked = getSharedPreferences("shanji_flags", MODE_PRIVATE)
-        if (Build.VERSION.SDK_INT >= 33 && !asked.getBoolean("notif_asked", false)) {
-            asked.edit().putBoolean("notif_asked", true).apply()
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
-                android.content.pm.PackageManager.PERMISSION_GRANTED
-            ) {
-                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
-            }
-        }
-        navReq.value = NavReq(
-            navReq.value.id + 1, intent?.getStringExtra("nav") ?: "home",
-            intent?.getStringExtra("conversationId"),
-            com.shanji.app.capture.CaptureIntent.read(intent)
-        )
+        gate = AppLockGate(this)
+        val ready = mutableStateOf(PrivacyChoice.decided(this))
+        afterUnlock()
         setContent {
             ShanJiTheme {
-                MainApp(navReq)
+                gate.Content {
+                    if (!ready.value) {
+                        PrivacyWelcome { accepted ->
+                            PrivacyChoice.choose(this, accepted)
+                            openBook()
+                            ready.value = true
+                        }
+                    } else {
+                        val ledger = com.shanji.app.data.Ledgers
+                        androidx.compose.runtime.key(ledger.generation.intValue, ledger.id(this)) {
+                            var setup by remember { mutableStateOf(ledger.needsSetup(this)) }
+                            if (setup) com.shanji.app.ui.BookWelcome {
+                                ledger.complete(this)
+                                setup = false
+                            } else {
+                                val state = com.shanji.app.ui.personalState()
+                                androidx.compose.runtime.CompositionLocalProvider(com.shanji.app.ui.LocalPersonal provides state) {
+                                    MainApp(navReq)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
-    /** App 在栈顶时点通知走这里（singleTop）：不重写的话 nav 被静默丢弃，用户停在原页面 */
+    private fun afterUnlock() {
+        gate.onUnlocked {
+            if (PrivacyChoice.decided(this)) {
+                if (!opened) openBook() else dispatch(intent)
+            }
+        }
+    }
+
+    private fun openBook() {
+        opened = true
+        AppStore.init(this)
+        if (!com.shanji.app.data.Ledgers.offline) lifecycleScope.launch {
+            runCatching { SkillScheduler.rescheduleAsync(this@MainActivity) }
+                .onFailure { android.util.Log.w("SHANJI", "技能调度失败 ${it.javaClass.simpleName}") }
+        }
+        dispatch(intent)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        afterUnlock()
+    }
+
+    private fun dispatch(intent: Intent?) {
         navReq.value = NavReq(
-            navReq.value.id + 1, intent.getStringExtra("nav") ?: "home",
-            intent.getStringExtra("conversationId"),
-            com.shanji.app.capture.CaptureIntent.read(intent)
+            navReq.value.id + 1, intent?.getStringExtra("nav") ?: "home",
+            if (com.shanji.app.data.Ledgers.offline) null else intent?.getStringExtra("conversationId"),
+            if (com.shanji.app.data.Ledgers.offline) null else com.shanji.app.capture.CaptureIntent.read(intent)
         )
     }
 }
@@ -196,14 +225,14 @@ class MainActivity : FragmentActivity() {
  */
 private fun routeOfNavTarget(target: String): Route = when (target) {
     "stats" -> TabRoute.Stats
-    "chat", "ai" -> TabRoute.Chat
+    "chat", "ai" -> if (com.shanji.app.data.Ledgers.offline) TabRoute.Home else TabRoute.Chat
     "account", "accounts" -> TabRoute.Accounts // v1.20 底栏 key 是 "account"
     "profile", "me" -> TabRoute.Profile
     "search" -> SearchRoute
-    "capture" -> CaptureSettingsRoute // v1.40 自动记账（常驻通知点进来）
+    "capture" -> if (com.shanji.app.data.Ledgers.offline) TabRoute.Home else CaptureSettingsRoute // v1.40 自动记账（常驻通知点进来）
     "calendar" -> CalendarRoute
     "recurring" -> RecurringRoute
-    "login" -> LoginRoute
+    "login" -> if (com.shanji.app.data.Ledgers.offline) TabRoute.Home else LoginRoute
     else -> TabRoute.Home // "home" 及未知值
 }
 
@@ -267,6 +296,8 @@ private fun IosTabBar(
         ) {
             tabs.forEach { tab ->
                 val selected = tab.route == current
+                val emphasis = androidx.compose.animation.core.animateFloatAsState(
+                    if (selected) 1f else 0f, tween(180), label = "tab")
                 Column(
                     Modifier
                         .weight(1f)
@@ -280,7 +311,11 @@ private fun IosTabBar(
                 ) {
                     // v1.36：todoCount 早就在签名里，但一直没画出来——现在只在 AI Tab 图标右上角画红点。
                     // 不画数字（底栏 23dp 图标放不下一位数以上），超过 8dp 会压到相邻 Tab。
-                    Box(Modifier.size(23.dp)) {
+                    Box(Modifier.size(23.dp).graphicsLayer {
+                        scaleX = 1f + .1f * emphasis.value
+                        scaleY = scaleX
+                        translationY = -1.dp.toPx() * emphasis.value
+                    }) {
                         Icon(
                             tab.icon,
                             contentDescription = tab.label,
@@ -368,12 +403,12 @@ fun MainApp(nav: State<NavReq>) {
     // ---- v1.21：启动自动同步（A17）+ 落盘撤销恢复 ----
     // 自动同步：已登录且距上次 >5 分钟才真正打网络，静默失败（手动「立即同步」按钮仍在「我的」页）
     LaunchedEffect(Unit) {
-        com.shanji.app.data.SyncManager.autoSync(ctx, "launch")
+        if (!com.shanji.app.data.Ledgers.offline) com.shanji.app.data.SyncManager.autoSync(ctx, "launch")
     }
     // v1.41：自动记账不需要常驻服务了（系统绑定的通知监听 + 系统横幅通知），
     // 这里不再拉起任何后台进程，App 打开时也只做一次渠道准备。
     LaunchedEffect(Unit) {
-        if (com.shanji.app.capture.CapturePrefs.enabled(ctx)) {
+        if (!com.shanji.app.data.Ledgers.offline && com.shanji.app.capture.CapturePrefs.enabled(ctx)) {
             com.shanji.app.capture.CaptureNotifier.ensureChannel(ctx)
         }
     }
@@ -389,11 +424,17 @@ fun MainApp(nav: State<NavReq>) {
     // ---- 通知/小组件深链：NavReq 一变就跳 ----
     // handledNavId 用 rememberSaveable 记住"处理到哪个 id"：Activity 重建（旋转）时 onCreate 会
     // 重新发一遍 id 相同的 NavReq，不记的话重建会重复压栈、小组件「记一笔」还会凭空再弹一次弹层。
+    var showMenu by rememberSaveable { mutableStateOf(false) }
+    if (showMenu) com.shanji.app.ui.TodaySheet(AppStore.store.txs, { showMenu = false })
     var handledNavId by rememberSaveable { mutableStateOf(-1) }
     LaunchedEffect(nav.value) {
         if (nav.value.id == handledNavId) return@LaunchedEffect
         handledNavId = nav.value.id
         val target = nav.value.target
+        if (target == "meal") {
+            showMenu = true
+            return@LaunchedEffect
+        }
         // v1.40 自动记账：识别到的付款优先于页面跳转——一次性消费掉，直接弹预填表单
         val cap = nav.value.capture
         if (cap != null) {
@@ -442,12 +483,12 @@ fun MainApp(nav: State<NavReq>) {
         }
     }
 
-    val tabs = listOf(
-        TabItem(TabRoute.Home, "明细", Icons.Filled.Home),
-        TabItem(TabRoute.Stats, "统计", Icons.Filled.BarChart),
-        TabItem(TabRoute.Chat, "AI", Icons.Filled.SmartToy),
-        TabItem(TabRoute.Accounts, "账户", Icons.Filled.AccountBalanceWallet),
-        TabItem(TabRoute.Profile, "我的", Icons.Filled.Person)
+    val tabs = listOfNotNull(
+        TabItem(TabRoute.Home, "明细", Icons.Outlined.Home),
+        TabItem(TabRoute.Stats, "统计", Icons.Outlined.InsertChartOutlined),
+        if (com.shanji.app.data.Ledgers.offline) null else TabItem(TabRoute.Chat, "AI", Icons.Outlined.AutoAwesome),
+        TabItem(TabRoute.Accounts, "账户", Icons.Outlined.AccountBalanceWallet),
+        TabItem(TabRoute.Profile, "我的", Icons.Outlined.Person)
     )
 
     // 当前目的地：底栏选中态 + 返回键语义都看它
@@ -462,6 +503,7 @@ fun MainApp(nav: State<NavReq>) {
     // 现在任何审计决定写入都会 bump TodoBadge.revision，这里立刻重算。
     val todoRevision = com.shanji.app.data.TodoBadge.revision.value
     LaunchedEffect(currentDest, todoRevision) {
+        if (com.shanji.app.data.Ledgers.offline) return@LaunchedEffect
         todoCount = withContext(Dispatchers.IO) {
             runCatching {
                 com.shanji.app.data.db.AppDatabase.getInstance(ctx).toolCallDao().recentPending(99).size
@@ -508,7 +550,8 @@ fun MainApp(nav: State<NavReq>) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         // 全局反馈（记账成功 · 撤销）挂在宿主上：弹层关闭后仍可见
-        snackbarHost = { SnackbarHost(AppSnack.host) },
+        // 明细页把撤销提示放在列表与操作栏之间，避免遮住记账按钮。
+        snackbarHost = { if (currentTabRoot != TabRoute.Home) SnackbarHost(AppSnack.host) },
         bottomBar = {
             // 键盘开合时不要「啪」地抽掉/塞回底栏：高度用 180ms 展开收起，
             // 内容区的 innerPadding 跟着平滑变化，避免底栏出现瞬间把内容顶一下。
@@ -541,10 +584,12 @@ fun MainApp(nav: State<NavReq>) {
                 // 高频操作，0.7s 的过渡会让"点一下要等一下"，比 v1.20 的瞬切明显更重。
                 // 这里统一压到 220ms：既保留页面切换的连续性，也不拖慢 Tab 之间来回点。
                 // 只传 4 个参数（不碰 predictivePop*），保证 2.8.x 全线的签名都吃得住。
-                enterTransition = { fadeIn(tween(220)) },
-                exitTransition = { fadeOut(tween(220)) },
-                popEnterTransition = { fadeIn(tween(220)) },
-                popExitTransition = { fadeOut(tween(220)) }
+                enterTransition = {
+                    fadeIn(tween(175)) + androidx.compose.animation.slideInVertically(tween(210)) { it / 55 }
+                },
+                exitTransition = { fadeOut(tween(115)) },
+                popEnterTransition = { fadeIn(tween(165)) },
+                popExitTransition = { fadeOut(tween(125)) + androidx.compose.animation.slideOutVertically(tween(155)) { it / 58 } }
             ) {
                 // ---------------- 5 个 Tab 根 ----------------
                 // 每个 Tab 一个独立 destination：切走时 NavHost 用 saveState 把目的地状态存进
@@ -556,13 +601,13 @@ fun MainApp(nav: State<NavReq>) {
                         onViewYmChange = { viewYm = it },
                         onEdit = { id -> editingId = id; showRecord = true },
                         onSearch = { navController.navigate(SearchRoute) },
-                        onAdd = { ym ->
+                        onAdd = { ym, kind ->
                             // 记一笔继承当前浏览月份：浏览历史月时新账单落到该月（P0-1.4）
                             val now = java.time.LocalDateTime.now()
                             chatPresetDateTime = if (ym == java.time.YearMonth.now()) null
                             else ym.atDay(kotlin.math.min(now.dayOfMonth, ym.lengthOfMonth()))
                                 .atTime(now.toLocalTime())
-                            editingId = null; recordType = "expense"; showRecord = true
+                            editingId = null; recordType = kind; showRecord = true
                         },
                         // v1.21：疑似重复账单（本地规则先算，进页面可再让 AI 复核）
                         onDuplicates = { navController.navigate(DuplicateRoute) },
@@ -578,7 +623,7 @@ fun MainApp(nav: State<NavReq>) {
                         onSandbox = { navController.navigate(SandboxRoute) }
                     )
                 }
-                composable<TabRoute.Chat> {
+                if (!com.shanji.app.data.Ledgers.offline) composable<TabRoute.Chat> {
                     ChatScreen(
                         viewYm = viewYm,
                         // v1.22：Agent 待办入口（有待办时页头显示「待办 N」）
@@ -626,6 +671,7 @@ fun MainApp(nav: State<NavReq>) {
                 }
                 composable<TabRoute.Profile> {
                     ProfileScreen(
+                        onPrivacy = { navController.navigate(PrivacyRoute) },
                         onRecurring = { navController.navigate(RecurringRoute) },
                         onLogin = { navController.navigate(LoginRoute) },
                         // v1.22 T-3：我的 → AI 助手 →「我教过它什么」
@@ -644,6 +690,9 @@ fun MainApp(nav: State<NavReq>) {
                 // ---------------- 子页面 ----------------
                 // 统一"压栈"语义：页面里的 onBack 一律 popBackStack，父页面由栈保证，
                 // 不再像 v1.20 那样在每个回调里写死父页面字符串（写错就回错页）。
+                composable<PrivacyRoute> {
+                    PrivacyCenter(onBack = { navController.popBackStack() })
+                }
                 composable<SearchRoute> {
                     SearchScreen(
                         onBack = { navController.popBackStack() },
@@ -657,7 +706,7 @@ fun MainApp(nav: State<NavReq>) {
                 composable<RecurringRoute> {
                     RecurringScreen(onBack = { navController.popBackStack() })
                 }
-                composable<LoginRoute> {
+                if (!com.shanji.app.data.Ledgers.offline) composable<LoginRoute> {
                     LoginScreen(
                         onBack = { navController.popBackStack() },
                         // 登录成功回「我的」= 栈里下面那个父页面，popBackStack 就是统一语义
@@ -665,7 +714,7 @@ fun MainApp(nav: State<NavReq>) {
                     )
                 }
                 // v1.22 T-3：AI 记忆管理页（子页面，返回回「我的」）
-                composable<AiMemoryRoute> {
+                if (!com.shanji.app.data.Ledgers.offline) composable<AiMemoryRoute> {
                     AiMemoryScreen(onBack = { navController.popBackStack() })
                 }
                 // v1.26 账务底座：账户对账页（子页面，返回回「账户」）
@@ -677,15 +726,15 @@ fun MainApp(nav: State<NavReq>) {
                     GoalScreen(onBack = { navController.popBackStack() })
                 }
                 // v1.27 MCP 接入（子页面，返回回「我的」）
-                composable<McpRoute> {
+                if (!com.shanji.app.data.Ledgers.offline) composable<McpRoute> {
                     McpScreen(onBack = { navController.popBackStack() })
                 }
                 // v1.40 自动记账（子页面，返回回「我的」）
-                composable<CaptureSettingsRoute> {
+                if (!com.shanji.app.data.Ledgers.offline) composable<CaptureSettingsRoute> {
                     CaptureSettingsScreen(onBack = { navController.popBackStack() })
                 }
                 // v1.29 Agent 技能（子页面，返回回「我的」）
-                composable<SkillRoute> {
+                if (!com.shanji.app.data.Ledgers.offline) composable<SkillRoute> {
                     SkillScreen(
                         onBack = { navController.popBackStack() },
                         // 页面型技能：直接跳专用页（一次点击，不走 AI，零等待）

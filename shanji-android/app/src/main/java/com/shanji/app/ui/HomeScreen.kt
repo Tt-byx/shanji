@@ -1,20 +1,18 @@
 package com.shanji.app.ui
 
+import com.shanji.app.data.Ledgers
+
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.VectorConverter
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -23,13 +21,11 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -39,8 +35,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,39 +44,28 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.shanji.app.data.Account
+import com.shanji.app.data.dailyPlan
 import com.shanji.app.data.AppStore
 import com.shanji.app.data.Categories
 import com.shanji.app.data.DuplicateDetector
@@ -103,9 +86,6 @@ import com.shanji.app.ui.common.EmptyState
 import com.shanji.app.ui.common.IosCheckmark
 import com.shanji.app.ui.common.PillChip
 import com.shanji.app.ui.theme.Amber
-import com.shanji.app.ui.theme.BorderSubtle
-import com.shanji.app.ui.theme.Bg
-import com.shanji.app.ui.theme.Primary
 import com.shanji.app.ui.theme.Red
 import java.time.LocalDate
 import java.time.YearMonth
@@ -116,7 +96,7 @@ fun HomeScreen(
     onViewYmChange: (YearMonth) -> Unit,
     onEdit: (String) -> Unit,
     onSearch: () -> Unit = {},
-    onAdd: (YearMonth) -> Unit = {},
+    onAdd: (YearMonth, String) -> Unit = { _, _ -> },
     onDuplicates: () -> Unit = {},           // v1.21：进「疑似重复账单」页（DuplicateRoute）
     onBulkClassify: () -> Unit = {}          // v1.21：进「批量归类建议」页（BulkClassifyRoute）
 ) {
@@ -128,7 +108,24 @@ fun HomeScreen(
     // 统计只在 数据版本/月份 变化时重算：其它重组（滚动、状态切换）不再跑 O(n) 分组
     val dataVersion = AppStore.version.value
     val summary = remember(viewYm, dataVersion) { Ledger.monthSummary(txs, viewYm) }
-    val groups = remember(viewYm, dataVersion) { Ledger.dailyGroups(txs, viewYm) }
+    var filter by rememberSaveable(viewYm.toString()) { mutableIntStateOf(0) }
+    var picker by remember { mutableStateOf(false) }
+    var showToday by remember { mutableStateOf(false) }
+    if (showToday) TodaySheet(txs, { showToday = false })
+    val groups = remember(viewYm, dataVersion, filter) {
+        val kind = listOf("", "expense", "income", "transfer")[filter]
+        Ledger.dailyGroups(if (kind.isEmpty()) txs else txs.filter { it.type == kind }, viewYm)
+    }
+    val totalBudget = AppStore.budgets.total()
+    val today = LocalDate.now()
+    val rules = AppStore.recurring.list.toList()
+    val allowance = remember(dataVersion, today, totalBudget, rules, viewYm) {
+        if (isCurrent && totalBudget > 0) dailyPlan(today, totalBudget, summary.expense, rules) else null
+    }
+    if (picker) MonthSheet(viewYm, { picker = false }) {
+        onViewYmChange(it)
+        picker = false
+    }
 
     // 页头「疑似重复」角标：算全表候选，**不按当前月过滤**——跨月的重复对
     // （月底记一笔、次月又记一遍）正好被月份切开，按当月算会漏。
@@ -195,69 +192,31 @@ fun HomeScreen(
     val blocks = remember(groups) {
         buildList<HomeBlock> {
             groups.forEach { g ->
-                add(HomeBlock.Label(g.label, g.date))
+                add(HomeBlock.Label(g.label, g.date, g.dayExpense, g.items.size))
                 add(HomeBlock.Day(g.items, g.date))
             }
         }
     }
 
-    // 悬浮球要靠边吸附，必须知道可用画布尺寸（不含底部导航与状态栏：HomeScreen 已在 Scaffold 内）
-    var boxSize by remember { mutableStateOf(IntSize.Zero) }
-
-    Box(
-        Modifier.fillMaxSize()
-            .onSizeChanged { boxSize = it }
-            .background(MaterialTheme.colorScheme.background)
-    ) {
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        // 页头：iOS Large Title + 月份切换
-        Row(
-            Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
-            verticalAlignment = Alignment.Top
-        ) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(horizontal = 16.dp)) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             if (selecting) {
                 Text("已选 ${selected.size} 笔", style = MaterialTheme.typography.displaySmall)
                 Spacer(Modifier.weight(1f))
                 IosTextButton("取消") { exitSelection() }
             } else {
-                Column(Modifier.weight(1f)) {
-                    Text("明细", style = MaterialTheme.typography.displayLarge)
-                    Row(
-                        Modifier.padding(top = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            Modifier.size(44.dp).clickable { onViewYmChange(viewYm.minusMonths(1)) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.KeyboardArrowLeft, "上个月",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Text(
-                            if (viewYm.year == YearMonth.now().year) "${viewYm.monthValue}月"
-                            else "${viewYm.year}年${viewYm.monthValue}月",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Box(
-                            Modifier.size(44.dp).clickable(enabled = !isCurrent) {
-                                if (!isCurrent) onViewYmChange(viewYm.plusMonths(1))
-                            },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.KeyboardArrowRight, "下个月",
-                                tint = if (isCurrent) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
+                IconButton(onClick = { onViewYmChange(viewYm.minusMonths(1)) }) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "上个月")
                 }
+                Row(Modifier.clickable { picker = true }.defaultMinSize(minHeight = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("${viewYm.year}年${viewYm.monthValue}月", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text(" ▾", color = MaterialTheme.colorScheme.primary)
+                }
+                IconButton(onClick = { onViewYmChange(viewYm.plusMonths(1)) }, enabled = !isCurrent) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "下个月")
+                }
+                Spacer(Modifier.weight(1f))
                 if (dupGroupCount > 0) {
                     DuplicateEntryChip(count = dupGroupCount, onClick = onDuplicates)
                 }
@@ -271,101 +230,56 @@ fun HomeScreen(
             }
         }
 
-        // 月度概览：金额是页面的视觉锚点；无边框，靠 systemGroupedBackground 分层
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.fillMaxWidth()
+        val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+        LaunchedEffect(viewYm, filter) { listState.scrollToItem(0) }
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            state = listState,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(bottom = 10.dp)
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 18.dp)) {
-                Text(
-                    if (isCurrent) "本月支出"
-                    else if (viewYm.year == YearMonth.now().year) "${viewYm.monthValue}月支出"
-                    else "${viewYm.year}年${viewYm.monthValue}月支出",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    "¥${fmtAmount(summary.expense)}",
-                    fontSize = 40.sp,
-                    lineHeight = 44.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.8).sp,
-                    modifier = Modifier.padding(top = 2.dp)
-                )
-                Row(
-                    Modifier.padding(top = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(Modifier.size(7.dp).background(com.shanji.app.ui.theme.Green, RoundedCornerShape(999.dp)))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        "收入 ¥${fmtAmount(summary.income)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.width(18.dp))
-                    Box(Modifier.size(7.dp).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f), RoundedCornerShape(999.dp)))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        "结余 ¥${fmtAmount(summary.balance)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            if (!selecting) {
+                item(key = "overview") {
+                    val note = allowance?.let {
+                        if (summary.expense > totalBudget) "预算已超出 ¥" + fmtAmount(summary.expense - totalBudget)
+                        else "含今天日均可用 ¥" + fmtAmount(it.perDay) +
+                            if (it.reserved > 0) "   ·   预留固定支出 ¥" + fmtAmount(it.reserved)
+                            else "   ·   剩余 ${today.lengthOfMonth() - today.dayOfMonth + 1} 天"
+                    }
+                    Column {
+                        val title = if (isCurrent) "本月支出" else "月度支出"
+                        val books = com.shanji.app.data.Ledgers
+                        val suffix = if (books.all().size == 1 && books.active.name == "日常账本") ""
+                            else "  ·  " + books.active.name.take(12)
+                        BalancePanel(title + suffix, summary.expense,
+                            "收入", summary.income, "结余", summary.balance, note)
+                        if (isCurrent && filter == 0) TodayBrief(txs, allowance) { showToday = true }
+                    }
                 }
             }
-        }
-
-        Spacer(Modifier.height(14.dp))
-
-        // 预算超支横幅：文案跟随浏览月份（原来写死「本月」，翻历史月时说的不是屏幕上这笔账）
-        val totalBudget = com.shanji.app.data.AppStore.budgets.total()
-        if (totalBudget > 0 && summary.expense > totalBudget) {
-            val monthLabel = if (isCurrent) "本月"
-            else if (viewYm.year == YearMonth.now().year) "${viewYm.monthValue}月"
-            else "${viewYm.year}年${viewYm.monthValue}月"
-            Text(
-                // 文案跟随浏览月份：原来看历史月也只写「已超支」，看不出是哪个月（monthLabel 算了却没用）
-                "${monthLabel}已超支 ¥" + fmtAmount(summary.expense - totalBudget),
-                fontSize = 13.sp, color = com.shanji.app.ui.theme.Red,
-                lineHeight = 19.sp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 12.dp)
-                    .background(
-                        com.shanji.app.ui.theme.Red.copy(alpha = 0.1f),
-                        RoundedCornerShape(12.dp)
+            if (groups.isEmpty()) {
+                item {
+                    EmptyState(
+                        title = if (filter == 0) "本月还没有账单" else "没有符合筛选的记录",
+                        hint = if (filter == 0) "从第一笔收支开始记录" else "可以切换到全部流水",
+                        action = {
+                            if (filter == 0) IosTextButton("记一笔") { onAdd(viewYm, "expense") }
+                            else IosTextButton("查看全部") { filter = 0 }
+                        }
                     )
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-            )
-        }
-
-        // 账单列表
-        if (groups.isEmpty()) {
-            Column(
-                Modifier.fillMaxWidth().padding(top = 64.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                // 空态走统一件（图标 + 标题 + 说明 + iOS 文字按钮）：原来那颗 Material 实心按钮是本页唯一的安卓形状
-                EmptyState(
-                    title = "还没有账单",
-                    hint = "记下第一笔，这个月的账就从这里开始",
-                    action = { IosTextButton("记一笔") { onAdd(viewYm) } }
-                )
-            }
-        } else {
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                // 底部留白给悬浮 FAB / 多选操作栏：原来塞一个 item { Spacer(96.dp) } 占位，
-                // 改成 contentPadding 后不再多占一个列表项（也是"FAB 遮住最后一行"的正式修法）
-                // v1.22：96dp 不够——滚到最底时最后一行金额仍会被 FAB 压住（FAB 56dp 高 + 边距 +
-                // 需要把内容抬到 FAB 顶边之上）。抬到 132dp，多选时 192dp 让开底部操作栏。
-                contentPadding = PaddingValues(bottom = if (selecting) 192.dp else 132.dp)
-            ) {
+                }
+            } else {
                 items(count = blocks.size, key = { i -> blocks[i].key }) { i ->
                     when (val b = blocks[i]) {
                         is HomeBlock.Label -> {
-                            Text(b.text, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text(b.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Text("   ${b.count} 笔", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.weight(1f))
+                                if (b.spent > 0) Text("支出 ¥" + fmtAmount(b.spent), fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                         is HomeBlock.Day -> {
                             Surface(
@@ -406,30 +320,49 @@ fun HomeScreen(
                     }
                 }
             }
+            if (isCurrent && !selecting && filter == 0 && txs.isNotEmpty()) item(key = "today") {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    TextButton(onClick = { showToday = true }) {
+                        Text("今天吃什么   ·   消费时光机", fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
         }
-    }
-
-    // 悬浮球「记一笔」：可拖拽、松手吸附到左右两侧，纵向位置保留。
-    // 多选模式下整只隐藏——底部操作栏已经在那个位置，球骑在它上面既挡操作也容易误触。
-    if (!selecting) {
-        DraggableAddBall(containerSize = boxSize, onClick = { onAdd(viewYm) })
-    }
-
-    // 多选操作栏：有勾选才浮出（一个都没选时三个动作都是空操作，就不摆出来占屏）
-    if (selecting && selected.isNotEmpty()) {
-        SelectionActionBar(
-            onCategory = { showCategoryPicker = true },
-            onAccount = { showAccountPicker = true },
-            onDelete = { confirmBulkDelete = true },
-            onAiClassify = {
-                // 批量归类建议页需要"哪几笔"由它自己从账本里挑，这里只负责导航；
-                // 先退多选：回来时首页应当是正常列表，而不是一堆勾选框
-                exitSelection()
-                onBulkClassify()
-            },
-            modifier = Modifier.align(Alignment.BottomCenter)
-        )
-    }
+        androidx.compose.material3.SnackbarHost(AppSnack.host)
+        if (!selecting) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                com.shanji.app.ui.common.IosSegmented(
+                    options = listOf("全部", "支出", "收入", "转账"),
+                    selectedIndex = filter, modifier = Modifier.weight(1f).height(44.dp)
+                ) { filter = it }
+                androidx.compose.material3.Button(
+                    onClick = { onAdd(viewYm, listOf("expense", "expense", "income", "transfer")[filter]) },
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Icon(Icons.Filled.Add, null, modifier = Modifier.size(20.dp))
+                    Text(" 记一笔", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        if (selecting && selected.isNotEmpty()) {
+            SelectionActionBar(
+                onCategory = { showCategoryPicker = true },
+                onAccount = { showAccountPicker = true },
+                onDelete = { confirmBulkDelete = true },
+                onAiClassify = {
+                    // 批量归类建议页需要"哪几笔"由它自己从账本里挑，这里只负责导航；
+                    // 先退多选：回来时首页应当是正常列表，而不是一堆勾选框
+                    exitSelection()
+                    onBulkClassify()
+                },
+                modifier = Modifier
+            )
+        }
     }
 
     // ---------------- 多选后的三个动作弹窗 ----------------
@@ -531,15 +464,15 @@ private fun DuplicateEntryChip(count: Int, onClick: () -> Unit) {
         Modifier
             // #12：点击区 ≥48dp，不靠图标本身的 14dp
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-            .background(Primary.copy(alpha = 0.10f), RoundedCornerShape(999.dp))
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f), RoundedCornerShape(999.dp))
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 4.dp)
             .semantics { contentDescription = "疑似重复账单 $count 组，点开查看" },
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Icons.Filled.ContentCopy, null, tint = Primary, modifier = Modifier.size(14.dp))
+        Icon(Icons.Filled.ContentCopy, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
         Spacer(Modifier.width(4.dp))
-        Text("$count 组", fontSize = 11.sp, color = Primary, fontWeight = FontWeight.Medium)
+        Text("$count 组", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -557,8 +490,7 @@ private fun SelectionActionBar(
         color = MaterialTheme.colorScheme.surface,
         shadowElevation = 8.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        // 与页面根容器同为 16dp：操作栏悬在列表上方，留 20dp 会比列表行左右各窄 4dp，勾选时看着"歪一条线"
-        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp)
+        modifier = modifier.fillMaxWidth().padding(vertical = 6.dp)
     ) {
         Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
             Row(Modifier.fillMaxWidth()) {
@@ -575,7 +507,8 @@ private fun SelectionActionBar(
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("✨ 智能建议归类（AI 逐笔给建议，不自动改）", fontSize = 13.sp, color = Primary)
+                Text(if (Ledgers.offline) "按本机习惯归类 · 确认后生效" else "AI 建议归类 · 确认后生效",
+                    fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
             }
         }
     }
@@ -739,7 +672,7 @@ internal fun deleteTxsWithUndo(
 private sealed interface HomeBlock {
     val key: String
 
-    data class Label(val text: String, val date: LocalDate) : HomeBlock {
+    data class Label(val text: String, val date: LocalDate, val spent: Double, val count: Int) : HomeBlock {
         override val key: String get() = "label_$date"
     }
 
@@ -771,17 +704,16 @@ internal fun TxRow(
     val cat = Categories.of(tx.category)
     val isTransfer = tx.type == "transfer"
     val accounts = com.shanji.app.data.AppStore.accounts
-    // U9：cat.bg 全是浅色底，深色主题下会变成一屏亮白圆块 → 按主题取色。
-    // v1.38：判据必须是**应用内**主题。原来用 isSystemInDarkTheme()——用户在本 App 里
-    // 选了深色、系统仍是浅色时，页面底色变黑而这里走浅色分支，冒出一排亮白圆块（反向同理）。
-    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val avatarBg = if (dark) Color(if (isTransfer) 0xFFFFFFFF else cat.color).copy(alpha = 0.18f)
-    else if (isTransfer) MaterialTheme.colorScheme.surfaceVariant else Color(cat.bg)
-    val avatarFg = if (isTransfer) MaterialTheme.colorScheme.onSurfaceVariant else Color(cat.color)
+    val avatarBg = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.055f)
+    val avatarFg = when (tx.type) {
+        "income" -> MaterialTheme.colorScheme.secondary
+        "transfer" -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MaterialTheme.colorScheme.onSurface
+    }
     Row(
         Modifier.fillMaxWidth()
             .then(
-                if (highlighted) Modifier.background(Primary.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                if (highlighted) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
                 else Modifier
             )
             // enabled=false 的只读场景（日历/溯源/疑似重复页）不再注册点击：原来有波纹却毫无反应
@@ -802,16 +734,10 @@ internal fun TxRow(
     ) {
         leading()
         Box(
-            Modifier.size(40.dp).background(avatarBg, CircleShape),
+            Modifier.size(42.dp).background(avatarBg, RoundedCornerShape(14.dp)),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                // 对账行用「账」而不是分类首字：它的分类只是个占位（other），真相在 merchant「账户对账」
-                if (isTransfer) "转" else if (tx.type == "adjust") "账" else cat.label.take(1),
-                fontSize = 16.sp,
-                color = avatarFg,
-                fontWeight = FontWeight.Medium
-            )
+            Icon(transactionIcon(tx.type, tx.category), null, tint = avatarFg, modifier = Modifier.size(22.dp))
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -824,7 +750,7 @@ internal fun TxRow(
                 if (tx.source == "share") {
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        "分享", fontSize = 10.sp, color = com.shanji.app.ui.theme.Primary,
+                        "分享", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(5.dp)).padding(horizontal = 5.dp, vertical = 1.dp)
                     )
                 }
@@ -848,12 +774,15 @@ internal fun TxRow(
                 (if (tx.amount >= 0) "+¥" else "-¥") + fmtAmount(kotlin.math.abs(tx.amount))
             else -> "-¥" + fmtAmount(tx.amount)
         }
-        Text(
+        val pay = LocalPersonal.current?.book?.pay
+        if (pay != null && tx.type == "expense" && enabled && !highlighted) {
+            WorkAmount(tx, amountText, pay)
+        } else Text(
             amountText,
             fontSize = 15.sp, fontFamily = FontFamily.Monospace,
             color = when {
                 isTransfer -> MaterialTheme.colorScheme.onSurfaceVariant
-                tx.type == "income" -> com.shanji.app.ui.theme.Green
+                tx.type == "income" -> MaterialTheme.colorScheme.secondary
                 tx.type == "adjust" -> com.shanji.app.ui.theme.Amber
                 else -> MaterialTheme.colorScheme.onSurface
             },
@@ -869,101 +798,36 @@ internal fun TxRow(
     }
 }
 
-/**
- * 可拖拽的「记一笔」悬浮球（v1.22.2 重做）。
- *
- * 这版按 GitHub 上成熟实现（MeFab_Compose 等）的标准组合重写，不再自己手写 awaitEachGesture：
- * - 拖动用官方 `detectDragGestures`：只有移动超过 touchSlop 才进入拖拽，拖动中逐帧 consume，
- *   跟手更新 offset（不再经过 animateOffsetAsState，避免真机上"拖不动/追手"）；
- * - 点击用普通 `clickable`：没有发生拖动时它才会触发；拖动一旦 consume，clickable 自动取消，
- *   从根上解决「想拖却误开记一笔」；
- * - 松手后 220ms 动画吸附到最近的左/右边缘，纵向比例用 rememberSaveable 保存；
- * - 尺寸 64dp（原 56dp）：真机上更好按住，也更容易和列表行区分。
- */
 @Composable
-private fun DraggableAddBall(containerSize: IntSize, onClick: () -> Unit) {
-    if (containerSize.width <= 0 || containerSize.height <= 0) return
-    val density = LocalDensity.current
-    val haptics = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
-    val ballPx = with(density) { 64.dp.toPx() }
-    val marginPx = with(density) { 16.dp.toPx() }
-    val minX = marginPx
-    val maxX = (containerSize.width - ballPx - marginPx).coerceAtLeast(minX)
-    val minY = marginPx
-    val maxY = (containerSize.height - ballPx - marginPx).coerceAtLeast(minY)
-
-    var side by rememberSaveable { mutableIntStateOf(1) }   // 0 左 / 1 右
-    var yRatio by rememberSaveable { mutableFloatStateOf(0.82f) }
-    var offset by remember { mutableStateOf(Offset(if (side == 1) maxX else minX, minY + yRatio * (maxY - minY))) }
-    var dragging by remember { mutableStateOf(false) }
-    var snapJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-
-    // 画布尺寸变化（首次布局/转屏）：把球校正在合法范围内，不改变用户选定的边与纵向比例
-    LaunchedEffect(containerSize) {
-        if (!dragging) {
-            offset = Offset(
-                if (side == 1) maxX else minX,
-                minY + yRatio * (maxY - minY)
-            )
-        }
-    }
-
-    fun snapToEdge() {
-        val current = offset
-        val targetSide = if (current.x + ballPx / 2f < containerSize.width / 2f) 0 else 1
-        side = targetSide
-        yRatio = ((current.y - minY) / (maxY - minY)).coerceIn(0f, 1f)
-        val target = Offset(
-            if (targetSide == 1) maxX else minX,
-            minY + yRatio * (maxY - minY)
-        )
-        snapJob?.cancel()
-        snapJob = scope.launch {
-            androidx.compose.animation.core.animate(
-                initialValue = current,
-                targetValue = target,
-                typeConverter = Offset.VectorConverter,
-                animationSpec = tween(220)
-            ) { value, _ -> offset = value }
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .offset { IntOffset(offset.x.roundToInt(), offset.y.roundToInt()) }
-            .size(64.dp)
-            .shadow(12.dp, CircleShape)
-            .background(Primary, CircleShape)
-            .pointerInput(containerSize) {
-                detectDragGestures(
-                    onDragStart = {
-                        snapJob?.cancel()
-                        dragging = true
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        offset = Offset(
-                            (offset.x + dragAmount.x).coerceIn(minX, maxX),
-                            (offset.y + dragAmount.y).coerceIn(minY, maxY)
-                        )
-                    },
-                    onDragEnd = {
-                        dragging = false
-                        snapToEdge()
-                    },
-                    onDragCancel = {
-                        dragging = false
-                        snapToEdge()
-                    }
-                )
+private fun MonthSheet(current: YearMonth, close: () -> Unit, choose: (YearMonth) -> Unit) {
+    val now = YearMonth.now()
+    var year by remember { mutableIntStateOf(current.year) }
+    AlertDialog(onDismissRequest = close, containerColor = MaterialTheme.colorScheme.surface, title = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { year-- }, enabled = year > 1) {
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "上一年")
             }
-            // clickable 必须在 pointerInput 之后：拖动消费了事件，它就不会再触发点击
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = "记一笔" },
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(Icons.Filled.Add, "记一笔", tint = Color.White, modifier = Modifier.size(30.dp))
-    }
+            Spacer(Modifier.weight(1f))
+            Text("${year}年")
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = { year++ }, enabled = year < now.year) {
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "下一年")
+            }
+        }
+    }, text = {
+        Column {
+            repeat(4) { row ->
+                Row {
+                    repeat(3) { col ->
+                        val ym = YearMonth.of(year, row * 3 + col + 1)
+                        TextButton(onClick = { choose(ym) }, enabled = ym <= now,
+                            modifier = Modifier.weight(1f).background(
+                                if (current == ym) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                RoundedCornerShape(16.dp))) { Text("${ym.monthValue}月") }
+                    }
+                }
+            }
+        }
+    }, confirmButton = { TextButton(onClick = { choose(now) }) { Text("回到本月") } },
+        dismissButton = { TextButton(onClick = close) { Text("取消") } })
 }

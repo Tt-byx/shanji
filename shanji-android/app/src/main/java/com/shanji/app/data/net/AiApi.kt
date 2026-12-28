@@ -104,7 +104,10 @@ data class AiVisionData(
     val amount: Double? = null,
     val merchant: String? = null,
     val time: String? = null,   // "yyyy-MM-dd HH:mm"，识别不出为 null
-    val category: String? = null // 分类 key（A-01：服务端 VISION 现在也出分类）
+    val category: String? = null,
+    val product: Boolean = false,
+    val productName: String? = null,
+    val productPrice: Double? = null
 )
 
 /* ---- AI 订阅识别（F7：真调 AI 语义判断，本地规则只作兜底） ---- */

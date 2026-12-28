@@ -43,12 +43,8 @@ object CaptureNotifier {
         // v1.40 的前台服务渠道留着会出现在「通知设置」里，升级上来的机器要顺手清掉
         runCatching { nm.deleteNotificationChannel("shanji_capture_service") }
         val existing = nm.getNotificationChannel(CH_ALERT)
-        // 渠道参数只在创建时生效，所以每次都要校验；不一致就删了重建（本渠道是自家提示，没有用户数据）
-        val ok = existing != null &&
-            existing.importance == NotificationManager.IMPORTANCE_HIGH &&
-            existing.shouldVibrate()
-        if (ok) return
-        if (existing != null) runCatching { nm.deleteNotificationChannel(CH_ALERT) }
+        // Respect the user’s choice to silence or disable this channel.
+        if (nm.getNotificationChannel(CH_ALERT) != null) return
         nm.createNotificationChannel(
             NotificationChannel(CH_ALERT, "支付提示", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "识别到付款后弹一条横幅问你要不要记账"
@@ -91,9 +87,17 @@ object CaptureNotifier {
         val who = if (d.merchant.isNotBlank()) d.merchant else "付款"
         val n = NotificationCompat.Builder(ctx, CH_ALERT)
             .setSmallIcon(R.drawable.ic_stat_shanji)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setContentTitle("要记这一笔吗？$amount")
             .setContentText("${d.channelLabel} · $who")
             .setStyle(NotificationCompat.BigTextStyle().bigText("${d.channelLabel} · $who · 点开直接填好表单"))
+            .apply {
+                if (com.shanji.app.AppLock.enabled(ctx)) {
+                    setStyle(null)
+                    setContentTitle("闪记 · 待确认")
+                    setContentText("解锁查看付款提示")
+                }
+            }
             .setContentIntent(open)
             .addAction(0, "记一笔", open)
             .addAction(0, "忽略", ignore)

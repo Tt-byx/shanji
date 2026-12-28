@@ -1,5 +1,7 @@
 package com.shanji.app.ui
 
+import com.shanji.app.data.Ledgers
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -295,10 +297,12 @@ fun SandboxScreen(
             }
         }
 
-        IosSectionHeader("解读")
-        IosGroup {
-            IosRow("让 AI 解读", chevron = true) {
-                onAskAi(buildSandboxPrompt(template, result))
+        if (!Ledgers.offline) {
+            IosSectionHeader("解读")
+            IosGroup {
+                IosRow("让 AI 解读", chevron = true) {
+                    onAskAi(buildSandboxPrompt(template, result))
+                }
             }
         }
 
@@ -331,7 +335,7 @@ private fun ResultSummaryCard(r: SimulationResult) {
         Row(Modifier.fillMaxWidth()) {
             val runwayMonths = r.runwayMonths
             Metric(
-                "跑道",
+                "现金缺口",
                 runwayLabel(r),
                 when {
                     runwayMonths == null -> Green
@@ -535,10 +539,8 @@ private fun GoalImpactRow(g: GoalImpact) {
 private fun runwayLabel(r: SimulationResult): String {
     val months = r.runwayMonths
     return when {
-        months != null -> "$months 个月"
-        r.steadyMonthlyBalance > 0 -> "不会见底"
-        r.steadyMonthlyBalance == 0.0 -> "持平"
-        else -> "—"
+        months != null -> "第 $months 月"
+        else -> "期内无"
     }
 }
 
@@ -588,7 +590,7 @@ private fun buildSandboxPrompt(template: SandboxTemplate, r: SimulationResult): 
     sb.append("；月结余区间 ¥${fmtAmount(b.balanceP25)} ~ ¥${fmtAmount(b.balanceP75)}\n")
 
     sb.append("[结论] 现在现金 ¥${fmtAmount(b.startingCash)}")
-    sb.append("；跑道：${runwayLabel(r)}")
+    sb.append("；首次现金缺口：${runwayLabel(r)}")
     sb.append("；结余首次转负：${r.firstNegativeMonth?.let { "第 $it 个月" } ?: "不转负"}")
     sb.append("；调整后月结余 ${signedMoney(r.steadyMonthlyBalance)}\n")
 

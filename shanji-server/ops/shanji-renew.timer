@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Shanji certificate maintenance
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=2h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -41,7 +41,7 @@ class AiCallException(message: String, val errorCode: String? = null) : Exceptio
 
 /**
  * AI 中转客户端（服务器持 GLM key）。
- * AI 接口免登录（除云同步外全功能可用）：登录了就带 token，没登录不带。
+ * 自托管服务器可要求 AI 登录。未登录时由服务器明确拒绝。
  * 所有异常统一过 SyncManager.friendlyError，抛出的 message 已是人话。
  * 每次调用计入 AiUsage（我的页「AI 助手」可查本月调用/失败/分端点耗时）。
  */
@@ -120,8 +120,7 @@ object AiClient {
                 if (resp.code != 0 || resp.data == null) {
                     throw AiCallException(resp.message.ifEmpty { "" }, resp.errorCode)
                 }
-                val d = resp.data
-                AiResult(d.amount, d.merchant, d.time, d.category)
+                resp.data.toAiResult()
             }
         }
 

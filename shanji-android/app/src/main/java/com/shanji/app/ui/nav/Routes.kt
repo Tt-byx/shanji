@@ -59,6 +59,7 @@ sealed interface TabRoute : Route {
 @Serializable data object SearchRoute : Route
 @Serializable data object CalendarRoute : Route
 @Serializable data object RecurringRoute : Route
+@Serializable data object PrivacyRoute : Route
 @Serializable data object LoginRoute : Route
 
 // 重复账单检测页（v1.21 上线）：NavHost 里已接真实 DuplicateScreen，返回 = popBackStack。

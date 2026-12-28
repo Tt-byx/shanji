@@ -30,6 +30,7 @@ public class AiController {
      */
     public static final String ERROR_AI_BUSY = "AI_BUSY";
 
+    private final GenerationMeter meter;
     private final AiService aiService;
     private final AiTaskService taskService;
     /** v1.29 读类工具审计（工具调用可追溯） */
@@ -40,13 +41,13 @@ public class AiController {
     /** 自然语言/语音记账解析 */
     @PostMapping("/parse")
     public ApiResponse<AiDtos.ParseResult> parse(@RequestBody AiDtos.ParseRequest req) {
-        return ApiResponse.ok(aiService.parse(req));
+        return ApiResponse.ok(meter.sync(currentUser(), () -> aiService.parse(req)));
     }
 
     /** 截图识别（多模态）：客户端压缩上传 base64，服务端持 key 调视觉模型 */
     @PostMapping("/vision")
     public ApiResponse<AiDtos.VisionResult> vision(@RequestBody AiDtos.VisionRequest req) {
-        return ApiResponse.ok(aiService.vision(req));
+        return ApiResponse.ok(meter.sync(currentUser(), () -> aiService.vision(req)));
     }
 
     /**
@@ -60,7 +61,7 @@ public class AiController {
     @Deprecated
     @PostMapping("/chat")
     public ApiResponse<AiDtos.ChatResult> chat(@RequestBody AiDtos.ChatRequest req) {
-        return ApiResponse.ok(aiService.chat(req));
+        return ApiResponse.ok(meter.sync(currentUser(), () -> aiService.chat(req)));
     }
 
     /**
@@ -69,12 +70,14 @@ public class AiController {
      */
     @PostMapping("/chat/task")
     public ApiResponse<String> startTask(@RequestBody AiDtos.ChatRequest req) {
-        // v1.28：带 token 时把用户身份带进后台任务（线程池里拿不到 SecurityContext，必须在这里取）
-        Long userId = null;
+        var owner = currentUser();
+        return ApiResponse.ok(meter.submit(owner, refund -> taskService.start(req, owner, refund)));
+    }
+
+    private static Long currentUser() {
         var auth = org.springframework.security.core.context.SecurityContextHolder
             .getContext().getAuthentication();
-        if (auth != null && auth.getPrincipal() instanceof Long l) userId = l;
-        return ApiResponse.ok(taskService.start(req, userId));
+        return auth != null && auth.getPrincipal() instanceof Long id ? id : null;
     }
 
     /**
@@ -91,10 +94,11 @@ public class AiController {
                        @RequestParam(defaultValue = "0") long offset,
                        jakarta.servlet.http.HttpServletResponse resp) throws java.io.IOException {
         resp.setContentType("text/event-stream;charset=UTF-8");
-        resp.setHeader("Cache-Control", "no-cache");
+        resp.setHeader("Cache-Control", "no-store, no-transform");
+        resp.setHeader("X-Accel-Buffering", "no");
         java.io.OutputStream out = resp.getOutputStream();
 
-        AiTaskService.StreamTask task = taskService.get(id);
+        AiTaskService.StreamTask task = taskService.get(id, currentUser());
         if (task == null) {
             // 任务不存在（过期/服务端重启）：明确告知客户端放弃续传
             write(out, "event: expired\ndata: 任务已失效\n\n");
@@ -147,7 +151,7 @@ public class AiController {
             }
         } catch (java.io.IOException e) {
             // 客户端断开：任务继续生成，结果留在服务端等续传（规则1）
-            log.info("ai stream client gone: {}", id);
+            log.debug("AI stream disconnected");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -156,13 +160,13 @@ public class AiController {
     /** 洞察卡 / 月度报告文案 */
     @PostMapping("/insight")
     public ApiResponse<AiDtos.InsightResult> insight(@RequestBody AiDtos.InsightRequest req) {
-        return ApiResponse.ok(aiService.insight(req));
+        return ApiResponse.ok(meter.sync(currentUser(), () -> aiService.insight(req)));
     }
 
     /** 订阅识别（F7）：账单摘要 → AI 语义判断固定支出，客户端失败时才降级本地规则 */
     @PostMapping("/subscribe-scan")
     public ApiResponse<AiDtos.SubscribeScanResult> subscribeScan(@RequestBody AiDtos.SubscribeScanRequest req) {
-        return ApiResponse.ok(aiService.subscribeScan(req));
+        return ApiResponse.ok(meter.sync(currentUser(), () -> aiService.subscribeScan(req)));
     }
 
     /**
@@ -171,19 +175,19 @@ public class AiController {
      */
     @PostMapping("/duplicate-scan")
     public ApiResponse<AiDtos.DuplicateScanResult> duplicateScan(@RequestBody AiDtos.DuplicateScanRequest req) {
-        return ApiResponse.ok(aiService.duplicateScan(req));
+        return ApiResponse.ok(meter.sync(currentUser(), () -> aiService.duplicateScan(req)));
     }
 
     /** 批量归类建议（档二②）：index 对齐 + 白名单校验，客户端自己决定是否写回（AI 建议不直接落库） */
     @PostMapping("/classify-batch")
     public ApiResponse<AiDtos.ClassifyBatchResult> classifyBatch(@RequestBody AiDtos.ClassifyBatchRequest req) {
-        return ApiResponse.ok(aiService.classifyBatch(req));
+        return ApiResponse.ok(meter.sync(currentUser(), () -> aiService.classifyBatch(req)));
     }
 
     /** 语义化搜索查询计划（N4）：AI 只出查询条件，客户端本地过滤（零幻觉、账本数据不出端） */
     @PostMapping("/search-plan")
     public ApiResponse<AiDtos.SearchPlanResult> searchPlan(@RequestBody AiDtos.SearchPlanRequest req) {
-        return ApiResponse.ok(aiService.searchPlan(req));
+        return ApiResponse.ok(meter.sync(currentUser(), () -> aiService.searchPlan(req)));
     }
 
     /**
@@ -194,7 +198,8 @@ public class AiController {
      */
     @ExceptionHandler(BizException.class)
     public ResponseEntity<ApiResponse<Void>> handleBiz(BizException e) {
-        String errorCode = e.getStatus() == HttpStatus.TOO_MANY_REQUESTS ? ERROR_AI_BUSY : null;
+        String errorCode = e instanceof PublicQuota.Exhausted ? "AI_QUOTA"
+            : e.getStatus() == HttpStatus.TOO_MANY_REQUESTS ? ERROR_AI_BUSY : null;
         return ResponseEntity.status(e.getStatus())
             .body(ApiResponse.error(e.getStatus().value(), e.getMsg(), errorCode));
     }

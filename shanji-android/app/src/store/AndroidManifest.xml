@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- store 与 storePreview 共用此覆盖层。即使界面改动，系统也不允许本地版联网或读取麦克风。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove" />
+    <queries tools:node="removeAll" />
+
+    <application tools:remove="android:networkSecurityConfig">
+        <activity android:name=".ShareCaptureActivity" tools:node="remove" />
+        <service android:name=".capture.PaymentNotifyListener" tools:node="remove" />
+        <receiver android:name=".capture.CaptureActionReceiver" tools:node="remove" />
+        <receiver android:name=".data.SkillAlarmReceiver" tools:node="remove" />
+        <receiver android:name="androidx.profileinstaller.ProfileInstallReceiver" tools:node="remove" />
+        <!-- 保留 BootReceiver 和 AiAlarmReceiver，用于恢复、触发用户开启的本地提醒。 -->
+    </application>
+</manifest>

@@ -70,20 +70,23 @@ public class JwtService {
     }
 
     /** 签发 token：header.kid 标注密钥版本，供 parse 侧做"旧 token 立即失效" */
-    public String issue(String username) {
+    public String issue(String username, long userId) {
         long now = System.currentTimeMillis();
         return Jwts.builder()
             // jjwt 0.12.x：header().keyId(...) 返回 BuilderHeader，.and() 回到 JwtBuilder
             .header().keyId(kid).and()
             .subject(username)
+            .claim("uid", userId)
             .issuedAt(new Date(now))
             .expiration(new Date(now + expireDays * 24 * 3600_000L))
             .signWith(key())
             .compact();
     }
 
-    /** 校验并解析用户名，非法/过期/密钥版本不符返回 null */
-    public String parse(String token) {
+    public record Identity(String username, Long userId) {}
+
+    /** Legacy personal deployments issued username-only JWTs. Public deployments never accept them. */
+    public Identity parse(String token) {
         try {
             Jws<Claims> jws = Jwts.parser().verifyWith(key()).build()
                 .parseSignedClaims(token);
@@ -95,7 +98,9 @@ public class JwtService {
                 log.debug("token 的 kid({}) 与当前版本({}) 不一致，按无效处理", tokenKid, kid);
                 return null;
             }
-            return jws.getPayload().getSubject();
+            var claims = jws.getPayload();
+            if (claims.getSubject() == null || claims.getExpiration() == null) return null;
+            return new Identity(claims.getSubject(), claims.get("uid", Long.class));
         } catch (Exception e) {
             return null;
         }

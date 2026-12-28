@@ -17,6 +17,10 @@ object CaptureCenter {
     fun onNotification(ctx: Context, sbn: StatusBarNotification) {
         val app = ctx.applicationContext
         if (sbn.packageName == app.packageName) return // 自己的通知（含测试通道）不走这里
+        // 先核对用户的开关与来源，未授权的通道连正文都不取。
+        if (com.shanji.app.data.Ledgers.offline || !CapturePrefs.enabled(app) ||
+            !CapturePrefs.channelEnabled(app, PaymentApps.channelOf(sbn.packageName)) ||
+            !CapturePrefs.notificationAccess(app)) return
         val extras = sbn.notification?.extras ?: return
         val title = extras.getCharSequence("android.title")?.toString().orEmpty()
         val text = buildString {
@@ -24,7 +28,7 @@ object CaptureCenter {
             extras.getCharSequence("android.bigText")?.toString()?.let { if (!contains(it)) append(" ").append(it) }
         }
         runCatching { handle(app, sbn.packageName, title, text, sbn.postTime, fromTest = false) }
-            .onFailure { android.util.Log.w(TAG, "支付识别失败：${it.message}") }
+            .onFailure { android.util.Log.w(TAG, "支付识别失败：${it.javaClass.simpleName}") }
     }
 
     /**
@@ -78,11 +82,9 @@ object CaptureCenter {
             merchant = r.merchant,
             channel = ch.key,
             // 用通知的发出时间而非"现在"：跨零点抢红包/付款时，预填的日期不能跑到第二天
-            timeMs = if (postedAt > 0) postedAt else now,
-            raw = body
+            timeMs = if (postedAt > 0) postedAt else now
         )
         CapturePrefs.recordCapture(ctx, ch, r.amount, now)
-        android.util.Log.i(TAG, "识别到一笔支付：${ch.label}，score=${r.score}")
         // v1.41：不再走前台服务 + 自绘浮层，直接发系统横幅通知（见 CaptureNotifier 顶部注释）
         CaptureNotifier.show(ctx, draft)
         return draft
@@ -93,7 +95,7 @@ object CaptureCenter {
      * 注意：只记原因，不记金额/商户/通知原文——那份原文可能带验证码，日志绝不能成为泄漏口。
      */
     private fun CaptureDraft?.reject(reason: String): CaptureDraft? {
-        android.util.Log.d(TAG, "跳过：$reason")
+        if (com.shanji.app.BuildConfig.DEBUG) android.util.Log.d(TAG, "跳过：$reason")
         return null
     }
 }

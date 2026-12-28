@@ -21,12 +21,17 @@ class BootReceiver : BroadcastReceiver() {
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_MY_PACKAGE_REPLACED -> {
                 val app = context.applicationContext
+                if (com.shanji.app.data.Ledgers.offline) {
+                    // 本地版仅在用户明确开启提醒后恢复闹钟。账单补记留给用户打开应用时处理。
+                    if (ProactiveAi.enabled(app)) runCatching { ProactiveAi.schedule(app) }
+                    return
+                }
                 // AppStore.init 内部已经包含：补记周期账单 + 重排主动式 AI 闹钟（ProactiveAi.schedule）
                 runCatching { AppStore.init(app) }
-                    .onFailure { android.util.Log.w(TAG, "开机初始化失败：${it.message}") }
+                    .onFailure { android.util.Log.w(TAG, "开机初始化失败：${it.javaClass.simpleName}") }
                 // 技能定时不在 AppStore.init 里，单独重排
                 runCatching { SkillScheduler.reschedule(app) }
-                    .onFailure { android.util.Log.w(TAG, "技能闹钟重排失败：${it.message}") }
+                    .onFailure { android.util.Log.w(TAG, "技能闹钟重排失败：${it.javaClass.simpleName}") }
                 // v1.41：自动记账已不再依赖前台服务（改由系统绑定的通知监听 + 系统横幅），
                 // 开机不需要拉起任何常驻服务；监听服务由系统在你勾选通知使用权后就一直握着。
             }

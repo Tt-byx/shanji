@@ -168,36 +168,8 @@ fun AccountsScreen(
         // v1.34：改过账户/余额但还没同步到云端时，先告诉用户数字口径
         PendingSyncHint(PendingSyncKind.ACCOUNT)
 
-        // 总览卡：总资产 / 总负债 / 净值（净值做视觉主体——它才是"我现在有多少钱"的答案）
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Column(Modifier.fillMaxWidth().padding(20.dp)) {
-                StatLine("总资产", "¥" + fmtAmount(assetTotal))
-                Spacer(Modifier.height(8.dp))
-                StatLine(
-                    "总负债", "¥" + fmtAmount(debtTotal),
-                    // 有欠款时标红：这是要还的钱，不是能花的钱
-                    color = if (debtTotal > 0.0) Red else Color.Unspecified
-                )
-                Spacer(Modifier.height(12.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                Spacer(Modifier.height(12.dp))
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-                    Text(
-                        "净值", fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        "¥" + fmtAmount(netTotal), fontSize = 26.sp, fontWeight = FontWeight.Bold,
-                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                        color = if (netTotal >= 0.0) Green else Red
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(14.dp))
+        BalancePanel("账户净值", netTotal, "总资产", assetTotal, "总负债", debtTotal)
+        Spacer(Modifier.height(20.dp))
 
         // 资金账户段（空段不显示：全新安装时全是 0，落在资金段；有过透支才会出现欠款段）
         if (fundAccounts.isNotEmpty()) {
@@ -453,21 +425,6 @@ private fun AccountCard(
     }
 }
 
-/** 总览卡的一行：左侧标签、右侧等宽金额 */
-@Composable
-private fun StatLine(label: String, value: String, color: Color = Color.Unspecified) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f)
-        )
-        Text(
-            value, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, color = color
-        )
-    }
-}
-
 /**
  * 对账弹层（A5）。
  * 交互：显示账面余额 → 填实际余额（自动聚焦、Decimal 键盘）→ 差额实时预览 → 确认补记。
@@ -625,7 +582,7 @@ private fun AccountDialog(
                             val selected = t == type
                             Text(
                                 typeLabel(t), fontSize = 13.sp,
-                                color = if (selected) Color.White
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier
                                     .background(

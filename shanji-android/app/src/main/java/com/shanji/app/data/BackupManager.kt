@@ -3,34 +3,64 @@ package com.shanji.app.data
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-/* 备份/恢复：JSON（v2 含账户/预算/固定支出，兼容 v1 纯账单数组）与 CSV（Excel 可直接打开，支持导回） */
+/* JSON v4 备份包含动态卡片与消费手记，兼容旧版。CSV 只处理交易。 */
 object BackupManager {
+
+    // Document providers may not report a length. Bound the bytes actually read.
+    internal const val MAX_BYTES = 16 * 1024 * 1024
+    class SizeLimit : java.io.IOException("文件超过 16 MB，请缩小后重试")
+
+    internal fun readBounded(input: java.io.InputStream, limit: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            if (out.size() + n > limit) throw SizeLimit()
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    internal fun readDocument(input: java.io.InputStream, csv: Boolean = false): String {
+        val bytes = readBounded(input, MAX_BYTES)
+        fun decode(charset: java.nio.charset.Charset) =
+            charset.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+        return try { decode(Charsets.UTF_8) } catch (ex: java.nio.charset.CharacterCodingException) {
+            if (!csv) throw ex
+            decode(charset("GB18030"))
+        }
+    }
 
     private val json = Json { ignoreUnknownKeys = true }
     private val timeFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 
-    /** 解析出的备份内容：v1 只有账单（其余字段为空，恢复时只动账单），v2 四类齐全 */
+    /** personal == null 表示旧版备份。与用户有意备份的空手记区分开。 */
     data class BackupData(
         val txs: List<Tx>,
         val accounts: List<Account> = emptyList(),
         val budgets: List<Budget> = emptyList(),
-        val fixeds: List<Recurring> = emptyList()
+        val fixeds: List<Recurring> = emptyList(),
+        val personal: PersonalBook? = null,
+        // 仅本机回退快照使用，绝不写入可导出的备份。
+        internal val snapshotScope: String? = null,
+        val version: Int = 2,
+        internal val snapshotLedger: String? = null
     )
 
-    /**
-     * v2 备份结构（A2）：旧版只导账单，恢复后账户/预算/固定支出全丢。
-     * 只增字段不改语义：ignoreUnknownKeys 让未来 v3 也能被这里读回来。
-     */
+    /** v2 起使用对象格式。导出的 v4 包含逻辑内容，无需设备上的同步状态或登录凭据。 */
     @Serializable
     data class BackupV2(
         val version: Int = 2,
         val txs: List<Tx> = emptyList(),
         val accounts: List<Account> = emptyList(),
         val budgets: List<Budget> = emptyList(),
-        val fixeds: List<Recurring> = emptyList()
+        val fixeds: List<Recurring> = emptyList(),
+        val personal: PersonalBook? = null
     )
 
     /**
@@ -39,12 +69,39 @@ object BackupManager {
      */
     fun parseJson(text: String): BackupData {
         val t = text.removePrefix("\uFEFF").trim()
-        return if (t.startsWith("[")) {
-            BackupData(txs = json.decodeFromString<List<Tx>>(t))
+        val data = if (t.startsWith("[")) {
+            BackupData(txs = json.decodeFromString<List<Tx>>(t), version = 1)
         } else {
-            val v2 = json.decodeFromString<BackupV2>(t)
-            BackupData(v2.txs, v2.accounts, v2.budgets, v2.fixeds)
+            val fields = json.parseToJsonElement(t) as kotlinx.serialization.json.JsonObject
+            require("txs" in fields)
+            val file = json.decodeFromString<BackupV2>(t)
+            require((file.version == 2 && file.personal == null) ||
+                (file.version in 3..4 && file.personal != null))
+            BackupData(file.txs, file.accounts, file.budgets, file.fixeds, file.personal, version = file.version)
         }
+        return validate(data)
+    }
+
+    internal fun validate(data: BackupData): BackupData {
+        fun unique(ids: List<String>) = ids.none { it.isBlank() } && ids.distinct().size == ids.size
+        require(unique(data.txs.map { it.id }) && unique(data.accounts.map { it.id }))
+        require(unique(data.fixeds.map { it.id }))
+        require(unique(data.budgets.map { if (it.scope == "total") "total" else "cat_" + it.category }))
+        require(data.accounts.count { it.isDefault } <= 1 && data.accounts.all { it.initialBalance.isFinite() })
+        require(data.budgets.all { it.scope in setOf("total", "category") && it.amount.isFinite() && it.amount >= 0 })
+        require(data.fixeds.all { it.dayOfMonth in 1..31 && it.amount.isFinite() && it.amount > 0 })
+        require(data.txs.all {
+            it.type in setOf("expense", "income", "adjust", "transfer") &&
+                it.amount.isFinite() && (it.amount > 0 || it.type == "adjust") &&
+                it.fee.isFinite() && it.fee >= 0
+        })
+        data.personal?.let { book ->
+            book.validateForImport()
+            val expenses = data.txs.filter { it.type == "expense" }.mapTo(hashSetOf()) { it.id }
+            require(book.notes.keys.all { id -> id in expenses || book.wishes.any { it.id == id } })
+            require(expenses.containsAll(book.ratings.keys) && expenses.containsAll(book.possessions))
+        }
+        return data
     }
 
     /** CSV 导出：utf-8-sig（BOM）由调用方写入，保证 Excel 中文不乱码 */
@@ -116,9 +173,14 @@ object BackupManager {
     fun parseCsv(text: String, knownAccountIds: Set<String> = emptySet()): CsvParseResult {
         val rows = splitCsv(text.removePrefix("\uFEFF"))
         if (rows.isEmpty()) return CsvParseResult(emptyList(), 0, emptyList())
-        val header = rows.first().map { it.trim() }
+        // 微信与支付宝导出的 CSV 常在列名之前附带说明或汇总，不把这些行当作交易。
+        val headerIndex = rows.take(80).indexOfFirst { row ->
+            row.size >= 3 && row.any { it.contains("金额") || it.trim().equals("amount", true) } &&
+                row.any { it.contains("时间") || it.contains("日期") || it.trim().equals("time", true) }
+        }.coerceAtLeast(0)
+        val header = rows[headerIndex].map { it.trim() }
         val col = resolveColumns(header)   // null：不像表头行 → 按自家固定列序兜底
-        val dataRows = if (col != null) rows.drop(1) else rows
+        val dataRows = if (col != null) rows.drop(headerIndex + 1) else rows
         if (dataRows.isEmpty()) return CsvParseResult(emptyList(), 0, emptyList())
 
         // A19：导出时收入账单的分类是收入分类集里的中文标签（工资/报销…），导入必须认回来，
@@ -130,7 +192,7 @@ object BackupManager {
         val fpSeen = mutableMapOf<String, Int>()
         var unknownAccountRows = 0
         dataRows.forEachIndexed { i, cols ->
-            val lineNo = i + (if (col != null) 2 else 1)
+            val lineNo = i + (if (col != null) headerIndex + 2 else 1)
             val reason = parseRow(cols, col, catByKey, txs, fpSeen, knownAccountIds) {
                 unknownAccountRows++
             }
@@ -214,7 +276,7 @@ object BackupManager {
         else cols.getOrNull(2)?.trim() ?: ""
         val amount = amountRaw.replace("[¥￥,\\s]".toRegex(), "").toDoubleOrNull()
             ?: return "金额无法识别（$amountRaw）"
-        if (kotlin.math.abs(amount) > 1_000_000) return "金额超出范围（$amountRaw）"
+        if (!amount.isFinite() || kotlin.math.abs(amount) > 1_000_000) return "金额超出范围（$amountRaw）"
 
         // 收/支：支付宝「不计收支」（转账/余额变动）跳过；认不出时按金额正负判断
         val typeRaw = if (col != null) cell("type") else cols.getOrNull(1)?.trim() ?: ""
@@ -235,6 +297,12 @@ object BackupManager {
                 }
             }
         }
+
+        if (type != "adjust" && round2(kotlin.math.abs(amount)) <= 0.0) return "金额不足一分"
+        val feeText = cell("fee").replace("[¥￥,\\s]".toRegex(), "")
+        val fee = if (feeText.isBlank()) 0.0 else feeText.toDoubleOrNull()
+            ?.takeIf { it.isFinite() && it in 0.0..1_000_000.0 }?.let(::round2)
+            ?: return "手续费无效"
 
         val timeRaw = if (col != null) cell("time") else cols.getOrNull(6)?.trim() ?: ""
         val ts = timeParsers.firstNotNullOfOrNull { p ->
@@ -297,9 +365,6 @@ object BackupManager {
             else -> ""                             // 本机没有 → 未指定，交给 UI 展示，不冒充现金
         }
         val toAccountId = if (toAccountKnown) rawToAccountId else ""
-        // A9：手续费列（老 CSV 没有该列 → 0）。只认非负值，脏数据按 0 处理，别让导入把余额算飞
-        val fee = cell("fee").replace("[¥￥,\\s]".toRegex(), "").toDoubleOrNull()
-            ?.let { if (it > 0) round2(it) else 0.0 } ?: 0.0
         // 对账账单（adjust）的金额是带符号差额，必须保留正负；其余类型沿用"金额恒为正"的约定
         val finalAmount =
             if (type == "adjust") round2(amount) else round2(kotlin.math.abs(amount))
@@ -372,6 +437,7 @@ object BackupManager {
         var inQuotes = false
         var i = 0
         while (i < text.length) {
+            if (row.size >= 128 || rows.size > 100_000) throw CsvFormatException("表格过大，请按日期分批导入")
             val c = text[i]
             when {
                 inQuotes && c == '"' -> {
@@ -390,6 +456,7 @@ object BackupManager {
             }
             i++
         }
+        if (inQuotes) throw CsvFormatException("表格中的引号不完整，请重新导出")
         row.add(sb.toString())
         if (row.any { it.isNotBlank() }) rows.add(row.toList())
         return rows
@@ -401,4 +468,42 @@ object BackupManager {
         if (s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r'))
             "\"" + s.replace("\"", "\"\"") + "\""
         else s
+}
+
+/** 同步与备份共享校验，避免无效日期、非法评分或重复标识进入本地账本。 */
+fun PersonalBook.validateForImport() {
+    require(watches.distinct().size == watches.size)
+    require(watches.all { w ->
+        w.keyword.length <= 100 && (w.keyword.isNotBlank() || w.category.isNotEmpty()) &&
+            (w.category.isEmpty() || Categories.all.any { it.key == w.category })
+    })
+    val txId = Regex("[!-~]{1,128}")
+    require(ratings.all { (id, score) -> txId.matches(id) && score in -1..1 })
+    require(possessions.all { txId.matches(it) })
+    require(names.all { (id, name) -> id in possessions && name.isNotBlank() && name.length <= 30 })
+    val wishIds = hashSetOf<String>()
+    val validId = Regex("[A-Za-z0-9-]{1,36}")
+    fun date(value: String) = value.length == 10 && LocalDate.parse(value).toString() == value
+    require(notes.all { (key, value) -> txId.matches(key) && value.review.length <= 120 && value.reason.length <= 120 })
+    require(chapters.distinctBy { it.id }.size == chapters.size && chapters.all {
+        validId.matches(it.id) && it.name.isNotBlank() && it.name.length <= 30 && date(it.since)
+    })
+    require(trials.distinctBy { it.id }.size == trials.size && trials.all {
+        validId.matches(it.id) && it.keyword.isNotBlank() && it.keyword.length <= 20 && it.related.length <= 20 &&
+            date(it.since) && it.days in listOf(7, 14, 30) && it.limit in 0.0..99999999.0 &&
+            (it.until.isEmpty() || date(it.until) && it.end in it.start..it.start.plusDays(it.days - 1L)) &&
+            it.verdict in listOf("", "愿意继续", "可以接受", "不太适合")
+    })
+    pay?.let {
+        require(it.salary in 0.01..99999999.0 && it.costs >= 0 && it.costs < it.salary &&
+            it.hours in 0.01..744.0 && it.commute >= 0 && it.commute + it.hours <= 744)
+    }
+    for (wish in wishes) {
+        require(wish.id.isEmpty() || (validId.matches(wish.id) && wishIds.add(wish.id)))
+        require(wish.name.isNotBlank() && wish.name.length <= 30)
+        require(wish.price.isFinite() && wish.price > 0 && wish.price < 100_000_000)
+        require(wish.days in listOf(1, 3, 7, 30))
+        require(wish.since.length == 10)
+        LocalDate.parse(wish.since).plusDays(wish.days.toLong())
+    }
 }

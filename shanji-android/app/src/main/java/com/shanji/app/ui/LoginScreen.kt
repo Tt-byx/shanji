@@ -29,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.ImeAction
@@ -57,19 +59,36 @@ import com.shanji.app.ui.theme.Primary
 import com.shanji.app.ui.theme.Red
 import kotlinx.coroutines.launch
 
+/** Cover just the credential window, including a nested Compose dialog. */
+@Composable
+internal fun ProtectCredentials() {
+    val view = LocalView.current
+    val window = remember(view) {
+        generateSequence(view.parent) { it.parent }
+            .filterIsInstance<androidx.compose.ui.window.DialogWindowProvider>().firstOrNull()?.window
+            ?: generateSequence(view.context) { (it as? android.content.ContextWrapper)?.baseContext }
+                .filterIsInstance<android.app.Activity>().firstOrNull()?.window
+    } ?: return
+    DisposableEffect(window) {
+        val secure = android.view.WindowManager.LayoutParams.FLAG_SECURE
+        val alreadySecure = (window.attributes.flags and secure) != 0
+        if (!alreadySecure) window.addFlags(secure)
+        onDispose { if (!alreadySecure) window.clearFlags(secure) }
+    }
+}
+
 /* 登录/注册页：字段即全部（无说明段落）；错误就地显示且是人话 */
 @Composable
 fun LoginScreen(onBack: () -> Unit, onLoggedIn: () -> Unit) {
+    ProtectCredentials()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // 表单字段用 rememberSaveable：旋转、切后台、Activity 重建后输入不丢
-    // （navigation 侧报告"离开登录页再回来就清空"，根因就是这里原来用 remember，组合一销毁状态就没了）。
-    // error/testMsg/busy 仍用 remember：都是瞬时状态，重建后重来一遍更合理，没必要把旧错误也存下来。
+    // 仅恢复模式和用户名，密码与可见状态不进入 Activity 的保存数据。
     var mode by rememberSaveable { mutableStateOf("login") }   // login | register
     var username by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
-    var passwordVisible by rememberSaveable { mutableStateOf(false) }
+    var password by remember(mode) { mutableStateOf("") }
+    var passwordVisible by remember(mode) { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var testMsg by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -79,7 +98,7 @@ fun LoginScreen(onBack: () -> Unit, onLoggedIn: () -> Unit) {
     // 字段级校验错误就地显示在对应输入行下方（红字，不再用 isError 描边）；
     // 网络/服务端错误（friendlyError）仍留在按钮上方，避免和"至少 3 个字符"混在一起
     val userErr = error?.takeIf { it == "请输入用户名" || it == "用户名至少 3 个字符" }
-    val passErr = error?.takeIf { it == "密码至少 6 位" }
+    val passErr = error?.takeIf { it == "密码至少 6 位" || it == "密码请控制在 72 字节以内" }
     val otherErr = error?.takeIf { userErr == null && passErr == null }
 
     fun submit() {
@@ -89,7 +108,12 @@ fun LoginScreen(onBack: () -> Unit, onLoggedIn: () -> Unit) {
             u.isEmpty() -> { error = "请输入用户名"; return }
             u.length < 3 -> { error = "用户名至少 3 个字符"; return }
             password.length < 6 -> { error = "密码至少 6 位"; return }
+            mode == "register" && password.encodeToByteArray().size > 72 -> {
+                error = "密码请控制在 72 字节以内"
+                return
+            }
         }
+        passwordVisible = false
         error = null; busy = true
         scope.launch {
             val result = runCatching {
@@ -97,7 +121,7 @@ fun LoginScreen(onBack: () -> Unit, onLoggedIn: () -> Unit) {
                 else SyncManager.register(context, u, password)
             }
             busy = false
-            result.onSuccess { onLoggedIn() }
+            result.onSuccess { password = ""; onLoggedIn() }
                 .onFailure { error = SyncManager.friendlyError(it) }
         }
     }
@@ -115,7 +139,7 @@ fun LoginScreen(onBack: () -> Unit, onLoggedIn: () -> Unit) {
                 listOf("登录", "注册"),
                 if (mode == "login") 0 else 1
             ) { idx ->
-                mode = if (idx == 0) "login" else "register"
+                if (!busy) mode = if (idx == 0) "login" else "register"
                 error = null
             }
         }
@@ -211,7 +235,7 @@ fun LoginScreen(onBack: () -> Unit, onLoggedIn: () -> Unit) {
  * 行高 ≥44dp），外观与其它 iOS 表单行一致。
  */
 @Composable
-private fun LoginFieldRow(
+internal fun LoginFieldRow(
     label: String,
     value: String,
     placeholder: String,

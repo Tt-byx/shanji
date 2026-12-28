@@ -7,6 +7,16 @@ apk/
 local.properties
 # 本地服务器地址（私有，不入库）
 server-url.properties
+server-ca.pem
+# 商店运营信息及签名材料
+store.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.key
+*.pem
+*.idsig
 *.iml
 .idea/
 .cxx/

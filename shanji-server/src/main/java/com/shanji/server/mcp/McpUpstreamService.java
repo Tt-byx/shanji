@@ -67,7 +67,7 @@ public class McpUpstreamService {
 
     public McpUpstreamEntity add(Long userId, String name, String url, String token, boolean readOnly) {
         if (name == null || name.isBlank()) throw new IllegalArgumentException("名称不能为空");
-        if (url == null || !url.startsWith("http")) throw new IllegalArgumentException("URL 必须是 http(s)");
+        if (url == null || url.isBlank()) throw new IllegalArgumentException("请填写 HTTPS 服务地址");
         assertSafeUrl(url); // D7 ①：不能让服务端替用户去打内网 / 云元数据
         var e = McpUpstreamEntity.builder()
             .id("up" + UUID.randomUUID().toString().replace("-", "").substring(0, 20))
@@ -146,8 +146,9 @@ public class McpUpstreamService {
             } catch (Exception e) {
                 // v1.33：单个上游拉不到工具只影响它自己，失败原因留给试连接口展示给用户——
                 // 以前只写日志，用户在 App 里只能看到"0 个工具"，不知道是连不上还是没声明只读。
-                errors.put(up.getId(), e.toString());
-                log.warn("mcp upstream {} tools/list failed: {}", up.getName(), e.toString());
+                errors.put(up.getId(), e instanceof IllegalArgumentException
+                    ? "请检查 HTTPS 地址，须为公网且不能包含账号密码" : "外部服务连接失败，请检查服务与凭证");
+                log.warn("MCP tools/list failed: {}", e.getClass().getSimpleName());
             }
         }
         return new Catalog(tools, byName, errors, tripped);
@@ -159,7 +160,7 @@ public class McpUpstreamService {
         var root = rpc(up, "tools/call", Map.of("name", tool.originalName(), "arguments", args));
         if (root == null) throw new IllegalStateException("上游无响应：" + tool.upstreamName());
         if (root.has("error")) {
-            throw new IllegalStateException("上游报错：" + root.path("error").path("message").asText(""));
+            throw new IllegalStateException("外部服务返回错误");
         }
         var content = root.path("result").path("content");
         var sb = new StringBuilder();
@@ -184,15 +185,19 @@ public class McpUpstreamService {
     }
 
     /** 明显不能打的内网 / 链路本地 / 云元数据地址（含域名解析结果） */
-    private static void assertSafeUrl(String url) {
-        String host;
+    static void assertSafeUrl(String url) {
+        java.net.URI uri;
         try {
-            host = new java.net.URI(url.trim()).getHost();
+            uri = new java.net.URI(url.trim());
         } catch (Exception e) {
             throw new IllegalArgumentException("URL 格式不对");
         }
-        if (host == null || host.isBlank()) throw new IllegalArgumentException("URL 缺少主机名");
-        String h = host.toLowerCase();
+        String host = uri.getHost();
+        if (!"https".equalsIgnoreCase(uri.getScheme()) || host == null || host.isBlank()
+            || uri.getUserInfo() != null || uri.getFragment() != null || uri.getPort() > 65535 || uri.getPort() == 0) {
+            throw new IllegalArgumentException("请使用 HTTPS 公网地址，凭证请单独填写");
+        }
+        String h = host.toLowerCase(Locale.ROOT);
         if (h.equals("localhost") || h.endsWith(".localhost") || h.endsWith(".internal")
             || h.equals("metadata") || h.contains("metadata.google")) {
             throw new IllegalArgumentException("不允许登记内网/元数据地址");
@@ -203,12 +208,13 @@ public class McpUpstreamService {
                     || addr.isSiteLocalAddress() || addr.isMulticastAddress()) {
                     throw new IllegalArgumentException("不允许登记内网/本机地址：" + host);
                 }
-                String ip = addr.getHostAddress();
-                // 云厂商元数据与 CGNAT 段（InetAddress 的默认判定覆盖不到）
-                if (ip.startsWith("100.100.") || ip.startsWith("100.64.") || ip.startsWith("169.254.")) {
-                    throw new IllegalArgumentException("不允许登记元数据/保留地址：" + host);
-                }
                 byte[] raw = addr.getAddress();
+                if (raw.length == 4) {
+                    int first = raw[0] & 255;
+                    int second = raw[1] & 255;
+                    if (first == 0 || first >= 224 || first == 100 && second >= 64 && second < 128)
+                        throw new IllegalArgumentException("不允许登记元数据或保留地址");
+                }
                 if (raw.length == 16) {
                     int b0 = raw[0] & 0xff;
                     // fc00::/7（唯一本地）与 fe80::/10（链路本地）
@@ -273,7 +279,7 @@ public class McpUpstreamService {
                 "上游「" + up.getName() + "」地址不安全，已拒绝请求：" + unsafe.getMessage(), unsafe);
         }
         try {
-            var spec = http.post().uri(up.getUrl())
+            var spec = http.post().uri(java.net.URI.create(up.getUrl().trim()))
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json, text/event-stream");
             if (up.getToken() != null && !up.getToken().isBlank()) {
@@ -281,7 +287,12 @@ public class McpUpstreamService {
                 spec = spec.header("Authorization", t.regionMatches(true, 0, "Bearer ", 0, 7) ? t : "Bearer " + t);
             }
             String payload = M.writeValueAsString(body);
-            byte[] bytes = spec.body(payload).retrieve().body(byte[].class);
+            byte[] bytes = spec.body(payload).exchange((request, response) -> {
+                if (!response.getStatusCode().is2xxSuccessful()) throw new IllegalStateException("外部服务返回错误");
+                byte[] data = response.getBody().readNBytes(1_048_577);
+                if (data.length > 1_048_576) throw new IllegalStateException("外部工具响应过大");
+                return data;
+            });
             if (bytes == null || bytes.length == 0) return null;
             String json = new String(bytes, java.nio.charset.StandardCharsets.UTF_8).trim();
             if (json.startsWith("event:") || json.startsWith("data:")) {
@@ -298,7 +309,7 @@ public class McpUpstreamService {
             }
             return M.readTree(json);
         } catch (Exception e) {
-            throw new IllegalStateException("连不上上游 " + up.getName() + "：" + e.getMessage(), e);
+            throw new IllegalStateException("外部工具连接失败", e);
         }
     }
 }

@@ -23,7 +23,7 @@ class AccountStore(context: Context) {
     private val dao = db.accountDao()
     private val txDao = db.txDao()
     private val lockDao = db.monthLockDao()
-    private val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val prefs = ctx.getSharedPreferences(com.shanji.app.data.Ledgers.key(ctx, PREFS), Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val list = mutableStateListOf<Account>()
@@ -151,7 +151,7 @@ class AccountStore(context: Context) {
         ) {
             android.util.Log.w(
                 "SHANJI",
-                "removeWithMigrate 目标账户非法 id=$id to=$migrateToAccountId，已放弃删除"
+                "removeWithMigrate 目标账户非法，已放弃删除"
             )
             return
         }

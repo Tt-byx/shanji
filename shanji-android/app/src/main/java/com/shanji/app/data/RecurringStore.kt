@@ -55,6 +55,7 @@ private data class LegacySub(
 )
 
 class RecurringStore(context: Context) {
+    private val primaryAtCreation = Ledgers.primary
     private val dao = AppDatabase.getInstance(context).recurringDao()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -63,7 +64,7 @@ class RecurringStore(context: Context) {
     init {
         scope.launch {
             // 旧版订阅存 SharedPreferences（F8）：首次启动一次性迁进 Room，迁完打标记防重复
-            migrateLegacySubscriptions(context)
+            if (primaryAtCreation) migrateLegacySubscriptions(context)
             dao.observeAll().collect { entities ->
                 withContext(Dispatchers.Main) {
                     list.clear()
@@ -113,7 +114,7 @@ class RecurringStore(context: Context) {
         source: String = "manual"
     ) {
         val rule = Recurring(
-            id = "rc_" + UUID.randomUUID().toString().take(8),
+            id = "rc_" + UUID.randomUUID().toString().replace("-", ""),
             type = type, amount = round2(amount), merchant = merchant.trim().take(30),
             category = category, accountId = accountId,
             dayOfMonth = dayOfMonth.coerceIn(1, 31),
@@ -158,13 +159,6 @@ class RecurringStore(context: Context) {
     fun remove(id: String) {
         scope.launch { dao.softDelete(id, SyncClock.now()) }
     }
-
-    fun markRun(id: String, date: String) {
-        scope.launch { dao.markRun(id, date, SyncClock.now()) }
-    }
-
-    /** 直接读库（不依赖 Flow 加载时机），供调度器使用：只有 autoRecord=1 的规则才生成账单 */
-    suspend fun listEnabled(): List<Recurring> = dao.listEnabled().map { it.toDomain() }
 
     /** 订阅到期提醒：未来 N 天内要扣款的订阅（直接读库，闹钟回调不依赖 UI 状态） */
     suspend fun dueWithin(days: Int, from: LocalDate = LocalDate.now()): List<Pair<Recurring, LocalDate>> {

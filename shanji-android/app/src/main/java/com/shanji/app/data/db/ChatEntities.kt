@@ -33,8 +33,37 @@ data class ChatMessageEntity(
     val createdAt: Long
 )
 
+data class HistoryRow(
+    @androidx.room.Embedded val conversation: ConversationEntity,
+    val preview: String?,
+    val firstQuestion: String?
+)
+
 @Dao
 interface ConversationDao {
+    // Pick one matching message per conversation. Exclude serialized AI cards from search.
+    @Query("""
+        SELECT c.*, substr(m.content, 1, instr(m.content || '#CARD#', '#CARD#') - 1) AS preview,
+            CASE WHEN length(c.title) = 12 THEN (
+                SELECT substr(q.content, 1, 80) FROM chat_messages q
+                WHERE q.conversationId = c.id AND q.role = 'user'
+                ORDER BY q.createdAt, q.id LIMIT 1
+            ) END AS firstQuestion
+        FROM conversations c
+        LEFT JOIN chat_messages m ON m.id = (
+            SELECT t.id FROM chat_messages t WHERE t.conversationId = c.id
+            AND (:term = '' OR instr(lower(substr(t.content, 1,
+                instr(t.content || '#CARD#', '#CARD#') - 1)), lower(:term)) > 0)
+            ORDER BY t.createdAt DESC, t.id DESC LIMIT 1
+        )
+        WHERE c.deleted = 0 AND (m.id IS NOT NULL OR instr(lower(c.title), lower(:term)) > 0)
+        ORDER BY c.updatedAt DESC, c.id
+    """)
+    fun history(term: String): kotlinx.coroutines.flow.Flow<List<HistoryRow>>
+
+    @Query("SELECT * FROM conversations WHERE deleted = 0 ORDER BY updatedAt DESC, id LIMIT 1")
+    suspend fun latest(): ConversationEntity?
+
     @Query("SELECT * FROM conversations WHERE deleted = 0 ORDER BY updatedAt DESC")
     suspend fun list(): List<ConversationEntity>
 

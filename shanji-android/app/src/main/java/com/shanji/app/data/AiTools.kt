@@ -23,6 +23,7 @@ object AiTools {
     /** 工具名 → 客户端内部动作名（与 #ACT# 的 fn 对齐，handleAct 不用改） */
     private val NAME_TO_FN = mapOf(
         "query_tx" to "queryTx",
+        "query_meal" to "queryTx",
         "trend" to "trend",
         "add_tx" to "addTx",
         "set_budget" to "budget_set",
@@ -78,8 +79,14 @@ object AiTools {
      * v1.32 P2：按 [disabled] 过滤——采纳率低的工具不再发给模型（真关，不是只做 UI 标注）。
      * disabled 为空时行为与旧版完全一致。
      */
-    fun requestTools(disabled: Set<String> = emptySet()): List<JsonElement>? =
-        if (TOOL_MODE) schemaPairs.filter { it.first !in disabled }.map { it.second } else null
+    // Meal queries need the local, time-aware matcher. The server can only pre-run literal query_tx.
+    fun requestTools(disabled: Set<String> = emptySet(), meals: Boolean = false): List<JsonElement>? =
+        if (TOOL_MODE) schemaPairs.filter { it.first !in disabled }.map { (name, schema) ->
+            if (meals && name == "query_tx") Json.parseToJsonElement(schema.toString()
+                .replace("query_tx", "query_meal")
+                .replace("商户或备注里的关键词", "按餐次查询时填早饭、午饭、晚饭或夜宵，也可填商户关键词"))
+            else schema
+        } else null
 
     /**
      * 解析服务端 act 事件。两种形态统一成同一份动作列表：

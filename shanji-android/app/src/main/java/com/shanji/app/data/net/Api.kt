@@ -78,7 +78,22 @@ interface AuthApi {
     suspend fun login(@Body req: AuthRequest): ApiResponse<AuthData>
 }
 
+@Serializable
+data class PersonalItem(val kind: String, val key: String, val payload: String, val updatedAt: Long, val deleted: Int)
+
+@Serializable
+data class PersonalRequest(val items: List<PersonalItem>)
+
+@Serializable
+data class PersonalResponse(val items: List<PersonalItem>, val serverTime: Long)
+
 interface SyncApi {
+    @POST("api/sync/personal/v2")
+    suspend fun personal(
+        @Header("Authorization") bearer: String,
+        @Body req: PersonalRequest
+    ): ApiResponse<PersonalResponse>
+
     @GET("api/sync/pull")
     suspend fun pull(
         @Header("Authorization") bearer: String,

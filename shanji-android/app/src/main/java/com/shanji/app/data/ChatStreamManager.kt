@@ -80,11 +80,6 @@ object ChatStreamManager {
         }
         // A-02：这里不再记成功——创建任务≠生成成功，改在 finish 按终态计数（失败会拉高失败次数）
         val id = resp.data
-        android.util.Log.d(
-            "SHANJI",
-            "stream start id=${id.take(8)} conv=${conversationId.take(6)} " +
-                "tools=${req.tools?.size ?: 0} allowAct=$allowAct"
-        )
         pruneFinished()
         _snapshots.update {
             it + (id to Snapshot(
@@ -140,7 +135,6 @@ object ChatStreamManager {
             val convId = parts[1]
             val allowAct = parts.getOrNull(2) == "1"
             if (_snapshots.value.containsKey(id)) continue
-            android.util.Log.d("SHANJI", "stream resume id=${id.take(8)}")
             _snapshots.update {
                 it + (id to Snapshot(
                     messageId = id,
@@ -204,7 +198,7 @@ object ChatStreamManager {
                         return@launch
                     }
                     retries++
-                    android.util.Log.w("SHANJI", "stream read#$retries id=${messageId.take(8)}: ${e.message}")
+                    android.util.Log.w("SHANJI", "stream read#$retries: ${e.javaClass.simpleName}")
                 }
                 if (retries > 8) {
                     giveUp()
@@ -246,7 +240,6 @@ object ChatStreamManager {
                 line.isEmpty() -> {
                     when (event) {
                         "act" -> {
-                            android.util.Log.d("SHANJI", "stream act id=${messageId.take(8)}")
                             _snapshots.update { m ->
                                 m[messageId]?.let { m + (messageId to it.copy(act = data.toString())) } ?: m
                             }
@@ -263,7 +256,7 @@ object ChatStreamManager {
                             return true
                         }
                         "expired" -> {
-                            android.util.Log.w("SHANJI", "stream expired id=${messageId.take(8)}")
+                            android.util.Log.w("SHANJI", "stream expired")
                             finish(context, messageId, data.toString().ifBlank { "回复已失效，请重新发送" }, failed = true)
                             return true
                         }
@@ -335,7 +328,6 @@ object ChatStreamManager {
             persisted = persistOnce(context, snap.conversationId, messageId, text.trim(), status == Status.ERROR)
         }
         clearPending(context, messageId)
-        android.util.Log.d("SHANJI", "stream finish id=${messageId.take(8)} status=$status len=$text.length card=${cardJson != null}")
         _snapshots.update { m ->
             m[messageId]?.let { m + (messageId to it.copy(text = text, status = status, persisted = persisted)) } ?: m
         }
@@ -373,16 +365,9 @@ object ChatStreamManager {
         if (text.isBlank()) return false
         val exists = ChatStore.messages(context, convId).any { it.id == messageId }
         if (exists) {
-            android.util.Log.d("SHANJI", "persist skip(exists) id=${messageId.take(8)} conv=${convId.take(6)}")
             return true
         }
         ChatStore.append(context, convId, if (failed) "error" else "assistant", text, id = messageId)
-        // v1.39 脱敏：原来还打 head=${text.take(30)}，AI 正文片段会进 logcat（用户隐私/截图外泄）。
-        // 排障只需要 id 前缀与长度，正文一律不打。
-        android.util.Log.d(
-            "SHANJI",
-            "persist ok id=${messageId.take(8)} conv=${convId.take(6)} len=${text.length}"
-        )
         return true
     }
 

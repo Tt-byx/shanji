@@ -158,7 +158,7 @@ class BudgetStore(context: Context) {
      * 拿 context 而不是用构造时的缓存：桌面小组件/提醒广播也会读这个值，它们各自有 context。
      */
     fun threshold(context: Context): Double {
-        val v = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val v = context.getSharedPreferences(com.shanji.app.data.Ledgers.key(context, PREFS), Context.MODE_PRIVATE)
             .getFloat(KEY_THRESHOLD, THRESHOLD_DEFAULT.toFloat()).toDouble()
         // 夹紧：老数据/手改 SharedPreferences 都可能塞进范围外的值，读时统一收口
         return v.coerceIn(THRESHOLD_MIN, THRESHOLD_MAX)
@@ -166,7 +166,7 @@ class BudgetStore(context: Context) {
 
     /** 写入阈值，范围 0.5~2.0（超出的值夹到边界，不报错——设置项用滑块本来就不会越界） */
     fun setThreshold(context: Context, v: Double) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        context.getSharedPreferences(com.shanji.app.data.Ledgers.key(context, PREFS), Context.MODE_PRIVATE).edit()
             .putFloat(KEY_THRESHOLD, v.coerceIn(THRESHOLD_MIN, THRESHOLD_MAX).toFloat())
             .apply()
     }

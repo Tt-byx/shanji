@@ -28,7 +28,7 @@ public class GlobalExceptionHandler {
     /** 请求体非法 JSON / 字段类型不匹配：是客户端问题，报 400 而不是 500 误导排障（S8） */
     @ExceptionHandler(org.springframework.http.converter.HttpMessageNotReadableException.class)
     public ResponseEntity<ApiResponse<Void>> handleUnreadable(org.springframework.http.converter.HttpMessageNotReadableException e) {
-        log.warn("bad request body: {}", e.getMessage());
+        log.debug("Malformed request body");
         return ResponseEntity.badRequest().body(ApiResponse.error(400, "请求格式不对"));
     }
 
@@ -41,7 +41,7 @@ public class GlobalExceptionHandler {
     /** 列宽/非空约束被违反：400 + 人话定位，别再兜成 500（S3 放大器） */
     @ExceptionHandler(org.springframework.dao.DataIntegrityViolationException.class)
     public ResponseEntity<ApiResponse<Void>> handleIntegrity(org.springframework.dao.DataIntegrityViolationException e) {
-        log.warn("data integrity violation: {}", e.getMostSpecificCause().getMessage());
+        log.warn("Data rejected by database constraint");
         return ResponseEntity.badRequest().body(ApiResponse.error(400, "有数据超出长度限制，改短一点再试"));
     }
 
@@ -59,7 +59,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Void>> handleOther(Exception e) {
-        log.error("unhandled error", e);
+        log.error("Unhandled error: {}", e.getClass().getSimpleName());
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
             .body(ApiResponse.error(500, "服务器内部错误"));
     }

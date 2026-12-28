@@ -1,0 +1,8 @@
+# 构建镜像只需要 Android SDK 压缩包。运营信息、密钥与服务器配置均不应进入构建上下文。
+**
+!Dockerfile
+!sdk/
+!sdk/cmdline-tools.zip
+!sdk/platform-36.zip
+!sdk/platform-tools.zip
+!sdk/build-tools.zip

@@ -19,6 +19,10 @@ import java.time.YearMonth
 object TraceLinks {
 
     private const val MAX_LINKS = 8
+
+    // 有些回答会把金额和同额的明细链接相邻输出。只合并同一行、文字完全相同的链接。
+    private val repeatedTrace = Regex("""([¥￥][0-9][0-9,]*(?:\.[0-9]{1,2})?)[ \t]+(?=\[\1\]\(shanji-trace:[^)\r\n]+\))""")
+    internal fun collapseTrace(text: String): String = repeatedTrace.replace(text, "")
     private val YEN = Regex("""[¥￥]\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)""")
     private val YUAN = Regex("""([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*元""")
 
@@ -31,6 +35,10 @@ object TraceLinks {
      */
     fun ensure(text: String, txs: List<Tx>, ym: YearMonth): String {
         if (text.isBlank() || text.length > 20_000) return text
+        return linkAmounts(collapseTrace(text), txs, ym)
+    }
+
+    private fun linkAmounts(text: String, txs: List<Tx>, ym: YearMonth): String {
         val monthTxs = Ledger.monthTx(txs, ym)
         if (monthTxs.isEmpty()) return text
 
@@ -61,14 +69,16 @@ object TraceLinks {
         scan(YUAN, withYen = false)
         if (hits.isEmpty()) return text
 
-        // 同一段文字被两个正则都命中时只留一个；再按位置倒序替换，避免下标漂移
-        val unique = hits.distinctBy { it.start to it.end }
-            .sortedBy { it.start }
-            .take(MAX_LINKS)
-            .sortedByDescending { it.start }
+        // “¥12元”会被两个模式命中，重叠替换会破坏链接。
+        val unique = mutableListOf<Hit>()
+        for (hit in hits.sortedBy { it.start }) {
+            if (hit.start < (unique.lastOrNull()?.end ?: 0)) continue
+            unique += hit
+            if (unique.size == MAX_LINKS) break
+        }
 
         val sb = StringBuilder(text)
-        for (h in unique) {
+        for (h in unique.asReversed()) {
             val cats = byAmount[h.cents] ?: continue
             val cat = cats.firstOrNull() ?: continue
             val link = "[${h.label}](shanji-trace:category=$cat&month=$ym)"

@@ -46,6 +46,16 @@ data class AiEndpointStat(
  */
 object AiUsage {
 
+    internal fun failureCategory(message: String?): String {
+        val text = message.orEmpty()
+        return when {
+            listOf("网络", "超时", "timeout", "offline").any { text.contains(it, true) } -> "网络异常或超时"
+            listOf("登录", "授权", "认证").any { it in text } -> "需要重新登录"
+            listOf("繁忙", "稍后再试", "频繁").any { it in text } -> "服务繁忙"
+            else -> "调用失败"
+        }
+    }
+
     private const val PREFS = "shanji_ai_usage"
     private const val KEY_ENTRIES = "entries"
     private const val MAX_ENTRIES = 60
@@ -98,6 +108,18 @@ object AiUsage {
     fun estimateCost(prompt: Long, completion: Long): Double =
         prompt / 1_000_000.0 * 2.0 + completion / 1_000_000.0 * 8.0
 
+    /** Scrub free-form error fragments from pre-upgrade history on the first read or update. */
+    private fun entries(p: android.content.SharedPreferences): List<AiCallEntry> {
+        val previous = runCatching {
+            json.decodeFromString<List<AiCallEntry>>(p.getString(KEY_ENTRIES, "[]") ?: "[]")
+        }.getOrDefault(emptyList())
+        val cleaned = previous.map { entry ->
+            entry.copy(err = if (entry.ok) "" else failureCategory(entry.err))
+        }
+        if (cleaned != previous) p.edit().putString(KEY_ENTRIES, json.encodeToString(cleaned)).apply()
+        return cleaned
+    }
+
     /** 记一次调用结果。ep 用上面的端点 key；ms 为端到端耗时（毫秒）。 */
     fun record(
         context: Context,
@@ -116,16 +138,14 @@ object AiUsage {
         e.putLong("${k}_${ep}_ms", p.getLong("${k}_${ep}_ms", 0L) + ms.coerceAtLeast(0L))
 
         // 最近明细：保留跨月最近 60 条（按时间自然淘汰），月份只在统计聚合里区分
-        val old = runCatching {
-            json.decodeFromString<List<AiCallEntry>>(p.getString(KEY_ENTRIES, "[]") ?: "[]")
-        }.getOrDefault(emptyList())
+        val old = entries(p)
         val next = (old + AiCallEntry(
             at = System.currentTimeMillis(),
             ep = ep,
             ok = ok,
             ms = ms.coerceAtLeast(0L),
-            // 失败原因只留 60 字，避免异常栈/长文案把 prefs 撑大
-            err = if (ok) "" else (err ?: "").trim().take(60)
+            // 原始异常或响应片段可能包含账单、会话、地址或令牌。只保留固定的故障类别。
+            err = if (ok) "" else failureCategory(err)
         )).takeLast(MAX_ENTRIES)
         e.putString(KEY_ENTRIES, json.encodeToString(next))
         e.apply()
@@ -168,9 +188,7 @@ object AiUsage {
     /** 最近 N 次调用（跨月，按时间倒序）。 */
     fun recent(context: Context, limit: Int = 20): List<AiCallEntry> = synchronized(lock) {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val all = runCatching {
-            json.decodeFromString<List<AiCallEntry>>(p.getString(KEY_ENTRIES, "[]") ?: "[]")
-        }.getOrDefault(emptyList())
+        val all = entries(p)
         all.takeLast(limit.coerceIn(1, MAX_ENTRIES)).reversed()
     }
 

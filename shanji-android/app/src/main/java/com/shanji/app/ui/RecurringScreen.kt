@@ -1,5 +1,7 @@
 package com.shanji.app.ui
 
+import com.shanji.app.data.Ledgers
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -100,12 +102,14 @@ fun RecurringScreen(onBack: () -> Unit) {
             existingCount = existing.size
             scope.launch {
                 val result = withContext(Dispatchers.IO) {
-                    SubscriptionDetector.scan(
-                        ctx,
-                        AppStore.store.txs,
-                        existing,
-                        AppStore.accounts.defaultId()
-                    )
+                    val txs = AppStore.store.txs
+                    if (Ledgers.offline) {
+                        ScanResult(
+                            SubscriptionDetector.detect(txs, existing),
+                            usedAi = false,
+                            error = if (txs.none { it.type == "expense" }) "没有可分析的账单" else null
+                        )
+                    } else SubscriptionDetector.scan(ctx, txs, existing, AppStore.accounts.defaultId())
                 }
                 scan = result
                 detecting = false
@@ -176,7 +180,7 @@ fun RecurringScreen(onBack: () -> Unit) {
         // G10：老版订阅扣款日曾被截断到 28 号，迁入后提示用户核对一次（点「知道了」不再出现）
         var showDayHint by remember {
             mutableStateOf(
-                ctx.getSharedPreferences("shanji_flags", android.content.Context.MODE_PRIVATE)
+                ctx.getSharedPreferences(com.shanji.app.data.Ledgers.key(ctx, "shanji_flags"), android.content.Context.MODE_PRIVATE)
                     .getBoolean("sub_day_check_hint", false)
             )
         }
@@ -200,7 +204,7 @@ fun RecurringScreen(onBack: () -> Unit) {
                         .defaultMinSize(minHeight = 48.dp)
                         .clickable(role = androidx.compose.ui.semantics.Role.Button) {
                             showDayHint = false
-                            ctx.getSharedPreferences("shanji_flags", android.content.Context.MODE_PRIVATE)
+                            ctx.getSharedPreferences(com.shanji.app.data.Ledgers.key(ctx, "shanji_flags"), android.content.Context.MODE_PRIVATE)
                                 .edit().putBoolean("sub_day_check_hint", false).apply()
                         }
                         .padding(horizontal = 6.dp)
@@ -234,7 +238,11 @@ fun RecurringScreen(onBack: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    if (detecting) "AI 识别中…" else "AI 识别订阅",
+                    when {
+                        detecting -> "识别中…"
+                        Ledgers.offline -> "本机识别订阅"
+                        else -> "AI 识别订阅"
+                    },
                     fontSize = 15.sp, color = Primary, fontWeight = FontWeight.Medium
                 )
             }
@@ -252,6 +260,7 @@ fun RecurringScreen(onBack: () -> Unit) {
                 found.isNotEmpty() -> "认出 ${found.size} 个订阅"
                 result?.usedAi == true -> "没发现新的固定支出"
                 noData -> "没有可分析的账单"
+                Ledgers.offline -> "没发现新的固定支出"
                 else -> "AI 不可用，已用本地规则识别"
             },
             onDismiss = { showDetect = false },
@@ -263,7 +272,7 @@ fun RecurringScreen(onBack: () -> Unit) {
             }
         ) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                if (scan?.usedAi == false && !noData) {
+                if (!Ledgers.offline && scan?.usedAi == false && !noData) {
                     AiFailBanner(
                         message = "AI 识别不可用，已改用本地规则",
                         onRetry = { startScan() }
@@ -283,7 +292,11 @@ fun RecurringScreen(onBack: () -> Unit) {
                     }
                 } else {
                     Text(
-                        if (noData) "账单还没有数据" else "没有新发现",
+                        when {
+                            noData -> "添加支出后再来看看"
+                            Ledgers.offline -> "同一商户连续三个月有金额相近的支出时，这里会建议设为固定支出。"
+                            else -> "没有新发现"
+                        },
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 16.dp, top = 8.dp)
@@ -381,7 +394,7 @@ private fun FixedCard(r: Recurring, onEdit: () -> Unit, onToggle: (Boolean) -> U
                         " · " + (if (r.type == "income") "+" else "-") + "¥" + fmtAmount(r.amount) +
                         " · ${Categories.of(r.category).label}" +
                         when (r.source) {
-                            "ai" -> " · AI 识别"
+                            "ai" -> if (Ledgers.offline) " · 已导入" else " · AI 识别"
                             "local" -> " · 规则识别"
                             else -> " · 手动"
                         } +

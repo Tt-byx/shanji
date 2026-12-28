@@ -35,6 +35,9 @@ object CaptureParse {
         "余额", "可用", "额度", "积分", "优惠", "立减", "剩下", "剩余", "手续费", "年费", "免息"
     )
 
+    private val verification = Regex(
+        """验证码|校验码|动态码|动态口令|一次性密码|verification code|one[- ]time code|\bOTP\b""", RegexOption.IGNORE_CASE
+    )
     private val merchantRes = listOf(
         Regex("""(?:收款方|商户名称|商户|付款给|支付给|转账给|收款人|向)[:：\s]*([^\s,，。;；、|]{1,20})"""),
         Regex("""在([^\s,，。;；、|]{1,20}?)(?:消费|支付|付款|结账|买单)""")
@@ -51,7 +54,7 @@ object CaptureParse {
      */
     fun parse(text: String): Result? {
         val t = text.replace('．', '.').replace('\u00A0', ' ')
-        if (t.isBlank()) return null
+        if (t.isBlank() || verification.containsMatchIn(t)) return null
         // 品牌名里自带「支付」二字（支付宝/微信支付/云闪付），会把退款、到账误判成支出。
         // 用**等长**掩码替换而不是删掉，这样后面的候选下标仍然对得上原文。
         val masked = t.replace("支付宝", "某某某")

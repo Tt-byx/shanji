@@ -4,20 +4,17 @@
     <!-- AI 识别需要联网（v1.2 修复：v1.1 漏声明导致识别必定失败） -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- 应用锁仅调用系统验证界面，指纹和人脸信息始终由系统处理。 -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+
     <!-- 语音记账：系统 SpeechRecognizer 免费识别，需要麦克风权限 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- 主动式 AI 推送（周报 / 超支预警 / 到期提醒）需要通知权限（Android 13+ 运行时申请） -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- v1.39：重启 / 改时区 / 改时间后要重排闹钟（周报、超支预警、订阅到期、技能定时）。
          没有这个权限拿不到 BOOT_COMPLETED，重启后所有定时功能静默失效。 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-
-    <!-- v1.41 自动记账：识别到付款后发一条系统横幅通知（HyperOS 原生样式），点「记一笔」进预填表单。
-         不再需要 SYSTEM_ALERT_WINDOW（不自绘浮层），也不再需要前台服务（v1.40 的常驻通知已按用户要求去掉）；
-         通知监听本身由系统绑定，不需要保活权限。只剩电池白名单这一个"别把我冻住"的申请入口。 -->
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- Android 11+ 包可见性：不声明就查不到系统的语音识别服务 -->
     <queries>
@@ -27,10 +24,14 @@
     </queries>
 
     <application
-        android:label="闪记"
+        android:name=".data.LedgerApplication"
+        android:label="@string/launcher_name"
         android:icon="@mipmap/ic_launcher"
         android:supportsRtl="true"
-        android:usesCleartextTraffic="true"
+        android:usesCleartextTraffic="false"
+        android:networkSecurityConfig="@xml/shanji_network"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:allowBackup="false"
         android:theme="@style/Theme.ShanJi">
 
@@ -87,6 +88,21 @@
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".ui.widget.MealWidgetProvider"
+            android:label="今天吃什么"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_meal_info" />
         </receiver>
 
         <!-- 桌面小组件：本月/今日支出 + 预算进度 -->

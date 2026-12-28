@@ -43,7 +43,7 @@ object CategoryLearner {
         merchant.trim().lowercase().replace(Regex("\\s+"), "")
 
     private fun load(context: Context): List<CatRule> {
-        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val sp = context.getSharedPreferences(com.shanji.app.data.Ledgers.key(context, PREFS), Context.MODE_PRIVATE)
         val raw = sp.getString(KEY, null)
         if (raw == null) {
             // 迁移旧版「商户 → 分类」扁平存法（key=商户，value=分类）
@@ -59,7 +59,7 @@ object CategoryLearner {
     }
 
     private fun save(context: Context, rules: List<CatRule>) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        context.getSharedPreferences(com.shanji.app.data.Ledgers.key(context, PREFS), Context.MODE_PRIVATE).edit()
             .putString(KEY, json.encodeToString(rules.sortedByDescending { it.n }.take(MAX_RULES)))
             .apply()
     }
@@ -215,6 +215,6 @@ object CategoryLearner {
 
     /** 清空全部学习记录（管理页的「全部清空」，需二次确认）。 */
     fun clear(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+        context.getSharedPreferences(com.shanji.app.data.Ledgers.key(context, PREFS), Context.MODE_PRIVATE).edit().clear().apply()
     }
 }

@@ -84,7 +84,7 @@ object SubscriptionDetector {
                 val avg = list.map { it.amount }.average()
                 val min = list.minOf { it.amount }
                 val max = list.maxOf { it.amount }
-                if (min <= 0 || max > avg * 1.3 || max < avg * 0.7) return@mapNotNull null
+                if (min <= 0 || max > avg * 1.3 || min < avg * 0.7) return@mapNotNull null
                 val last = list.maxBy { it.ts }
                 Recurring(
                     id = "sub_" + UUID.randomUUID().toString().take(8),

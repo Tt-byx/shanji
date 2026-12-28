@@ -18,9 +18,7 @@ data class CaptureDraft(
     /** 来源通道 key：alipay / wechat / bank / other */
     val channel: String,
     /** 识别时刻（毫秒）——记账表单按它预填日期时间，不用"现在"，否则跨零点会记错天 */
-    val timeMs: Long,
-    /** 解析原文（仅本地，设置页排查用，不入库） */
-    val raw: String = ""
+    val timeMs: Long
 ) {
     val channelLabel: String get() = CaptureChannel.of(channel).label
 }
@@ -52,7 +50,6 @@ object CaptureIntent {
     private const val EXTRA_MERCHANT = "cap_merchant"
     private const val EXTRA_CHANNEL = "cap_channel"
     private const val EXTRA_TIME = "cap_time"
-    private const val EXTRA_RAW = "cap_raw"
 
     fun put(intent: Intent, d: CaptureDraft): Intent = intent.apply {
         putExtra(EXTRA_AMOUNT, d.amount)
@@ -60,21 +57,22 @@ object CaptureIntent {
         putExtra(EXTRA_MERCHANT, d.merchant)
         putExtra(EXTRA_CHANNEL, d.channel)
         putExtra(EXTRA_TIME, d.timeMs)
-        putExtra(EXTRA_RAW, d.raw)
     }
 
     /** 读不到金额（<=0）一律当"没有识别结果"，返回 null，不弹表单 */
     fun read(intent: Intent?): CaptureDraft? {
         val i = intent ?: return null
         val amount = i.getDoubleExtra(EXTRA_AMOUNT, 0.0)
-        if (amount <= 0.0) return null
+        if (amount !in 0.01..1_000_000.0) return null
+        val type = i.getStringExtra(EXTRA_TYPE) ?: "expense"
+        if (type != "expense" && type != "income") return null
+        val now = System.currentTimeMillis()
+        val posted = i.getLongExtra(EXTRA_TIME, now)
+        if (posted !in (now - 86_400_000L)..(now + 60_000L)) return null
         return CaptureDraft(
-            amount = amount,
-            type = i.getStringExtra(EXTRA_TYPE) ?: "expense",
-            merchant = i.getStringExtra(EXTRA_MERCHANT) ?: "",
-            channel = i.getStringExtra(EXTRA_CHANNEL) ?: CaptureChannel.OTHER.key,
-            timeMs = i.getLongExtra(EXTRA_TIME, System.currentTimeMillis()),
-            raw = i.getStringExtra(EXTRA_RAW) ?: ""
+            amount = amount, type = type, timeMs = posted,
+            merchant = i.getStringExtra(EXTRA_MERCHANT).orEmpty().take(30),
+            channel = CaptureChannel.of(i.getStringExtra(EXTRA_CHANNEL).orEmpty()).key
         )
     }
 }

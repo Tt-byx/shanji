@@ -1,5 +1,10 @@
 package com.shanji.app.ui
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -36,9 +41,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -70,9 +73,15 @@ import kotlinx.coroutines.launch
 @Composable
 fun McpScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
+    val owner = remember(SyncManager.revision.value) { SyncManager.username(ctx) }
+    androidx.compose.runtime.key(owner) { McpAccountScreen(owner, onBack) }
+}
+
+@Composable
+private fun McpAccountScreen(owner: String, onBack: () -> Unit) {
+    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
-    val logged = remember { SyncManager.isLoggedIn(ctx) }
+    val logged = owner.isNotEmpty()
 
     var tokens by remember { mutableStateOf<List<McpTokenItem>>(emptyList()) }
     var created by remember { mutableStateOf<McpTokenCreated?>(null) }
@@ -93,7 +102,11 @@ fun McpScreen(onBack: () -> Unit) {
     var upBusy by remember { mutableStateOf(false) }
     var upTest by remember { mutableStateOf<String?>(null) }
 
-    fun bearer(): String = "Bearer " + (SyncManager.token(ctx) ?: "")
+    fun bearer(): String {
+        val token = SyncManager.token(ctx)
+        check(!token.isNullOrBlank() && SyncManager.username(ctx) == owner) { "请重新登录" }
+        return "Bearer $token"
+    }
 
     fun refresh() {
         if (!logged) return
@@ -162,6 +175,10 @@ fun McpScreen(onBack: () -> Unit) {
 
         // 新生成的 token + 配置片段
         created?.let { c ->
+            ProtectCredentials()
+            var reveal by remember(c) { mutableStateOf(false) }
+            val masked = "••••••••" + c.token.takeLast(4)
+            fun display(raw: String) = if (reveal || c.token.isBlank()) raw else raw.replace(c.token, masked)
             Spacer(Modifier.height(12.dp))
             Card(
                 shape = RoundedCornerShape(16.dp),
@@ -170,29 +187,30 @@ fun McpScreen(onBack: () -> Unit) {
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                     Text("令牌（只显示这一次）", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
-                    Text(c.token, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
-                    TextButton(onClick = {
-                        clipboard.setText(AnnotatedString(c.token))
-                        Toast.makeText(ctx, "已复制", Toast.LENGTH_SHORT).show()
-                    }) { Text("复制令牌") }
+                    Text(display(c.token), fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+                    Row {
+                        TextButton(onClick = { copySecret(ctx, c.token) }) { Text("复制令牌") }
+                        TextButton(onClick = { reveal = !reveal }) { Text(if (reveal) "隐藏" else "显示") }
+                        TextButton(onClick = { created = null }) { Text("完成") }
+                    }
                     HorizontalDivider(color = MaterialTheme.colorScheme.background)
                     Spacer(Modifier.height(8.dp))
                     Text("端点", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(c.endpoint, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                     Spacer(Modifier.height(12.dp))
                     Text("Claude Code", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    SnippetBlock(c.snippets.claudeCode) {
-                        clipboard.setText(AnnotatedString(c.snippets.claudeCode)); toast(ctx, "已复制")
+                    SnippetBlock(display(c.snippets.claudeCode)) {
+                        copySecret(ctx, c.snippets.claudeCode)
                     }
                     Spacer(Modifier.height(10.dp))
                     Text("Cursor（~/.cursor/mcp.json）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    SnippetBlock(c.snippets.cursor) {
-                        clipboard.setText(AnnotatedString(c.snippets.cursor)); toast(ctx, "已复制")
+                    SnippetBlock(display(c.snippets.cursor)) {
+                        copySecret(ctx, c.snippets.cursor)
                     }
                     Spacer(Modifier.height(10.dp))
                     Text("Claude Desktop（走 mcp-remote 代理）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    SnippetBlock(c.snippets.claudeDesktop) {
-                        clipboard.setText(AnnotatedString(c.snippets.claudeDesktop)); toast(ctx, "已复制")
+                    SnippetBlock(display(c.snippets.claudeDesktop)) {
+                        copySecret(ctx, c.snippets.claudeDesktop)
                     }
                 }
             }
@@ -361,7 +379,7 @@ fun McpScreen(onBack: () -> Unit) {
     if (showUp) {
         IosFormSheetOverlay(
             title = "登记外部 MCP 服务",
-            onDismiss = { if (!upBusy) showUp = false },
+            onDismiss = { if (!upBusy) { upToken = ""; showUp = false } },
             trailingText = if (upBusy) "保存中…" else "保存",
             trailingEnabled = !upBusy,
             onTrailing = {
@@ -373,12 +391,13 @@ fun McpScreen(onBack: () -> Unit) {
                             McpUpstreamReq(upName.trim(), upUrl.trim(), upToken.trim(), upReadOnly)
                         )
                     }.onSuccess {
-                        if (it.code == 0) { showUp = false; refreshUp() } else toast(ctx, it.message)
-                    }.onFailure { toast(ctx, "登记失败：${it.message}") }
+                        if (it.code == 0) { upToken = ""; showUp = false; refreshUp() } else toast(ctx, it.message)
+                    }.onFailure { toast(ctx, "登记失败，请检查端点和连接") }
                     upBusy = false
                 }
             }
         ) {
+            ProtectCredentials()
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 IosSectionHeader("连接")
                 IosGroup {
@@ -386,7 +405,11 @@ fun McpScreen(onBack: () -> Unit) {
                     IosDivider()
                     IosTextFieldRow("端点", upUrl, "https://…/mcp") { upUrl = it }
                     IosDivider()
-                    IosTextFieldRow("Token", upToken, "可留空", masked = true) { upToken = it }
+                    LoginFieldRow("Token", upToken, "可留空", onChange = { upToken = it },
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Password
+                        ),
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
                 }
                 IosSectionHeader("权限")
                 IosGroup {
@@ -408,6 +431,24 @@ private fun SnippetBlock(text: String, onCopy: () -> Unit) {
             ).padding(10.dp)
         )
         TextButton(onClick = onCopy) { Text("复制", fontSize = 12.sp) }
+    }
+}
+
+internal fun credentialClip(value: String): ClipData {
+    return ClipData.newPlainText("闪记", value).also { clip ->
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    }
+}
+
+private fun copySecret(context: Context, value: String) {
+    try {
+        checkNotNull(context.getSystemService(ClipboardManager::class.java))
+            .setPrimaryClip(credentialClip(value))
+        toast(context, "已复制，请仅粘贴到信任的客户端")
+    } catch (_: RuntimeException) {
+        toast(context, "无法写入剪贴板")
     }
 }
 

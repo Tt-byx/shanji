@@ -1,0 +1,30 @@
+[Unit]
+Description=Shanji TLS reverse proxy
+After=network.target shanji.service
+Wants=shanji.service
+
+[Service]
+Type=simple
+User=nginx
+Group=nginx
+UMask=0077
+RuntimeDirectory=shanji-edge
+RuntimeDirectoryMode=0700
+ExecStartPre=/usr/sbin/nginx -t -e stderr -c /etc/shanji-edge.conf
+ExecStart=/usr/sbin/nginx -e stderr -c /etc/shanji-edge.conf -g "daemon off;"
+ExecReload=/usr/sbin/nginx -t -e stderr -c /etc/shanji-edge.conf
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+LimitCORE=0
+[Install]
+WantedBy=multi-user.target

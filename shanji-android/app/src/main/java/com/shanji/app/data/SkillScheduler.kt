@@ -56,7 +56,7 @@ object SkillScheduler {
         val app = context.applicationContext
         scope.launch {
             runCatching { rescheduleAsync(app) }
-                .onFailure { Log.w(TAG, "skill reschedule 失败: $it") }
+                .onFailure { Log.w(TAG, "skill reschedule 失败: ${it.javaClass.simpleName}") }
         }
     }
 
@@ -85,7 +85,7 @@ object SkillScheduler {
                     nextAt(r.schedHour, r.schedMinute, now),
                     pending(app, r.id)
                 )
-            }.onFailure { Log.w(TAG, "skill alarm set 失败 id=${r.id}: $it") }
+            }.onFailure { Log.w(TAG, "skill alarm set 失败: ${it.javaClass.simpleName}") }
         }
     }
 
@@ -107,6 +107,6 @@ object SkillScheduler {
      */
     suspend fun onFired(context: Context, skillId: String) {
         runCatching { SkillRunner.run(context.applicationContext, skillId) }
-            .onFailure { Log.w(TAG, "skill run 失败 id=$skillId: $it") }
+            .onFailure { Log.w(TAG, "skill run 失败: ${it.javaClass.simpleName}") }
     }
 }

@@ -19,6 +19,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class JwtAuthFilter extends OncePerRequestFilter {
 
+    private final org.springframework.core.env.Environment environment;
     private final JwtService jwtService;
     private final UserRepository userRepository;
 
@@ -30,9 +31,12 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     ) throws ServletException, IOException {
         String header = request.getHeader("Authorization");
         if (header != null && header.startsWith("Bearer ")) {
-            String username = jwtService.parse(header.substring(7));
-            if (username != null && SecurityContextHolder.getContext().getAuthentication() == null) {
-                Long userId = userRepository.findByUsername(username).map(User::getId).orElse(null);
+            var claim = jwtService.parse(header.substring(7));
+            if (claim != null && SecurityContextHolder.getContext().getAuthentication() == null) {
+                Long userId = userRepository.findByUsername(claim.username())
+                    .map(User::getId)
+                    .filter(id -> matchesAccount(claim, id, environment.matchesProfiles("public")))
+                    .orElse(null);
                 if (userId != null) {
                     var auth = new UsernamePasswordAuthenticationToken(
                         userId, null, List.of()
@@ -43,5 +47,9 @@ public class JwtAuthFilter extends OncePerRequestFilter {
             }
         }
         chain.doFilter(request, response);
+    }
+
+    static boolean matchesAccount(JwtService.Identity claim, Long currentId, boolean publicService) {
+        return claim.userId() == null ? !publicService : claim.userId().equals(currentId);
     }
 }

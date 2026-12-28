@@ -562,7 +562,7 @@ private fun SkillTrailing(s: Skill, onRun: () -> Unit) {
         ) {
             Icon(
                 Icons.Filled.PlayArrow, contentDescription = "运行",
-                tint = Color.White, modifier = Modifier.size(18.dp)
+                tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp)
             )
         }
     } else {
